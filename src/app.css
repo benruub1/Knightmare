@@ -1,0 +1,91 @@
+/* Minimal layout inspired by lila's ui/analyse/css/_layout.scss grid */
+:root {
+  font-family: system-ui, sans-serif;
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+  background: #262421;
+  color: #bababa;
+}
+
+main.analyse {
+  display: grid;
+  grid-template-columns: minmax(300px, 480px) minmax(260px, 400px);
+  gap: 1rem;
+  padding: 1rem;
+  justify-content: center;
+  align-items: start;
+}
+
+.main-board {
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+.analyse__moves {
+  background: #262421;
+  padding: 0.5rem 0.75rem;
+  max-height: 40vh;
+  overflow: auto;
+  font-size: 1.05rem;
+  line-height: 1.7;
+}
+
+.tview2 .line {
+  white-space: nowrap;
+}
+
+.tview2 .variation {
+  opacity: 0.75;
+}
+
+move {
+  cursor: pointer;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+move.black {
+}
+
+move:hover {
+  background: #3d3a36;
+}
+
+move.active {
+  background: #4179ac;
+  color: #fff;
+}
+
+index {
+  opacity: 0.5;
+  margin-right: 4px;
+}
+
+.pgn {
+  margin-top: 1rem;
+}
+
+.pgn-actions {
+  margin-bottom: 0.5rem;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.pgn-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #161513;
+  color: #bababa;
+  border: 1px solid #3d3a36;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+}
+
+.error {
+  color: #e66666;
+  margin-top: 0.5rem;
+  font-size: 0.85rem;
+}

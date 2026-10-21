@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Knightmare</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <main class="analyse">
+      <div class="analyse__board main-board"></div>
+      <div class="analyse__tools">
+        <div class="analyse__moves"></div>
+        <div class="pgn">
+          <div class="pgn-actions">
+            <button class="pgn-load">Load PGN</button>
+            <button class="pgn-export">Export PGN</button>
+          </div>
+          <textarea class="pgn-input" rows="8" spellcheck="false"></textarea>
+          <div class="error"></div>
+        </div>
+      </div>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

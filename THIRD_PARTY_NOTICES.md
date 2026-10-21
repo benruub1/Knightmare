@@ -1,24 +1,48 @@
 # Third-Party Notices
 
-> **STATUS: PLACEHOLDER — no third-party code or assets have been copied
-> into this repository yet.** A verified license inventory is required
-> before any distribution of this application.
+> **STATUS: npm dependency licences verified (2026-10-21) via
+> `pnpm licenses list`. Full Rust/cargo inventory and asset review still
+> required before any distribution.**
 
-This project is expected to reuse or depend on components from the
-following projects. Each must receive an individual license review at the
-moment its code, assets, or binary is actually adopted.
+## Verified npm dependencies
 
-## Expected reuse / dependencies
-
-| Component | Expected use | License notes (to be verified) |
+| Component | Use | License (verified) |
 |---|---|---|
-| **Lichess lila** (`lichess-org/lila`) | Source reference / adapted code for the analysis UI, move tree, engine client, PGN tools | Repository states **AGPL-3.0-or-later** (`LICENSE`, `COPYING.md`), with per-asset exceptions (some piece sets and sounds are CC BY-NC-SA / non-free). Copied code inherits AGPL obligations, including network-use provisions. |
-| **Chessground** (`@lichess-org/chessground`) | Board rendering and interaction | License text not verifiable from the local lila checkout (`node_modules` absent) — verify on npm before adoption. |
-| **Chessops** (`chessops`) | Chess rules, FEN/UCI/SAN/PGN parsing | Verify on npm before adoption. |
-| **Stockfish** (wasm/js builds: `@lichess-org/stockfish-web`, `stockfish.wasm`, `stockfish-nnue.wasm`, `stockfish.js`, `stockfish-mv.wasm`) | Local engine analysis | Engine binaries ship under their own licenses; verify each npm package. NNUE network files used by lila are listed as CC0 in lila's `public/lifat/README.md`. |
+| `@lichess-org/chessground` 10.5.0 | Board rendering and interaction | **GPL-3.0-or-later** |
+| `chessops` 0.15.1 | Chess rules, FEN/UCI/SAN/PGN parsing | **GPL-3.0-or-later** |
+| `@badrap/result` 0.3.1 | Result type (chessops dependency, also imported directly) | **MIT** |
+| `esbuild` 0.28.2 (dev) | Bundler for app and test builds | **MIT** |
+| `typescript` 7.0.2 (dev) | Type checking | **Apache-2.0** |
+| `@types/node` 24.19.2 (dev) | Node types for tests | **MIT** |
+| `undici-types` (dev, transitive) | Types (via `@types/node`) | **MIT** |
+| `@tauri-apps/cli` 2.12.3 (dev) | Tauri CLI | **Apache-2.0 OR MIT** |
+| `@tauri-apps/cli-linux-x64-gnu` (dev, transitive) | Tauri CLI binary | **Apache-2.0 OR MIT** |
+| `@esbuild/linux-x64` (dev, transitive) | esbuild binary | **MIT** |
+| `@typescript/typescript-linux-x64` (dev, transitive) | TypeScript compiler binary | **Apache-2.0** |
+
+## Lila (source reference / adapted code)
+
+| Component | Use | License notes |
+|---|---|---|
+| **Lichess lila** (`lichess-org/lila`) | Move-tree model (`ui/lib/src/tree`), PGN import/export, controller wiring adapted into `src/tree/` and `src/app.ts`; ambient types from `ui/@types/lichess` | **AGPL-3.0-or-later** (`LICENSE`, `COPYING.md`), with per-asset exceptions (some piece sets and sounds are CC BY-NC-SA / non-free). Copied code inherits AGPL obligations, including network-use provisions. Every adapted file carries a provenance header. |
+
+## Rust / Tauri (top-level crates)
+
+| Component | Use | License (verified from registry `Cargo.toml`) |
+|---|---|---|
+| `tauri` 2.12.5 | Desktop shell | **Apache-2.0 OR MIT** |
+| `tauri-build` 2.7.4 | Build script | **Apache-2.0 OR MIT** |
+
+The full transitive cargo tree (wry, tao, gtk/webkit bindings, etc.) still
+needs a complete licence inventory before distribution.
+
+## Not yet adopted
+
+| Component | Expected use | License notes |
+|---|---|---|
+| **Stockfish** (wasm/js builds: `@lichess-org/stockfish-web`, `stockfish.wasm`, `stockfish-nnue.wasm`, `stockfish.js`, `stockfish-mv.wasm`) | Local engine analysis (M2) | Engine binaries ship under their own licenses; verify each npm package. NNUE network files used by lila are listed as CC0 in lila's `public/lifat/README.md`. |
 | **snabbdom** | Virtual DOM (if lila views are reused) | Verify on npm before adoption. |
-| **Tauri 2** | Desktop application shell | Verify each crate license (Rust `cargo` + npm `@tauri-apps/*`) before distribution. |
-| **Other npm / Rust dependencies** | Build tooling, storage, etc. | Inventory to be generated from lockfiles once dependencies are installed. |
+| **Other npm / Rust dependencies** | Future features (storage, etc.) | Inventory generated from lockfiles once dependencies are installed. |
 
 ## Lila asset caution
 
@@ -26,15 +50,18 @@ If any visual or audio assets are ever copied from lila's `public/`
 directory (piece sets, board images, sounds, fonts), consult lila's
 `COPYING.md` exceptions table first: several piece sets and sounds are
 **non-commercial (CC BY-NC-SA)** or listed as **non-free**, and the lichess
-logo may only be used to refer to lichess.org.
+logo may only be used to refer to lichess.org. (No lila assets have been
+copied into this repository; `src-tauri/icons/icon.png` is generated by this
+project.)
 
 ## Obligations checklist (before first distribution)
 
-- [ ] Generate a complete npm licence report (`pnpm licenses`)
+- [x] Generate a complete npm licence report (`pnpm licenses`)
 - [ ] Generate a complete Rust/cargo licence report for Tauri builds
-- [ ] Record the exact lila files adapted, and decide license compatibility
-      strategy for this project (AGPL vs. clean-room reimplementation)
-- [ ] Verify each Stockfish/wasm package and NNUE asset licence
-- [ ] Verify chessground and chessops licences
+- [x] Record the exact lila files adapted (provenance headers in
+      `src/tree/*.ts`, `src/types/globals.d.ts`, `src/app.ts`, `src/movelist.ts`)
+- [ ] Decide and apply this project's own license (AGPL compatibility
+      question follows from the lila adaptations above)
+- [ ] Verify each Stockfish/wasm package and NNUE asset licence (M2)
 - [ ] Replace or remove any asset whose licence is incompatible with the
       intended distribution model

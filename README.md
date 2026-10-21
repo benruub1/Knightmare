@@ -33,13 +33,20 @@ features.
 
 ## Status
 
-- **Task 0 (current):** repository initialized. No application code yet.
-  Reference checkout of lila lives separately and is not modified.
+- **M0 / M1 (current):** Tauri 2 shell builds (`cargo build`), analysis
+  board with chessground (legal-move indicators, last-move highlight,
+  click/drag input, auto-queen), move tree with nested variations, PGN
+  import/export, plain-DOM move list, keyboard navigation (arrows /
+  Home / End). Core tree/PGN logic is adapted from lila's
+  `ui/lib/src/tree` and `ui/analyse/src` (see provenance headers).
+- Gates: `pnpm typecheck`, `pnpm build`, `pnpm test` (node:test),
+  `cargo build` in `src-tauri/`.
+- Reference checkout of lila lives separately and is not modified.
 
 ## Milestones
 
-- **M0** Board foundation (chessground, FEN, moves, promotion)
-- **M1** Move tree, PGN import/export, navigation, variations
+- **M0** Board foundation (chessground, FEN, moves, promotion) ✅
+- **M1** Move tree, PGN import/export, navigation, variations ✅
 - **M2** Engine analysis (eval gauge, multi-PV, hover previews)
 - **M3** Preferences, themes/piece sets, sounds, annotations
 - **M4** Personal game database (import, filters, download)

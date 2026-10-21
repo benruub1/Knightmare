@@ -40,6 +40,7 @@ Thumbs.db
 # Test / coverage
 coverage/
 .nyc_output/
+.test-build/
 
 # Generated i18n (if regenerated locally)
 translation/js/
