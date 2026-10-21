@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+out/
+public/compiled/
+public/hashed/
+public/npm/
+public/css/
+*.tsbuildinfo
+
+# Tauri 2 (Rust)
+src-tauri/target/
+src-tauri/gen/
+src-tauri/WixTools/
+src-tauri/binaries/
+
+# Environment / local config
+.env
+.env.*
+*.local
+!.env.example
+
+# Logs & debugging
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editor / OS artifacts
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Test / coverage
+coverage/
+.nyc_output/
+
+# Generated i18n (if regenerated locally)
+translation/js/
