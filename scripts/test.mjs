@@ -17,15 +17,18 @@ await mkdir(outDir, { recursive: true });
 const built = [];
 for (const entry of entries) {
   const out = `${outDir}/${entry.split('/').pop().replace(/\.ts$/, '.cjs')}`;
-  await build({
-    entryPoints: [entry],
-    bundle: true,
-    platform: 'node',
-    format: 'cjs',
-    target: ['node24'],
-    outfile: out,
-    logLevel: 'silent',
-  });
+    await build({
+      entryPoints: [entry],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: ['node24'],
+      // jsdom resolves internal assets relative to its install directory,
+      // so bundling it breaks; leave it as a runtime require.
+      external: ['jsdom'],
+      outfile: out,
+      logLevel: 'silent',
+    });
   built.push(out);
 }
 

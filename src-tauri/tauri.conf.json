@@ -4,7 +4,8 @@
   "version": "0.0.1",
   "identifier": "com.github.benruub1.knightmare",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "node scripts/build.mjs"
   },
   "app": {
     "windows": [

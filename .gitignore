@@ -44,3 +44,25 @@ coverage/
 
 # Generated i18n (if regenerated locally)
 translation/js/
+
+# Windows alternate-data-stream artifacts (e.g. Extern.pgn:Zone.Identifier)
+*:Zone.Identifier
+
+# Local PGN data / personal study exports (never publish real game data)
+Database/
+*.pgn
+
+# Local application databases and migration backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+chess.db.backup-v*
+
+# Local Stockfish engine binary (99MB, not committed)
+engine/
+
+# Lichess reference checkout (~196MB): read-only source for adapted code and
+# reporting assets; never committed.
+lila-master/

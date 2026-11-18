@@ -1,0 +1,675 @@
+// EvalPanel rendering: score formatting, states, PV rows, hover preview
+// board, click-to-play, gauge, settings.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { JSDOM } from 'jsdom';
+
+import { Chess } from 'chessops/chess';
+import { makeBoardFen, parseFen } from 'chessops/fen';
+import { makeSanAndPlay } from 'chessops/san';
+import { parseUci } from 'chessops/util';
+
+import type { ClientState } from '../src/engineClient';
+import { DEFAULT_SETTINGS } from '../src/engineClient';
+import {
+  EvalPanel,
+  npsText,
+  pvMoveDisplays,
+  pvSans,
+  renderEval,
+  scoreText,
+  winningChances,
+} from '../src/evalPanel';
+
+// --- jsdom environment (must be in place before chessground touches it) ---
+// The PV hover preview board creates a real chessground instance; mirror the
+// globals setup from board.test.ts so it can run under jsdom.
+const dom = new JSDOM('<!doctype html><body></body>', {
+  pretendToBeVisual: true,
+  url: 'http://localhost/',
+});
+const doc = dom.window.document;
+const win = dom.window as unknown as Record<string, unknown> & typeof dom.window;
+
+for (const key of [
+  'document',
+  'HTMLElement',
+  'SVGElement',
+  'Element',
+  'Node',
+  'Event',
+  'MouseEvent',
+  'CustomEvent',
+  'getComputedStyle',
+  'DOMRect',
+] as const) {
+  if (!(key in globalThis)) (globalThis as Record<string, unknown>)[key] = win[key];
+}
+(globalThis as Record<string, unknown>).window = win;
+(globalThis as Record<string, unknown>).document = win.document;
+globalThis.requestAnimationFrame = win.requestAnimationFrame.bind(win);
+globalThis.cancelAnimationFrame = win.cancelAnimationFrame.bind(win);
+if (!win.devicePixelRatio) Object.defineProperty(win, 'devicePixelRatio', { value: 1, configurable: true });
+
+const makePanel = () => {
+  const host = doc.createElement('div');
+  const gauge = doc.createElement('div');
+  doc.body.append(host, gauge);
+  const toggled: boolean[] = [];
+  const settings: { key: string; value: number | string }[] = [];
+  const clicks: string[][] = [];
+  const wraps: Set<number>[] = [];
+  const panel = new EvalPanel(host, gauge, {
+    onToggle: e => toggled.push(e),
+    onSetting: (key, value) => settings.push({ key, value }),
+    onPvClick: ucis => clicks.push(ucis),
+    onLinesWrap: lines => wraps.push(new Set(lines)),
+  });
+  return { host, gauge, panel, toggled, settings, clicks, wraps };
+};
+
+const state = (patch: Partial<ClientState>): ClientState => ({
+  status: 'off',
+  enabled: false,
+  settings: { ...DEFAULT_SETTINGS },
+  ...patch,
+});
+
+const STARTPOS = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+// SAN text of a rendered PV row (per-move spans, no move numbers).
+const movesText = (row: Element): string =>
+  [...row.querySelectorAll('.pv-san')].map(s => s.textContent).join(' ');
+
+const fire = (el: Element, type: string, init?: MouseEventInit): void => {
+  el.dispatchEvent(new win.MouseEvent(type, { bubbles: true, cancelable: true, ...init }));
+};
+
+test('renderEval: lila formatting (cp → pawns, 1 decimal), clamped ±99', () => {
+  assert.equal(renderEval(22), '+0.2');
+  assert.equal(renderEval(-7), '-0.1');
+  assert.equal(renderEval(0), '0.0');
+  assert.equal(renderEval(45), '+0.5');
+  assert.equal(renderEval(1234), '+12.3');
+  assert.equal(renderEval(99999), '+99.0');
+  assert.equal(renderEval(-99999), '-99.0');
+});
+
+test('scoreText: typographic minus, mate format', () => {
+  assert.equal(scoreText({ cp: 120 }), '+1.2');
+  assert.equal(scoreText({ cp: -30 }), '−0.3');
+  assert.equal(scoreText({ cp: 5 }), '+0.1');
+  assert.equal(scoreText({ mate: 3 }), '#3');
+  assert.equal(scoreText({ mate: -4 }), '−#4');
+});
+
+test('npsText mirrors lila kn/s → Mn/s formatting', () => {
+  assert.equal(npsText(1_400_000, 1000), '1.4 Mn/s');
+  assert.equal(npsText(12_000_000, 1000), '12 Mn/s');
+  assert.equal(npsText(150_000, 1000), '150 kn/s');
+  assert.equal(npsText(0, 0), '');
+});
+
+test('winningChances: 0cp = 0, large positive → ~1, mate 3 near max', () => {
+  assert.ok(Math.abs(winningChances({ cp: 0 })) < 1e-9);
+  assert.ok(winningChances({ cp: 1000 }) > 0.9);
+  assert.ok(winningChances({ cp: -1000 }) < -0.9);
+  assert.ok(winningChances({ mate: 3 }) > 0.95);
+  assert.ok(winningChances({ mate: -3 }) < -0.95);
+});
+
+test('pvSans: converts UCI to SAN from the given fen', () => {
+  const start = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  assert.deepEqual(pvSans(start, ['e2e4', 'e7e5', 'g1f3', 'b8c6']), ['e4', 'e5', 'Nf3', 'Nc6']);
+  // stops cleanly at an unparseable token instead of throwing
+  assert.deepEqual(pvSans(start, ['e2e4', 'garbage']), ['e4']);
+  assert.deepEqual(pvSans('not-a-fen', ['e2e4']), ['e2e4']);
+});
+
+test('bar: off state shows toggle off, dash pearl, "Engine off"', () => {
+  const { host, panel } = makePanel();
+  panel.update(state({}), 'white');
+  const sw = host.querySelector<HTMLButtonElement>('.ceval__switch')!;
+  assert.equal(sw.getAttribute('aria-checked'), 'false');
+  assert.equal(host.querySelector('.ceval__pearl')?.textContent, '–');
+  assert.equal(host.querySelector('.ceval__meta')?.textContent, 'Engine off');
+  assert.ok(host.querySelector('.pv_box')!.hasAttribute('hidden'), 'pv box visible while off');
+});
+
+test('computing: thinking ellipsis then depth meta; pv rows with scores for multiple lines', () => {
+  const { host, panel } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+      settings: { ...DEFAULT_SETTINGS, multipleLines: 2 },
+      eval: {
+        depth: 14,
+        nodes: 1_400_000,
+        millis: 1000,
+        pvs: [
+          { score: { cp: 34 }, moves: ['e2e4', 'e7e5'] },
+          { score: { mate: -5 }, moves: ['d2d4'] },
+        ],
+      },
+    }),
+    'white',
+  );
+  assert.equal(host.querySelector('.ceval__pearl')?.textContent, '+0.3');
+  assert.equal(host.querySelector('.ceval__meta')?.textContent, 'Depth 14 · 1.4 Mn/s');
+  const rows = [...host.querySelectorAll('.pv')];
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]!.querySelector('strong')?.textContent, '+0.3');
+  assert.equal(movesText(rows[0]!), 'e4 e5');
+  assert.equal(rows[1]!.querySelector('strong')?.textContent, '−#5');
+});
+
+test('lines = 0 hides the pv box even with eval present', () => {
+  const { host, panel } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+      settings: { ...DEFAULT_SETTINGS, multipleLines: 0 },
+      eval: { depth: 8, nodes: 10, millis: 1, pvs: [{ score: { cp: 12 }, moves: ['e2e4'] }] },
+    }),
+    'white',
+  );
+  assert.ok(host.querySelector('.pv_box')!.hasAttribute('hidden'), 'pv box should be hidden');
+});
+
+test('lines = 3 renders three pv rows (regression: throttle used to drop lines)', () => {
+  const { host, panel } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+      settings: { ...DEFAULT_SETTINGS, multipleLines: 3 },
+      eval: {
+        depth: 12,
+        nodes: 100,
+        millis: 10,
+        pvs: [
+          { score: { cp: 30 }, moves: ['e2e4'] },
+          { score: { cp: 20 }, moves: ['d2d4'] },
+          { score: { cp: 10 }, moves: ['c2c4'] },
+        ],
+      },
+    }),
+    'white',
+  );
+  const rows = [...host.querySelectorAll('.pv')];
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0]!.querySelector('strong')?.textContent, '+0.3');
+  assert.equal(rows[1]!.querySelector('strong')?.textContent, '+0.2');
+  assert.equal(rows[2]!.querySelector('strong')?.textContent, '+0.1');
+});
+
+test('lines = 1 renders only the first pv row and hides scores', () => {
+  const { host, panel } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+      eval: {
+        depth: 8,
+        nodes: 10,
+        millis: 1,
+        pvs: [
+          { score: { cp: 12 }, moves: ['e2e4'] },
+          { score: { cp: 5 }, moves: ['d2d4'] },
+        ],
+      },
+    }),
+    'white',
+  );
+  const rows = [...host.querySelectorAll('.pv')];
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.querySelector('strong'), null);
+  assert.equal(movesText(rows[0]!), 'e4');
+});
+
+test('single-line eval hides per-line scores', () => {
+  const { host, panel } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+      eval: { depth: 8, nodes: 10, millis: 1, pvs: [{ score: { cp: 12 }, moves: ['e2e4'] }] },
+    }),
+    'white',
+  );
+  const row = host.querySelector('.pv')!;
+  assert.equal(row.querySelector('strong'), null);
+  assert.equal(movesText(row), 'e4');
+});
+
+test('failed state: bang pearl + error meta', () => {
+  const { host, panel } = makePanel();
+  panel.update(
+    state({ enabled: true, status: 'failed', error: 'engine process exited unexpectedly' }),
+    'white',
+  );
+  assert.equal(host.querySelector('.ceval__pearl')?.textContent, '!');
+  assert.match(host.querySelector('.ceval__meta')?.textContent ?? '', /exited unexpectedly/);
+  assert.ok(host.querySelector('.ceval__meta')!.classList.contains('error'));
+});
+
+test('toggle click reports intent', () => {
+  const { host, panel, toggled } = makePanel();
+  const sw = host.querySelector<HTMLButtonElement>('.ceval__switch')!;
+  sw.click();
+  assert.deepEqual(toggled, [true]);
+  // the app reflects the new state (engine enable) before the next click
+  panel.update(state({ enabled: true, status: 'ready' }), 'white');
+  sw.click();
+  assert.deepEqual(toggled, [true, false]);
+});
+
+test('score column grows for long evals and remains separated from notation', () => {
+  const css = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
+  const strong = css.match(/\.pv strong\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.doesNotMatch(strong, /width:\s*2\.4rem/, 'fixed score width overflowed long values');
+  assert.match(strong, /min-width:/, 'score column should still align across rows');
+  assert.match(strong, /text-align:\s*right/);
+});
+
+test('preview board escapes panel clipping with fixed positioning', () => {
+  const css = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
+  const board = css.match(/\.pv-board\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(board, /position:\s*fixed/);
+  assert.doesNotMatch(board, /position:\s*absolute/);
+});
+
+test('the engine bar ends with the settings button, after the progress bar', () => {
+  const { host } = makePanel();
+  const bar = host.querySelector<HTMLElement>('.ceval')!;
+  const order = [...bar.children].map(child => child.className);
+  assert.equal(order[0], 'ceval__switch');
+  assert.equal(order[1], 'ceval__pearl');
+  assert.equal(order[2], 'ceval__meta');
+  assert.equal(order[3], 'ceval__progress');
+  assert.match(order[4] ?? '', /ceval__gear/, 'the settings button belongs on the right');
+});
+
+test('gear opens settings; sliders/select/number changes report new values', () => {
+  const { host, panel, settings } = makePanel();
+  panel.update(state({ enabled: true }), 'white');
+  const gear = host.querySelector<HTMLButtonElement>('.ceval__gear')!;
+  assert.equal(gear.querySelectorAll('path').length, 3, 'settings uses a hamburger icon');
+  assert.equal(gear.querySelector('circle'), null, 'gear/cog detail is gone');
+  gear.click();
+  const box = host.querySelector<HTMLElement>('.ceval__settings')!;
+  assert.equal(box.hidden, false);
+  assert.equal(gear.getAttribute('aria-expanded'), 'true');
+  // engine select (1), sliders: time/lines/arrows/threads/hash (5), number input (1)
+  const selects = box.querySelectorAll('select');
+  const ranges = box.querySelectorAll('input[type="range"]');
+  const nums = box.querySelectorAll('input[type="number"]');
+  assert.equal(selects.length, 1);
+  assert.equal(ranges.length, 5);
+  assert.equal(nums.length, 1);
+
+  // engine select reports its id
+  (selects[0] as HTMLSelectElement).value = 'stockfish-19';
+  (selects[0] as HTMLSelectElement).dispatchEvent(new dom.window.Event('change'));
+
+  // time slider: slot index 7 = 20 s
+  (ranges[0] as HTMLInputElement).value = '7';
+  (ranges[0] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+  // lines slider → multipleLines = 2
+  (ranges[1] as HTMLInputElement).value = '2';
+  (ranges[1] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+  // arrows slider → multipleArrows = 4
+  (ranges[2] as HTMLInputElement).value = '4';
+  (ranges[2] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+  // threads slider → threads = 3
+  (ranges[3] as HTMLInputElement).value = '3';
+  (ranges[3] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+  // hash slider: index 3 → HASH_VALUES[3] = 128
+  (ranges[4] as HTMLInputElement).value = '3';
+  (ranges[4] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+  // custom seconds number input: 45 → 45000 ms
+  (nums[0] as HTMLInputElement).value = '45';
+  (nums[0] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+  assert.deepEqual(settings, [
+    { key: 'engineId', value: 'stockfish-19' },
+    { key: 'movetimeMs', value: 20000 },
+    { key: 'multipleLines', value: 2 },
+    { key: 'multipleArrows', value: 4 },
+    { key: 'threads', value: 3 },
+    { key: 'hashMb', value: 128 },
+    { key: 'movetimeMs', value: 45000 },
+  ]);
+});
+
+test('custom seconds input: invalid values revert to effective, valid ones apply', () => {
+  const { host, panel, settings } = makePanel();
+  // start with 8000 ms (default)
+  panel.update(state({ enabled: true }), 'white');
+  const gear = host.querySelector<HTMLButtonElement>('.ceval__gear')!;
+  gear.click();
+  const box = host.querySelector<HTMLElement>('.ceval__settings')!;
+  const num = box.querySelector<HTMLInputElement>('input[type="number"]')!;
+  const valueSpan = box.querySelector<HTMLElement>('[data-value="movetimeMs"]')!;
+  // invalid input: revert, no onSetting
+  num.value = '0';
+  num.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(num.value, '8');
+  assert.equal(valueSpan.textContent, '8 s');
+  // valid custom input
+  num.value = '45';
+  num.dispatchEvent(new dom.window.Event('change'));
+  assert.deepEqual(settings, [{ key: 'movetimeMs', value: 45000 }]);
+  assert.equal(valueSpan.textContent, '45 s');
+});
+
+test('gauge: fill height from white winning chance, reverse on black view', () => {
+  const { gauge, panel } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      eval: { depth: 5, nodes: 1, millis: 1, pvs: [{ score: { cp: 0 }, moves: ['e2e4'] }] },
+    }),
+    'white',
+  );
+  assert.equal(gauge.querySelector<HTMLElement>('.eval-gauge__fill')!.style.height, '50%');
+  assert.equal(gauge.querySelectorAll('.tick').length, 7);
+  assert.ok(gauge.querySelector('.tick.zero'), 'zero tick missing');
+  assert.equal(gauge.classList.contains('empty'), false);
+  assert.equal(gauge.classList.contains('reverse'), false);
+
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      eval: {
+        depth: 5,
+        nodes: 1,
+        millis: 1,
+        pvs: [{ score: { cp: -800 }, moves: ['e2e4'] }],
+      },
+    }),
+    'black',
+  );
+  const fill = gauge.querySelector<HTMLElement>('.eval-gauge__fill')!;
+  const h = parseFloat(fill.style.height);
+  assert.ok(h < 10, `expected tiny white fill for -8.0, got ${h}%`);
+  assert.ok(gauge.classList.contains('reverse'));
+
+  panel.update(state({}), 'white');
+  assert.ok(gauge.classList.contains('empty'), 'no-eval gauge should be empty/dim');
+});
+
+test('applyLimits re-bounds threads/hash sliders and re-syncs open settings', () => {
+  const { host, panel } = makePanel();
+  panel.update(state({ enabled: true }), 'white');
+  const gear = host.querySelector<HTMLButtonElement>('.ceval__gear')!;
+  gear.click();
+  const box = host.querySelector<HTMLElement>('.ceval__settings')!;
+  const ranges = box.querySelectorAll('input[type="range"]');
+  const threads = ranges[3] as HTMLInputElement;
+  const hash = ranges[4] as HTMLInputElement;
+
+  // detected hardware: 4 logical CPUs, 2 GB RAM → hash cap 512 (6 steps)
+  panel.applyLimits({ logicalCpus: 4, totalRamMb: 2048 });
+  assert.equal(threads.max, '4');
+  assert.equal(hash.max, '5');
+  assert.equal(threads.value, '2'); // default threads within new max
+  assert.equal(hash.value, '0'); // default hash 16 → index 0
+  assert.equal(box.querySelector('[data-value="hashMb"]')?.textContent, '16');
+});
+
+test('pvMoveDisplays: SAN + board fen + move numbers per move', () => {
+  const displays = pvMoveDisplays(STARTPOS, ['e2e4', 'e7e5', 'g1f3']);
+  assert.equal(displays.length, 3);
+  assert.deepEqual(
+    displays.map(d => d.san),
+    ['e4', 'e5', 'Nf3'],
+  );
+  assert.deepEqual(
+    displays.map(d => d.uci),
+    ['e2e4', 'e7e5', 'g1f3'],
+  );
+  assert.equal(displays[0]!.moveNumber, '1.');
+  assert.equal(displays[1]!.moveNumber, undefined); // black's first move gets "N..." only when i===0
+  assert.equal(displays[2]!.moveNumber, '2.'); // white's move in move 2
+  // board-only fen after e4: black to move is irrelevant for chessground
+  assert.ok(displays[0]!.boardFen.startsWith('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR'));
+  // garbage stops the walk cleanly
+  assert.equal(pvMoveDisplays(STARTPOS, ['e2e4', 'garbage']).length, 1);
+  assert.equal(pvMoveDisplays('not-a-fen', ['e2e4']).length, 0);
+});
+
+test('pv lines render per-move spans with data-board and move numbers', () => {
+  const { host, panel } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      fen: STARTPOS,
+      settings: { ...DEFAULT_SETTINGS, multipleLines: 2 },
+      eval: {
+        depth: 12,
+        nodes: 100,
+        millis: 10,
+        pvs: [
+          { score: { cp: 30 }, moves: ['e2e4', 'e7e5'] },
+          { score: { cp: 20 }, moves: ['d2d4'] },
+        ],
+      },
+    }),
+    'white',
+  );
+  const box = host.querySelector('.pv_box')!;
+  assert.equal(box.getAttribute('data-fen'), STARTPOS);
+  const rows = [...box.querySelectorAll('.pv')];
+  assert.equal(rows[0]!.getAttribute('data-uci'), 'e2e4');
+  const sans = [...rows[0]!.querySelectorAll<HTMLElement>('.pv-san')];
+  assert.equal(sans.length, 2);
+  assert.equal(sans[0]!.dataset.moveIndex, '0');
+  assert.equal(sans[0]!.dataset.board, `${displaysBoard(STARTPOS, 'e2e4')}|e2e4`);
+  assert.equal(sans[1]!.dataset.moveIndex, '1');
+  assert.equal(rows[0]!.querySelector('.pv__num')?.textContent, '1.');
+});
+
+// board-only fen after playing `uci` from `fen` (test-side mirror of the
+// panel's walker, via chessops directly)
+function displaysBoard(fen: string, uci: string): string {
+  const pos = parseFen(fen).chain(setup => Chess.fromSetup(setup)).unwrap(p => p);
+  makeSanAndPlay(pos, parseUci(uci)!);
+  return makeBoardFen(pos.board);
+}
+
+test('clicking a pv move plays the line up to and including it', () => {
+  const { host, panel, clicks } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      fen: STARTPOS,
+      eval: {
+        depth: 12,
+        nodes: 100,
+        millis: 10,
+        pvs: [{ score: { cp: 30 }, moves: ['e2e4', 'e7e5', 'g1f3'] }],
+      },
+    }),
+    'white',
+  );
+  const sans = [...host.querySelectorAll<HTMLElement>('.pv-san')];
+  assert.equal(sans.length, 3);
+  fire(sans[1]!, 'click');
+  assert.deepEqual(clicks, [['e2e4', 'e7e5']]);
+  fire(sans[2]!, 'click');
+  assert.deepEqual(clicks, [['e2e4', 'e7e5'], ['e2e4', 'e7e5', 'g1f3']]);
+});
+
+test('hovering a pv move shows the preview board; leaving hides it', () => {
+  const { host, panel } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      fen: STARTPOS,
+      eval: {
+        depth: 12,
+        nodes: 100,
+        millis: 10,
+        pvs: [{ score: { cp: 30 }, moves: ['e2e4', 'e7e5'] }],
+      },
+    }),
+    'white',
+  );
+  const box = host.querySelector('.pv_box')!;
+  assert.equal(box.querySelector('.pv-board'), null, 'preview hidden before hover');
+  const sans = [...host.querySelectorAll<HTMLElement>('.pv-san')];
+  fire(sans[0]!, 'mouseover');
+  const board = box.querySelector<HTMLElement>('.pv-board');
+  assert.ok(board, 'preview board should appear on hover');
+  assert.equal(board!.hidden, false);
+  assert.ok(board!.querySelector('cg-board'), 'chessground board should be rendered');
+  assert.ok(board!.style.left.endsWith('px'), 'overlay is positioned explicitly');
+  assert.ok(board!.style.top.endsWith('px'), 'overlay is clamped vertically');
+  assert.ok(board!.style.width.endsWith('px'), 'overlay size is clamped to the viewport');
+  // stepping to the next move keeps the same board element (reconfigured)
+  fire(sans[1]!, 'mouseover');
+  assert.equal(box.querySelector('.pv-board'), board);
+  // leaving the box hides the preview
+  fire(box, 'mouseleave');
+  assert.equal(board!.hidden, true);
+  // hovering again and leaving the preview itself also hides it
+  fire(sans[0]!, 'mouseover');
+  assert.equal(board!.hidden, false);
+  fire(board!, 'mouseleave');
+  assert.equal(board!.hidden, true);
+});
+
+test('wheel steps the hovered preview through the line', () => {
+  const { host, panel, clicks } = makePanel();
+  panel.update(
+    state({
+      enabled: true,
+      status: 'computing',
+      fen: STARTPOS,
+      eval: {
+        depth: 12,
+        nodes: 100,
+        millis: 10,
+        pvs: [{ score: { cp: 30 }, moves: ['e2e4', 'e7e5', 'g1f3'] }],
+      },
+    }),
+    'white',
+  );
+  const box = host.querySelector('.pv_box')!;
+  const sans = [...host.querySelectorAll<HTMLElement>('.pv-san')];
+  fire(sans[0]!, 'mouseover'); // hover index 0
+  box.dispatchEvent(new win.WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }));
+  // wheel advanced to move 1; clicking now plays through move 1
+  fire(sans[1]!, 'click');
+  assert.deepEqual(clicks, [['e2e4', 'e7e5']]);
+});
+
+test('engine re-render under a resting cursor keeps the preview alive', () => {
+  const { host, panel } = makePanel();
+  const evalState = (cp: number): Partial<ClientState> => ({
+    enabled: true,
+    status: 'computing',
+    fen: STARTPOS,
+    eval: {
+      depth: 12,
+      nodes: 100,
+      millis: 10,
+      pvs: [{ score: { cp }, moves: ['e2e4', 'e7e5'] }],
+    },
+  });
+  panel.update(state(evalState(30)), 'white');
+  const box = host.querySelector('.pv_box')!;
+  const sans = [...host.querySelectorAll<HTMLElement>('.pv-san')];
+  fire(sans[1]!, 'mouseover'); // hover move 1
+  const board = box.querySelector<HTMLElement>('.pv-board');
+  assert.ok(board && !board.hidden);
+  // engine pushes a new eval → rows rebuilt; preview must survive
+  panel.update(state(evalState(35)), 'white');
+  const boardAfter = box.querySelector<HTMLElement>('.pv-board');
+  assert.equal(boardAfter, board, 'preview element should survive re-render');
+  assert.equal(boardAfter!.hidden, false);
+});
+
+// --- wrap toggle (lila pv-wrap-toggle): 1-row default, expandable lines ---
+
+const pvState = (movesPerLine: string[][]): Partial<ClientState> => ({
+  enabled: true,
+  status: 'computing',
+  fen: STARTPOS,
+  settings: { ...DEFAULT_SETTINGS, multipleLines: movesPerLine.length },
+  eval: {
+    depth: 12,
+    nodes: 100,
+    millis: 10,
+    pvs: movesPerLine.map((moves, i) => ({ score: { cp: 30 - i * 10 }, moves })),
+  },
+});
+
+test('pv lines are collapsed to one row by default with a wrap toggle', () => {
+  const { host, panel } = makePanel();
+  panel.update(state(pvState([['e2e4', 'e7e5'], ['d2d4', 'd7d5']])), 'white');
+  const rows = [...host.querySelectorAll('.pv')];
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.ok(row.classList.contains('pv--nowrap'), 'line should start collapsed');
+    assert.ok(row.querySelector('.pv-wrap-toggle'), 'collapsed line still shows the toggle');
+  }
+});
+
+test('clicking the wrap toggle expands the line and reports the new set', () => {
+  const { host, panel, wraps, clicks } = makePanel();
+  panel.update(state(pvState([['e2e4', 'e7e5'], ['d2d4', 'd7d5']])), 'white');
+  const rows = [...host.querySelectorAll<HTMLElement>('.pv')];
+  // hover a move first: a toggle click must not also play the line
+  fire(rows[0]!.querySelector('.pv-san')!, 'mouseover');
+  fire(rows[0]!.querySelector('.pv-wrap-toggle')!, 'click');
+  assert.equal(rows[0]!.classList.contains('pv--nowrap'), false, 'line expands');
+  assert.equal(rows[1]!.classList.contains('pv--nowrap'), true, 'other lines stay collapsed');
+  assert.equal(wraps.length, 1);
+  assert.deepEqual([...wraps[0]!], [0]);
+  assert.deepEqual(clicks, [], 'toggle click must not play moves');
+  // second click collapses it again
+  fire(rows[0]!.querySelector('.pv-wrap-toggle')!, 'click');
+  assert.ok(rows[0]!.classList.contains('pv--nowrap'));
+  assert.deepEqual([...wraps[1]!], []);
+});
+
+test('expanded lines stay expanded across engine re-renders', () => {
+  const { host, panel } = makePanel();
+  panel.update(state(pvState([['e2e4', 'e7e5'], ['d2d4', 'd7d5']])), 'white');
+  fire(host.querySelectorAll<HTMLElement>('.pv')[0]!.querySelector('.pv-wrap-toggle')!, 'click');
+  // new evals / played moves rebuild the rows; expansion must survive
+  panel.update(state(pvState([['e2e4', 'c7c5'], ['d2d4', 'e7e6']])), 'white');
+  const rows = [...host.querySelectorAll('.pv')];
+  assert.equal(rows[0]!.classList.contains('pv--nowrap'), false);
+  assert.equal(rows[1]!.classList.contains('pv--nowrap'), true);
+});
+
+test('setExpandedLines installs persisted expansion (restart path)', () => {
+  const { host, panel } = makePanel();
+  panel.setExpandedLines(new Set([1]));
+  panel.update(state(pvState([['e2e4', 'e7e5'], ['d2d4', 'd7d5'], ['c2c4', 'c7c5']])), 'white');
+  const rows = [...host.querySelectorAll('.pv')];
+  assert.equal(rows[0]!.classList.contains('pv--nowrap'), true);
+  assert.equal(rows[1]!.classList.contains('pv--nowrap'), false);
+  assert.equal(rows[2]!.classList.contains('pv--nowrap'), true);
+});

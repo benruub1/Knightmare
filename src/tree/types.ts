@@ -131,7 +131,12 @@ export interface Glyph {
 
 export type Clock = number;
 
+// PGN-encoded annotations only survive in four colors (%cal/%csl letter codes
+// G/R/Y/B), which match chessground's drawing brush palette exactly.
+export type ShapeBrush = 'green' | 'red' | 'blue' | 'yellow';
+
 export interface Shape {
   orig: Key;
   dest?: Key;
+  brush?: ShapeBrush;
 }

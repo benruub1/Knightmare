@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { policyFor } from '../src/analysis/analysisPolicy';
+import {
+  liveCheckpoint,
+  UnifiedEvaluationHistory,
+} from '../src/analysis/evaluationHistory';
+import type { EvaluationCheckpoint } from '../src/analysis/positionEvaluationRepository';
+
+const checkpoint = (
+  positionKey: string,
+  depth: number,
+  overrides: Partial<EvaluationCheckpoint> = {},
+): EvaluationCheckpoint => ({
+  id: `${positionKey}-${depth}`,
+  analysisId: `analysis-${positionKey}`,
+  evaluationId: `evaluation-${positionKey}`,
+  gameId: 'game-1',
+  engineProfileId: 'profile-1',
+  positionKey,
+  cp: 20,
+  mate: null,
+  perspective: 'white',
+  depth,
+  selDepth: null,
+  nodes: null,
+  timeMs: null,
+  multipv: 1,
+  pv: [],
+  searchCompleted: true,
+  acceptance: 'accepted',
+  acceptanceReason: null,
+  isLatest: true,
+  isAccepted: true,
+  createdAt: depth,
+  ...overrides,
+});
+
+test('unified history keeps the deepest completed checkpoint', () => {
+  const history = new UnifiedEvaluationHistory();
+  history.mergePersisted([checkpoint('a', 12), checkpoint('a', 22)]);
+  history.mergePersisted([checkpoint('a', 18)]);
+  assert.equal(history.best('a')?.depth, 22);
+});
+
+test('a completed shallower result outranks an interrupted deeper one', () => {
+  const history = new UnifiedEvaluationHistory();
+  history.mergePersisted([
+    checkpoint('a', 30, { searchCompleted: false, acceptance: 'interrupted' }),
+    checkpoint('a', 16),
+  ]);
+  assert.equal(history.best('a')?.depth, 16);
+});
+
+test('live and persisted results share one winner without mutating persistence', () => {
+  const history = new UnifiedEvaluationHistory();
+  history.mergePersisted([checkpoint('a', 18)]);
+  history.recordLive(checkpoint('a', 24, { id: 'live-a-24', analysisId: 'live-game' }));
+  assert.equal(history.best('a')?.depth, 24);
+  assert.equal(history.bestMap().get('a')?.depth, 24);
+  assert.equal(history.best('missing'), undefined);
+});
+
+test('live provisional snapshots update visible feedback without weakening accepted data', () => {
+  const history = new UnifiedEvaluationHistory();
+  const quick = policyFor('quick');
+  history.mergePersisted([checkpoint('a', 18)]);
+  const provisional = (depth: number, cp: number): EvaluationCheckpoint =>
+    liveCheckpoint({
+      gameId: 'game-1',
+      engineProfileId: 'profile-1',
+      positionKey: 'a',
+      fen: '8/8/8/8/8/8/8/4K3 w - - 0 1',
+      cp,
+      depth,
+      pv: ['e2e4'],
+      searchCompleted: false,
+    });
+
+  history.recordProvisional(provisional(12, 50));
+  assert.equal(history.best('a')?.depth, 18);
+  assert.equal(history.visibleMap().get('a')?.depth, 18);
+
+  history.recordProvisional(provisional(18, 99));
+  assert.equal(history.visibleMap().get('a')?.depth, 18);
+  assert.equal(history.visibleMap().get('a')?.cp, 20);
+
+  history.setRunning('a', true);
+  history.recordProvisional(provisional(20, 60));
+  assert.equal(history.visibleMap().get('a')?.depth, 20);
+  assert.equal(history.visibleMap().get('a')?.cp, 60);
+  assert.equal(history.state('a', quick), 'running');
+
+  history.recordProvisional(provisional(20, 65));
+  assert.equal(history.visibleMap().get('a')?.cp, 65);
+
+  history.recordLive(
+    checkpoint('a', 20, { id: 'live-a-20', analysisId: 'live-game', cp: 66 }),
+  );
+  history.setRunning('a', false);
+  assert.equal(history.visibleMap().get('a')?.cp, 66);
+  assert.equal(history.state('a', quick), 'accepted');
+});
+
+test('intermediate live evaluations stay visible after an interrupted search', () => {
+  const history = new UnifiedEvaluationHistory();
+  const quick = policyFor('quick');
+  const provisional = (depth: number, cp: number): EvaluationCheckpoint =>
+    liveCheckpoint({
+      gameId: 'game-1',
+      engineProfileId: 'profile-1',
+      positionKey: 'a',
+      fen: '8/8/8/8/8/8/8/4K3 w - - 0 1',
+      cp,
+      depth,
+      pv: ['e2e4'],
+      searchCompleted: false,
+    });
+
+  history.setRunning('a', true);
+  history.recordProvisional(provisional(15, 120));
+  history.recordProvisional(provisional(16, 128));
+  history.recordProvisional(provisional(17, 135));
+  assert.equal(history.visibleMap().get('a')?.depth, 17);
+  assert.equal(history.visibleMap().get('a')?.cp, 135);
+
+  history.setRunning('a', false);
+  assert.equal(history.state('a', quick), 'provisional');
+  assert.equal(history.visibleMap().get('a')?.depth, 17, 'interruption keeps the graph point');
+
+  history.recordProvisional(provisional(12, 50));
+  assert.equal(history.visibleMap().get('a')?.depth, 17, 'a weaker provisional cannot downgrade');
+
+  history.setRunning('a', true);
+  history.recordProvisional(provisional(18, 140));
+  assert.equal(history.visibleMap().get('a')?.cp, 140);
+  assert.equal(history.state('a', quick), 'running');
+
+  const standard = policyFor('standard');
+  history.setRunning('a', false);
+  history.mergePersisted([checkpoint('a', 16, { cp: 90 })]);
+  assert.equal(history.visibleMap().get('a')?.depth, 18);
+  assert.equal(history.state('a', standard), 'provisional', 'a displayed interrupted snapshot is provisional');
+});
+
+test('graph states distinguish accepted, provisional, running, and missing', () => {
+  const history = new UnifiedEvaluationHistory();
+  const quick = policyFor('quick');
+  const standard = policyFor('standard');
+  history.mergePersisted([checkpoint('accepted', 14)]);
+  history.mergePersisted([checkpoint('provisional', 14)]);
+  history.setRunning('provisional', true);
+  history.setRunning('running', true);
+  assert.equal(history.state('accepted', quick), 'accepted');
+  assert.equal(history.state('provisional', standard), 'running');
+  history.setRunning('provisional', false);
+  assert.equal(history.state('provisional', standard), 'provisional');
+  assert.equal(history.state('running', quick), 'running');
+  assert.equal(history.state('missing', quick), 'missing');
+});
+
+test('rejected and incomplete results are never shown as progress', () => {
+  const history = new UnifiedEvaluationHistory();
+  const quick = policyFor('quick');
+  history.mergePersisted([
+    checkpoint('rejected', 40, { acceptance: 'rejected', isAccepted: false }),
+    checkpoint('incomplete', 40, {
+      searchCompleted: false,
+      acceptance: 'interrupted',
+      isAccepted: false,
+    }),
+  ]);
+  assert.equal(history.best('rejected'), undefined);
+  assert.equal(history.best('incomplete')?.depth, 40);
+  assert.equal(history.state('rejected', quick), 'missing');
+  assert.equal(history.state('incomplete', quick), 'missing');
+});
+
+test('live checkpoints are completed by construction and can be cleared', () => {
+  const checkpoint = liveCheckpoint({
+    gameId: 'game-1',
+    engineProfileId: 'profile-1',
+    positionKey: 'position-1',
+    fen: '8/8/8/8/8/8/8/4K3 w - - 0 1',
+    cp: 35,
+    depth: 18,
+    pv: ['e2e4'],
+  });
+  assert.equal(checkpoint.searchCompleted, true);
+  const history = new UnifiedEvaluationHistory();
+  history.recordLive(checkpoint);
+  assert.equal(history.hasData(), true);
+  assert.equal(history.liveCheckpoints().length, 1);
+  history.clear();
+  assert.equal(history.hasData(), false);
+});

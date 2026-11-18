@@ -1,0 +1,414 @@
+// Virtual library hierarchy built from game metadata and user collections.
+//
+// All counts are SQL aggregates; no game bodies (or game lists) are loaded
+// into Rust just to render counts. OTB/Online/provider nodes are virtual and
+// derived from `games.classification` and `games.source_platform`. User
+// collections come from `game_collections.parent_id` and never become PGN
+// files or synthetic game records.
+
+use rusqlite::{params, Connection};
+
+use super::providers;
+use super::system_collections;
+use super::types::{LibraryTree, LibraryTreeFilter, LibraryTreeNode, LibraryTreeNodeMenu};
+
+fn node(
+    key: &str,
+    label: impl Into<String>,
+    node_type: &str,
+    parent_key: Option<&str>,
+    game_count: i64,
+    filter: LibraryTreeFilter,
+    connected: Option<bool>,
+    children: Vec<LibraryTreeNode>,
+) -> LibraryTreeNode {
+    LibraryTreeNode {
+        key: key.to_string(),
+        label: label.into(),
+        node_type: node_type.to_string(),
+        parent_key: parent_key.map(str::to_string),
+        game_count,
+        filter,
+        connected,
+        menu: None,
+        children,
+    }
+}
+
+#[derive(Clone)]
+struct RawCollection {
+    id: String,
+    name: String,
+    parent_id: Option<String>,
+    provider_id: Option<String>,
+    count: i64,
+}
+
+fn count(conn: &Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<i64, String> {
+    conn.query_row(sql, params, |row| row.get(0))
+        .map_err(|e| e.to_string())
+}
+
+fn count_all(conn: &Connection) -> Result<i64, String> {
+    count(conn, "SELECT COUNT(*) FROM games", &[])
+}
+
+fn count_classification(conn: &Connection, classification: &str) -> Result<i64, String> {
+    count(
+        conn,
+        "SELECT COUNT(*) FROM games WHERE classification = ?1",
+        &[&classification],
+    )
+}
+
+fn collection_children(
+    parent: Option<&str>,
+    provider_id: Option<&str>,
+    raw: &[RawCollection],
+) -> Vec<LibraryTreeNode> {
+    raw.iter()
+        .filter(|item| {
+            item.parent_id.as_deref() == parent && item.provider_id.as_deref() == provider_id
+        })
+        .map(|item| {
+            let mut result = node(
+                &format!("collection:{}", item.id),
+                item.name.clone(),
+                "collection",
+                None,
+                item.count,
+                LibraryTreeFilter {
+                    collection_ids: Some(vec![item.id.clone()]),
+                    ..LibraryTreeFilter::default()
+                },
+                None,
+                collection_children(Some(&item.id), None, raw),
+            );
+            result.menu = Some(LibraryTreeNodeMenu {
+                kind: "collection".into(),
+                id: item.id.clone(),
+                classification: None,
+                system: false,
+                platform: None,
+            });
+            result
+        })
+        .collect()
+}
+
+fn provider_nodes(
+    conn: &Connection,
+    classification: &str,
+    raw: &[RawCollection],
+) -> Result<Vec<LibraryTreeNode>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.id, p.name, p.is_system,
+               (SELECT COUNT(*) FROM games g WHERE g.provider_id = p.id)
+               FROM providers p
+              WHERE p.classification = ?1
+              ORDER BY p.is_system DESC,
+                       CASE p.id WHEN 'provider-system-lichess' THEN 0
+                                 WHEN 'provider-system-chesscom' THEN 1 ELSE 2 END,
+                       p.created_at, p.name COLLATE NOCASE, p.id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![classification], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)? != 0,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut nodes = Vec::new();
+    for row in rows {
+        let (id, name, is_system, total) = row.map_err(|e| e.to_string())?;
+        let mut result = node(
+            &format!("provider:{id}"),
+            name,
+            "provider",
+            Some(classification),
+            total,
+            LibraryTreeFilter {
+                classification: Some(classification.into()),
+                provider_ids: Some(vec![id.clone()]),
+                ..LibraryTreeFilter::default()
+            },
+            None,
+            collection_children(None, Some(&id), raw),
+        );
+        result.menu = Some(LibraryTreeNodeMenu {
+            kind: "provider".into(),
+            id: id.clone(),
+            classification: Some(classification.into()),
+            system: is_system,
+            platform: providers::platform_of(&id).map(str::to_string),
+        });
+        nodes.push(result);
+    }
+    Ok(nodes)
+}
+
+fn classification_root(
+    conn: &Connection,
+    classification: &str,
+    raw: &[RawCollection],
+) -> Result<LibraryTreeNode, String> {
+    // The system collection name is persistent and renamable; the node key and
+    // filter stay classification-based so renames never change behaviour.
+    let system_id = if classification == "otb" {
+        system_collections::SYSTEM_COLLECTION_OTB
+    } else {
+        system_collections::SYSTEM_COLLECTION_ONLINE
+    };
+    let label = conn
+        .query_row(
+            "SELECT name FROM system_collections WHERE id = ?1",
+            params![system_id],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let children = provider_nodes(conn, classification, raw)?;
+    let mut result = node(
+        classification,
+        label,
+        "group",
+        None,
+        count_classification(conn, classification)?,
+        LibraryTreeFilter::default(),
+        None,
+        children,
+    );
+    result.menu = Some(LibraryTreeNodeMenu {
+        kind: "system-collection".into(),
+        id: system_id.into(),
+        classification: Some(classification.into()),
+        system: true,
+        platform: None,
+    });
+    Ok(result)
+}
+
+fn collections_raw(conn: &Connection) -> Result<Vec<RawCollection>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id, c.name, c.parent_id, c.provider_id,
+               (SELECT COUNT(DISTINCT g.id) FROM games g
+                 LEFT JOIN game_collection_games m ON m.game_id = g.id
+                 WHERE g.collection_id = c.id OR m.collection_id = c.id)
+               FROM game_collections c
+              ORDER BY c.name COLLATE NOCASE, c.id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut raw = Vec::new();
+    for row in rows {
+        let (id, name, parent_id, provider_id, count) = row.map_err(|e| e.to_string())?;
+        raw.push(RawCollection {
+            id,
+            name,
+            parent_id,
+            provider_id,
+            count,
+        });
+    }
+    Ok(raw)
+}
+
+/// Build the complete library hierarchy. All counts are SQL aggregates over
+/// distinct game ids, so shared games are not double-counted.
+pub fn build(conn: &Connection) -> Result<LibraryTree, String> {
+    let raw = collections_raw(conn)?;
+    let mut roots = vec![node(
+        "all",
+        "All games",
+        "all",
+        None,
+        count_all(conn)?,
+        LibraryTreeFilter::default(),
+        None,
+        Vec::new(),
+    )];
+    roots.push(classification_root(conn, "otb", &raw)?);
+    roots.push(classification_root(conn, "online", &raw)?);
+    roots.extend(collection_children(None, None, &raw));
+    Ok(LibraryTree { roots })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::game_sources::PROVIDER_LICHESS as LICHESS_PLATFORM;
+    use crate::db::providers::PROVIDER_LICHESS;
+    use crate::db::types::OnlineAccountCreateInput;
+    use crate::db::{collections, game_sources, open_test_db, players, OnlineAccountWithState};
+
+    fn game(conn: &Connection, name: &str) -> String {
+        conn.query_row(
+            "INSERT INTO games (id, white_name, black_name, result, pgn, created_at, modified_at)
+             VALUES (?1, 'White', 'Black', '1-0', '1. e4 1-0', 1, 1)
+             RETURNING id",
+            params![format!("g-{name}")],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn account(conn: &Connection, platform: &str, username: &str) -> String {
+        let player_id = players::create(conn, username, None).unwrap().id;
+        crate::db::online_accounts::create(
+            conn,
+            &OnlineAccountCreateInput {
+                player_id,
+                platform: platform.into(),
+                username: username.into(),
+                platform_user_id: Some(format!("stable-{username}")),
+                initial_historical_limit: None,
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    #[test]
+    fn the_tree_groups_classification_provider_and_nested_collections() {
+        let conn = open_test_db();
+        let game_id = game(&conn, "one");
+        conn.execute(
+            "UPDATE games SET classification = 'online', source_platform = 'lichess', provider_id = 'provider-system-lichess' WHERE id = ?1",
+            params![game_id],
+        )
+        .unwrap();
+        let parent =
+            collections::create_collection_with_parent(&conn, "Club", None, None, None).unwrap();
+        let child = collections::create_collection_with_parent(
+            &conn,
+            "Team matches",
+            None,
+            None,
+            Some(&parent.id),
+        )
+        .unwrap();
+        collections::add_games_to_collection(&conn, &child.id, &[game_id.clone()]).unwrap();
+
+        let tree = build(&conn).unwrap();
+        let find = |key: &str| -> LibraryTreeNode {
+            fn walk<'a>(key: &str, nodes: &'a [LibraryTreeNode]) -> Option<&'a LibraryTreeNode> {
+                for node in nodes {
+                    if node.key == key {
+                        return Some(node);
+                    }
+                    if let Some(found) = walk(key, &node.children) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            walk(key, &tree.roots)
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .clone()
+        };
+        assert_eq!(find("all").game_count, 1);
+        assert_eq!(find("otb").game_count, 0);
+        assert_eq!(find("online").game_count, 1);
+        assert_eq!(find(&format!("provider:{PROVIDER_LICHESS}")).game_count, 1);
+        assert_eq!(find(&format!("collection:{}", child.id)).game_count, 1);
+        assert_eq!(find(&format!("collection:{}", parent.id)).children.len(), 1);
+        assert_eq!(tree.roots.len(), 4, "root-level collection is a root node");
+    }
+
+    #[test]
+    fn an_empty_library_still_exposes_the_virtual_hierarchy() {
+        let conn = open_test_db();
+        let tree = build(&conn).unwrap();
+        assert_eq!(tree.roots.len(), 3);
+        assert_eq!(tree.roots[0].key, "all");
+        assert_eq!(tree.roots[1].label, "OTB");
+        assert_eq!(tree.roots[2].label, "Online");
+        assert!(!format!("{tree:?}").contains("Custom"));
+        assert!(!format!("{tree:?}").contains("\"account\""));
+    }
+
+    #[test]
+    fn tree_filters_resolve_through_the_shared_query_builder() {
+        let conn = open_test_db();
+        let account_id = account(&conn, LICHESS_PLATFORM, "alice");
+        let game_id = game(&conn, "online");
+        conn.execute(
+            "UPDATE games SET classification = 'online', source_platform = 'lichess', provider_id = 'provider-system-lichess' WHERE id = ?1",
+            params![game_id],
+        )
+        .unwrap();
+        game_sources::insert(
+            &conn,
+            &game_sources::GameSourceInput {
+                game_id: game_id.clone(),
+                source_kind: game_sources::SOURCE_ONLINE.into(),
+                provider: Some(LICHESS_PLATFORM.into()),
+                provider_game_id: Some("online-1".into()),
+                account_id: Some(account_id.clone()),
+                account_provider_id: None,
+                account_username: None,
+                source_label: None,
+            },
+        )
+        .unwrap();
+
+        let tree = build(&conn).unwrap();
+        let find = |key: &str| -> LibraryTreeNode {
+            fn walk<'a>(key: &str, nodes: &'a [LibraryTreeNode]) -> Option<&'a LibraryTreeNode> {
+                for node in nodes {
+                    if node.key == key {
+                        return Some(node);
+                    }
+                    if let Some(found) = walk(key, &node.children) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            walk(key, &tree.roots).unwrap().clone()
+        };
+        let query = |filter: LibraryTreeFilter| -> Vec<String> {
+            collections::query(
+                &conn,
+                &crate::db::types::GameQueryInput {
+                    classification: filter.classification,
+                    collection_ids: filter.collection_ids,
+                    provider_ids: filter.provider_ids,
+                    online_account_id: filter.online_account_id,
+                    online_account_key: filter.online_account_key,
+                    ..crate::db::types::GameQueryInput::default()
+                },
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+        };
+        assert_eq!(query(find("online").filter).len(), 1);
+        assert_eq!(
+            query(find(&format!("provider:{PROVIDER_LICHESS}")).filter),
+            vec![game_id]
+        );
+        assert!(
+            !format!("{tree:?}").contains("alice"),
+            "accounts are not collection nodes"
+        );
+        let _: Option<OnlineAccountWithState> = None;
+    }
+}

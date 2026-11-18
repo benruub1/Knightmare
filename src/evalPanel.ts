@@ -1,0 +1,760 @@
+// Analysis panel: eval gauge + engine bar (toggle, score, depth, progress,
+// settings) + PV lines, mirroring lila's ceval view in plain DOM. Renders
+// from ClientState only — no engine knowledge beyond the state shape.
+//
+// The gauge animates a white fill height instead of lila's registered-property
+// gradient (`--eval-percent` + `@property`), which WebKitGTK cannot animate
+// reliably; the look is otherwise identical.
+
+import { Chess } from 'chessops/chess';
+import { makeBoardFen, parseFen } from 'chessops/fen';
+import { makeSanAndPlay } from 'chessops/san';
+import { parseUci } from 'chessops/util';
+
+import { Chessground } from '@lichess-org/chessground';
+import type { Api } from '@lichess-org/chessground/api';
+import { uciToMove } from '@lichess-org/chessground/util';
+
+import type { ClientState, EngineSettings, PvLine, WhiteScore } from './engineClient';
+import {
+  ENGINE_REGISTRY,
+  MOVE_TIME_SLOTS,
+  PRELIMINARY_LIMITS,
+  hashCapMb,
+  hashSliderIndex,
+  hashSliderValues,
+  movetimeLabel,
+  parseCustomSeconds,
+  slotIndexFor,
+  threadsMax,
+  type SystemLimits,
+} from './settings';
+
+export const renderEval = (cp: number): string => {
+  const e = Math.max(Math.min(Math.round(cp / 10) / 10, 99), -99);
+  return (e > 0 ? '+' : '') + e.toFixed(1);
+};
+
+/** Pearl/PV score text: "+1.2", "0.0", "−0.3", "#3", "−#3" (typographic minus). */
+export const scoreText = (score: WhiteScore): string =>
+  'mate' in score
+    ? `${score.mate < 0 ? '−' : ''}#${Math.abs(score.mate)}`
+    : renderEval(score.cp).replace('-', '−');
+
+// Ported from lila ui/lib/src/ceval/winningChances.ts (sigmoid, MULTIPLIER
+// from lichess-org/lila#11148).
+const rawWinningChances = (cp: number): number =>
+  2 / (1 + Math.exp(-0.00368208 * cp)) - 1;
+
+export const winningChances = (score: WhiteScore): number => {
+  if ('mate' in score) {
+    const cp = (21 - Math.min(10, Math.abs(score.mate))) * 100;
+    return rawWinningChances(score.mate > 0 ? cp : -cp);
+  }
+  return rawWinningChances(Math.max(-1000, Math.min(1000, score.cp)));
+};
+
+export const npsText = (nodes: number, millis: number): string => {
+  if (millis <= 0 || nodes <= 0) return '';
+  const knps = nodes / millis;
+  return knps > 1000
+    ? `${(knps / 1000).toFixed(knps > 10000 ? 0 : 1)} Mn/s`
+    : `${Math.round(knps)} kn/s`;
+};
+
+const MAX_PV_MOVES = 16;
+
+// lila's stepwiseScroll treats tiny pixel deltas as macOS trackpad jitter;
+// detect the platform the same way (navigator.userAgentData is Chrome-only).
+const isMac = (): boolean =>
+  typeof navigator !== 'undefined' &&
+  (/Mac/i.test(navigator.platform ?? '') || /Mac/i.test(navigator.userAgent ?? ''));
+
+export interface PvMoveDisplay {
+  /** 0-based index within the line. */
+  index: number;
+  uci: string;
+  san: string;
+  /** Board-only FEN after the move — what chessground's `fen` accepts. */
+  boardFen: string;
+  /** Move-number prefix ("12." before a white move, "12..." before black's
+   *  first move), rendered as its own span like lila. */
+  moveNumber?: string;
+}
+
+/** Walk a PV from `fen`, converting each UCI to SAN and collecting the
+ *  board-only FEN after it — the data the hover preview board and the
+ *  click-to-play handler both need, computed once at render time. Stops at
+ *  the first illegal/unknown move rather than failing the panel. */
+export function pvMoveDisplays(
+  fen: string,
+  uciMoves: string[],
+  limit = MAX_PV_MOVES,
+): PvMoveDisplay[] {
+  const chess = parseFen(fen).chain(setup => Chess.fromSetup(setup));
+  if (chess.isErr) return [];
+  const pos = chess.value;
+  const out: PvMoveDisplay[] = [];
+  for (let i = 0; i < uciMoves.length && i < limit; i++) {
+    const uci = uciMoves[i]!;
+    const move = parseUci(uci);
+    if (!move) break;
+    let moveNumber: string | undefined;
+    if (pos.turn === 'white') moveNumber = `${pos.fullmoves}.`;
+    else if (i === 0) moveNumber = `${pos.fullmoves}...`;
+    let san: string;
+    try {
+      san = makeSanAndPlay(pos, move);
+    } catch {
+      break;
+    }
+    if (san === '--') break;
+    out.push({ index: i, uci, san, boardFen: makeBoardFen(pos.board), moveNumber });
+  }
+  return out;
+}
+
+/** UCI → SAN list from the given fen (best-effort; stops at the first
+ *  illegal/unknown move rather than failing). Unparseable fen falls back to
+ *  the raw UCI text. */
+export function pvSans(fen: string, uciMoves: string[], limit = MAX_PV_MOVES): string[] {
+  const displays = pvMoveDisplays(fen, uciMoves, limit);
+  if (displays.length) return displays.map(d => d.san);
+  return uciMoves.slice(0, limit);
+}
+
+export interface EvalPanelActions {
+  onToggle(enabled: boolean): void;
+  onSetting(key: keyof EngineSettings, value: number | string): void;
+  /** A PV move was clicked: play the line's moves up to and including it. */
+  onPvClick(ucis: string[]): void;
+  /** A line's wrap toggle flipped: persist the new expanded-index set. */
+  onLinesWrap(lines: Set<number>): void;
+}
+
+export class EvalPanel {
+  private doc: Document;
+  private switchEl!: HTMLButtonElement;
+  private pearlEl!: HTMLElement;
+  private metaEl!: HTMLElement;
+  private progressEl!: HTMLElement;
+  private gearEl!: HTMLButtonElement;
+  private settingsEl!: HTMLElement;
+  private pvBoxEl!: HTMLElement;
+  private gaugeFill!: HTMLElement;
+  private inputs: Partial<Record<keyof EngineSettings, HTMLInputElement | HTMLSelectElement>> = {};
+  private valueEls: Partial<Record<keyof EngineSettings, HTMLElement>> = {};
+  private timeValueEl!: HTMLElement;
+  private timeNumEl!: HTMLInputElement;
+  private lastState?: ClientState;
+  /** Hardware bounds for the threads/hash sliders; replaced by the detected
+   *  system_info via applyLimits once the backend answers. */
+  private limits: SystemLimits = PRELIMINARY_LIMITS;
+  private orientation: 'white' | 'black' = 'white';
+  // Hover state for the PV preview board (lila's ceval pv-board): the
+  // hovered line's first UCI identifies the line across engine re-renders,
+  // pvMoves/pvUcis are collected from the line's data-board attributes, and
+  // pvIndex is the hovered move (also advanced by the mouse wheel).
+  private hoverLineUci: string | null = null;
+  private pvMoves: (string | null)[] = [];
+  private pvUcis: string[] = [];
+  private pvIndex: number | null = null;
+  private wheelAccum = 0;
+  private pvBoardEl?: HTMLElement;
+  private pvBoardCg?: Api;
+  /** PV line indices (0-based) the user expanded past the single-row
+   *  ellipsised view. Survives re-renders (moves played, new evals) and,
+   *  via onLinesWrap → settings persistence, app restarts. */
+  private expandedLines = new Set<number>();
+
+  constructor(
+    cevalHost: HTMLElement,
+    private gaugeEl: HTMLElement,
+    private actions: EvalPanelActions,
+  ) {
+    this.doc = cevalHost.ownerDocument;
+    this.buildBar(cevalHost);
+    this.buildGauge();
+  }
+
+  update(state: ClientState, orientation: 'white' | 'black'): void {
+    this.lastState = state;
+    this.orientation = orientation;
+    this.renderBar(state);
+    this.renderPvs(state);
+    this.renderGauge(state, orientation);
+    if (!this.settingsEl.hidden) this.syncSettings(state.settings);
+  }
+
+  /** Rebound the threads/hash sliders to the detected hardware and re-sync
+   *  the open panel (or next open) against the new ranges. */
+  applyLimits(limits: SystemLimits): void {
+    this.limits = limits;
+    // threads/hash are always range inputs (only engineId is a select)
+    const threads = this.inputs.threads as HTMLInputElement | undefined;
+    const hash = this.inputs.hashMb as HTMLInputElement | undefined;
+    if (threads) threads.max = String(threadsMax(limits));
+    if (hash) hash.max = String(hashSliderValues(hashCapMb(limits)).length - 1);
+    if (!this.settingsEl.hidden && this.lastState) this.syncSettings(this.lastState.settings);
+  }
+
+  /** Install the persisted wrap-toggle state (loaded from settings) and
+   *  re-render the current lines against it. */
+  setExpandedLines(lines: Set<number>): void {
+    this.expandedLines = new Set(lines);
+    if (this.lastState) this.renderPvs(this.lastState);
+  }
+
+  private buildBar(host: HTMLElement): void {
+    host.innerHTML = '';
+
+    const bar = this.doc.createElement('div');
+    bar.className = 'ceval';
+
+    this.switchEl = this.doc.createElement('button');
+    this.switchEl.type = 'button';
+    this.switchEl.className = 'ceval__switch';
+    this.switchEl.setAttribute('role', 'switch');
+    this.switchEl.setAttribute('aria-label', 'Toggle local evaluation');
+    this.switchEl.addEventListener('click', () => {
+      this.actions.onToggle(this.switchEl.getAttribute('aria-checked') !== 'true');
+    });
+
+    this.pearlEl = this.doc.createElement('span');
+    this.pearlEl.className = 'ceval__pearl';
+
+    this.metaEl = this.doc.createElement('span');
+    this.metaEl.className = 'ceval__meta';
+
+    this.gearEl = this.doc.createElement('button');
+    this.gearEl.type = 'button';
+    this.gearEl.className = 'ceval__gear icon-btn';
+    this.gearEl.setAttribute('aria-label', 'Engine settings');
+    this.gearEl.setAttribute('aria-expanded', 'false');
+    this.gearEl.innerHTML =
+      '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4h11"/><path d="M2.5 8h11"/><path d="M2.5 12h11"/></svg>';
+    this.gearEl.addEventListener('click', () => this.toggleSettings());
+
+    const progress = this.doc.createElement('div');
+    progress.className = 'ceval__progress';
+    this.progressEl = this.doc.createElement('span');
+    progress.append(this.progressEl);
+
+    // The settings button sits at the far right, after the progress bar.
+    bar.append(this.switchEl, this.pearlEl, this.metaEl, progress, this.gearEl);
+    host.append(bar);
+
+    this.settingsEl = this.doc.createElement('div');
+    this.settingsEl.className = 'ceval__settings';
+    this.settingsEl.hidden = true;
+    this.buildSettings(this.settingsEl);
+    host.append(this.settingsEl);
+
+    this.pvBoxEl = this.doc.createElement('div');
+    this.pvBoxEl.className = 'pv_box';
+    // Delegated listeners survive renderPvs' row rebuilds (engine updates
+    // re-render the lines several times a second). Desktop hover shows the
+    // preview board; a click plays the line up to the clicked move.
+    this.pvBoxEl.addEventListener('mouseover', e => this.onPvMouseOver(e as MouseEvent));
+    this.pvBoxEl.addEventListener('mouseleave', () => this.resetPvHover());
+    this.pvBoxEl.addEventListener('wheel', e => this.onPvWheel(e as WheelEvent), {
+      passive: false,
+    });
+    this.pvBoxEl.addEventListener('click', e => this.onPvClick(e as MouseEvent));
+    host.append(this.pvBoxEl);
+  }
+
+  private buildSettings(el: HTMLElement): void {
+    const labelEl = (text: string): HTMLElement => {
+      const span = this.doc.createElement('span');
+      span.className = 'ceval__label';
+      span.textContent = text;
+      return span;
+    };
+    const row = (labelText: string, ...controls: HTMLElement[]): HTMLElement => {
+      const rowEl = this.doc.createElement('label');
+      rowEl.className = 'ceval__setting';
+      rowEl.append(labelEl(labelText), ...controls);
+      return rowEl;
+    };
+    const slider = (key: keyof EngineSettings, min: number, max: number): HTMLInputElement => {
+      const input = this.doc.createElement('input');
+      input.type = 'range';
+      input.min = String(min);
+      input.max = String(max);
+      input.step = '1';
+      input.dataset.setting = key;
+      return input;
+    };
+    const valueSpan = (key: keyof EngineSettings): HTMLElement => {
+      const span = this.doc.createElement('span');
+      span.className = 'ceval__value';
+      span.dataset.value = key;
+      this.valueEls[key] = span;
+      return span;
+    };
+    const showValue = (key: keyof EngineSettings, value: string): void => {
+      const el = this.valueEls[key];
+      if (el && el.textContent !== value) el.textContent = value;
+    };
+
+    // Engine (registry-backed select — only registered engines are listed).
+    const engineSel = this.doc.createElement('select');
+    engineSel.dataset.setting = 'engineId';
+    engineSel.setAttribute('aria-label', 'Engine');
+    for (const def of ENGINE_REGISTRY) {
+      const o = this.doc.createElement('option');
+      o.value = def.id;
+      o.textContent = def.label;
+      engineSel.append(o);
+    }
+    engineSel.addEventListener('change', () => {
+      this.actions.onSetting('engineId', engineSel.value);
+    });
+    this.inputs.engineId = engineSel;
+
+    // Search time: slider (predefined slots + Infinite) + true-value label +
+    // numeric seconds input (1..3600). The slider is only a handle position
+    // for custom times — the label always shows the effective value.
+    const timeRow = this.doc.createElement('div');
+    timeRow.className = 'ceval__setting ceval__setting--time';
+    const timeRange = slider('movetimeMs', 0, MOVE_TIME_SLOTS.length - 1);
+    timeRange.setAttribute('aria-label', 'Search time slider');
+    this.timeValueEl = valueSpan('movetimeMs');
+    this.timeNumEl = this.doc.createElement('input');
+    this.timeNumEl.type = 'number';
+    this.timeNumEl.min = '1';
+    this.timeNumEl.max = '3600';
+    this.timeNumEl.step = '1';
+    this.timeNumEl.placeholder = '∞';
+    this.timeNumEl.className = 'ceval__num';
+    this.timeNumEl.dataset.setting = 'movetimeSeconds';
+    this.timeNumEl.setAttribute('aria-label', 'Search time in seconds');
+    const syncTimeFromSlider = (): void => {
+      this.timeValueEl.textContent = movetimeLabel(MOVE_TIME_SLOTS[Number(timeRange.value)]!);
+    };
+    timeRange.addEventListener('input', syncTimeFromSlider);
+    timeRange.addEventListener('change', () => {
+      syncTimeFromSlider();
+      this.actions.onSetting('movetimeMs', MOVE_TIME_SLOTS[Number(timeRange.value)]!);
+    });
+    this.timeNumEl.addEventListener('change', () => {
+      const seconds = parseCustomSeconds(this.timeNumEl.value);
+      if (seconds === null) {
+        // Invalid/empty input: never reach the engine — show the effective value.
+        this.syncTime(this.lastState?.settings ?? { movetimeMs: 8000 }, true);
+        return;
+      }
+      showValue('movetimeMs', movetimeLabel(seconds * 1000));
+      this.actions.onSetting('movetimeMs', seconds * 1000);
+    });
+    this.inputs.movetimeMs = timeRange;
+    timeRow.append(labelEl('Search time'), timeRange, this.timeValueEl, this.timeNumEl);
+
+    const lines = slider('multipleLines', 0, 5);
+    lines.addEventListener('input', () => showValue('multipleLines', lines.value));
+    lines.addEventListener('change', () => {
+      showValue('multipleLines', lines.value);
+      this.actions.onSetting('multipleLines', Number(lines.value));
+    });
+    this.inputs.multipleLines = lines;
+
+    const arrows = slider('multipleArrows', 0, 5);
+    arrows.addEventListener('input', () => showValue('multipleArrows', arrows.value));
+    arrows.addEventListener('change', () => {
+      showValue('multipleArrows', arrows.value);
+      this.actions.onSetting('multipleArrows', Number(arrows.value));
+    });
+    this.inputs.multipleArrows = arrows;
+
+    const threads = slider('threads', 1, threadsMax(this.limits));
+    threads.addEventListener('input', () => showValue('threads', threads.value));
+    threads.addEventListener('change', () => {
+      showValue('threads', threads.value);
+      this.actions.onSetting('threads', Number(threads.value));
+    });
+    this.inputs.threads = threads;
+
+    // Hash as a slider over the power-of-two intervals up to the machine's
+    // RAM-based cap (index → hashSliderValues(cap)[index]).
+    const hashValues = (): readonly number[] => hashSliderValues(hashCapMb(this.limits));
+    const hash = slider('hashMb', 0, hashValues().length - 1);
+    hash.addEventListener('input', () =>
+      showValue('hashMb', String(hashValues()[Number(hash.value)] ?? 16)),
+    );
+    hash.addEventListener('change', () => {
+      const mb = hashValues()[Number(hash.value)] ?? 16;
+      showValue('hashMb', String(mb));
+      this.actions.onSetting('hashMb', mb);
+    });
+    this.inputs.hashMb = hash;
+
+    el.append(
+      row('Engine', engineSel),
+      timeRow,
+      row('Multiple lines', lines, valueSpan('multipleLines')),
+      row('Multiple arrows', arrows, valueSpan('multipleArrows')),
+      row('Threads', threads, valueSpan('threads')),
+      row('Hash (MB)', hash, valueSpan('hashMb')),
+    );
+  }
+
+  private toggleSettings(): void {
+    const open = this.settingsEl.hidden === true;
+    this.settingsEl.hidden = !open;
+    this.gearEl.setAttribute('aria-expanded', String(open));
+    this.gearEl.classList.toggle('active', open);
+    if (open && this.lastState) this.syncSettings(this.lastState.settings);
+  }
+
+  private syncSettings(s: EngineSettings): void {
+    const sync = (el: HTMLInputElement | HTMLSelectElement | undefined, value: string): void => {
+      if (el && el.value !== value) el.value = value;
+    };
+    const show = (key: keyof EngineSettings, value: string): void => {
+      const el = this.valueEls[key];
+      if (el && el.textContent !== value) el.textContent = value;
+    };
+    sync(this.inputs.engineId, s.engineId);
+    this.syncTime(s);
+    sync(this.inputs.multipleLines, String(s.multipleLines));
+    sync(this.inputs.multipleArrows, String(s.multipleArrows));
+    sync(this.inputs.threads, String(Math.min(s.threads, threadsMax(this.limits))));
+    sync(
+      this.inputs.hashMb,
+      String(hashSliderIndex(s.hashMb, hashSliderValues(hashCapMb(this.limits)))),
+    );
+    show('multipleLines', String(s.multipleLines));
+    show('multipleArrows', String(s.multipleArrows));
+    show('threads', String(s.threads));
+    show('hashMb', String(s.hashMb));
+  }
+
+  /** Sync the search-time row from the effective value. The numeric input is
+   *  left alone while it holds focus (unless `force`, e.g. invalid-input
+   *  revert) so typing is never clobbered by state pushes. */
+  private syncTime(s: Pick<EngineSettings, 'movetimeMs'>, force = false): void {
+    const range = this.inputs.movetimeMs;
+    const slot = String(slotIndexFor(s.movetimeMs));
+    if (range && range.value !== slot) range.value = slot;
+    const label = movetimeLabel(s.movetimeMs);
+    if (this.timeValueEl && this.timeValueEl.textContent !== label) {
+      this.timeValueEl.textContent = label;
+    }
+    const num = this.timeNumEl;
+    const numValue = Number.isFinite(s.movetimeMs) ? String(s.movetimeMs / 1000) : '';
+    if (num && (force || this.doc.activeElement !== num) && num.value !== numValue) {
+      num.value = numValue;
+    }
+  }
+
+  private renderBar(state: ClientState): void {
+    const on = state.enabled;
+    this.switchEl.setAttribute('aria-checked', String(on));
+    this.switchEl.classList.toggle('on', on);
+
+    const best = state.eval?.pvs[0];
+    this.pearlEl.classList.toggle('threat', false);
+    this.pearlEl.classList.toggle('failed', state.status === 'failed');
+
+    if (state.status === 'failed') {
+      this.pearlEl.textContent = '!';
+      this.metaEl.textContent = state.error || 'Engine failed';
+      this.metaEl.classList.add('error');
+    } else {
+      this.metaEl.classList.remove('error');
+      this.pearlEl.textContent = !on
+        ? '–'
+        : best
+          ? scoreText(best.score)
+          : state.status === 'computing' || state.status === 'starting'
+            ? '…'
+            : '';
+      if (!on) this.metaEl.textContent = 'Engine off';
+      else if (state.status === 'starting') this.metaEl.textContent = 'Starting engine…';
+      else if (state.status === 'computing' && !best) this.metaEl.textContent = 'Thinking…';
+      else if (state.eval) {
+        const nps = npsText(state.eval.nodes, state.eval.millis);
+        this.metaEl.textContent = `Depth ${state.eval.depth}${nps ? ` · ${nps}` : ''}`;
+      } else this.metaEl.textContent = '';
+    }
+
+    const pct =
+      state.status === 'computing' &&
+      state.eval &&
+      Number.isFinite(state.settings.movetimeMs) &&
+      state.settings.movetimeMs > 0
+        ? Math.min(100, (state.eval.millis / state.settings.movetimeMs) * 100)
+        : 0;
+    this.progressEl.style.width = `${pct}%`;
+  }
+
+  private renderPvs(state: ClientState): void {
+    // Remove only the line rows — the preview board element (and its
+    // chessground instance) must survive engine re-renders while hovering.
+    this.pvBoxEl.querySelectorAll('.pv').forEach(el => el.remove());
+    const eval_ = state.eval;
+    const raw = state.settings.multipleLines;
+    const lines = Number.isFinite(raw) ? Math.max(0, Math.min(5, Math.trunc(raw))) : 1;
+    if (!state.enabled || !eval_ || eval_.pvs.length === 0 || lines === 0) {
+      this.pvBoxEl.hidden = true;
+      this.resetPvHover();
+      return;
+    }
+    this.pvBoxEl.hidden = false;
+    this.pvBoxEl.dataset.fen = state.fen ?? '';
+    const showScores = lines > 1;
+    let shown = 0;
+    for (const pv of eval_.pvs) {
+      if (shown >= lines) break;
+      this.pvBoxEl.append(this.renderPvLine(state, pv, showScores, shown));
+      shown += 1;
+    }
+    // The engine redraws the lines under a resting cursor; restore the
+    // preview from the new DOM (lila's snabbdom diffing preserves it
+    // automatically; we rebuild imperatively).
+    if (this.pvIndex !== null) this.restorePvHover();
+  }
+
+  private renderPvLine(
+    state: ClientState,
+    pv: PvLine,
+    showScore: boolean,
+    index: number,
+  ): HTMLElement {
+    const row = this.doc.createElement('div');
+    row.className = 'pv';
+    if (!this.expandedLines.has(index)) row.classList.add('pv--nowrap');
+    if (pv.moves[0]) row.dataset.uci = pv.moves[0];
+    if (showScore) {
+      const strong = this.doc.createElement('strong');
+      strong.textContent = scoreText(pv.score);
+      row.append(strong);
+    }
+    if (!state.fen) return row;
+    const displays = pvMoveDisplays(state.fen, pv.moves);
+    if (displays.length === 0 && pv.moves.length > 0) {
+      // Unparseable fen: show the raw UCI text (not clickable).
+      const span = this.doc.createElement('span');
+      span.textContent = pv.moves.slice(0, MAX_PV_MOVES).join(' ');
+      row.append(span);
+      return row;
+    }
+    for (const d of displays) {
+      if (d.moveNumber) {
+        const num = this.doc.createElement('span');
+        num.className = 'pv__num';
+        num.textContent = d.moveNumber;
+        row.append(num);
+      }
+      const span = this.doc.createElement('span');
+      span.className = 'pv-san';
+      span.dataset.moveIndex = String(d.index);
+      span.dataset.board = `${d.boardFen}|${d.uci}`;
+      span.textContent = d.san;
+      row.append(span);
+    }
+    // lila's pv-wrap-toggle: flips this line between the single-row
+    // ellipsised view and the fully wrapped one (▲/▼ via CSS).
+    const toggle = this.doc.createElement('span');
+    toggle.className = 'pv-wrap-toggle';
+    row.append(toggle);
+    return row;
+  }
+
+  /** mouseover (delegated): hovering a move shows the preview board at the
+   *  position after that move, with the move highlighted as lastMove. */
+  private onPvMouseOver(e: MouseEvent): void {
+    const target = e.target as HTMLElement;
+    const san = (target.closest?.('.pv-san') ?? null) as HTMLElement | null;
+    if (!san?.dataset.board) return;
+    const line = san.closest('.pv') as HTMLElement | null;
+    if (!line) return;
+    this.hoverLineUci = line.dataset.uci ?? null;
+    this.collectPvLine(line);
+    this.pvIndex = Number(san.dataset.moveIndex);
+    this.showPvBoard(san.dataset.board);
+  }
+
+  /** click (delegated): the wrap toggle flips the line's expanded state;
+   *  a move click plays the line's moves up to and including it on the main
+   *  board and in the move tree. On touch there is no preceding hover, so
+   *  the tapped span sets the index itself. */
+  private onPvClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement;
+    if (target.closest?.('.pv-wrap-toggle')) {
+      e.preventDefault();
+      const line = target.closest('.pv') as HTMLElement | null;
+      if (line) this.toggleLineWrap(line);
+      return;
+    }
+    const san = (target.closest?.('.pv-san') ?? null) as HTMLElement | null;
+    if (san?.dataset.board) {
+      const line = san.closest('.pv') as HTMLElement | null;
+      if (line) {
+        this.hoverLineUci = line.dataset.uci ?? null;
+        this.collectPvLine(line);
+        this.pvIndex = Number(san.dataset.moveIndex);
+      }
+    }
+    const pvIndex = this.pvIndex;
+    if (pvIndex === null || pvIndex >= this.pvUcis.length) return;
+    e.preventDefault();
+    this.actions.onPvClick(this.pvUcis.slice(0, pvIndex + 1));
+    this.resetPvHover();
+  }
+
+  /** Flip one line between the collapsed (single ellipsised row) and the
+   *  expanded (wrapped) view, and hand the new set to the persist action. */
+  private toggleLineWrap(line: HTMLElement): void {
+    const index = [...this.pvBoxEl.querySelectorAll('.pv')].indexOf(line);
+    if (index < 0) return;
+    if (this.expandedLines.has(index)) this.expandedLines.delete(index);
+    else this.expandedLines.add(index);
+    line.classList.toggle('pv--nowrap', !this.expandedLines.has(index));
+    this.actions.onLinesWrap(new Set(this.expandedLines));
+  }
+
+  /** wheel (delegated): step the preview board through the hovered line.
+   *  Port of lila's stepwiseScroll: pixel deltas accumulate until they
+   *  cross a threshold (macOS trackpads emit tiny deltas), and ctrl-wheel
+   *  (touchpad zoom) is left alone. */
+  private onPvWheel(e: WheelEvent): void {
+    if (e.ctrlKey) return;
+    if (this.pvIndex === null) {
+      e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    if (e.deltaMode === 0) {
+      this.wheelAccum += e.deltaY;
+      if (isMac() && Math.abs(this.wheelAccum) < 10) return;
+    }
+    this.wheelAccum = 0;
+    if (e.deltaY < 0 && this.pvIndex > 0) this.pvIndex -= 1;
+    else if (e.deltaY > 0 && this.pvIndex < this.pvMoves.length - 1) this.pvIndex += 1;
+    const board = this.pvMoves[this.pvIndex];
+    if (board) this.showPvBoard(board);
+  }
+
+  private collectPvLine(line: HTMLElement): void {
+    this.pvMoves = [...line.querySelectorAll<HTMLElement>('span.pv-san')].map(
+      s => s.dataset.board ?? null,
+    );
+    this.pvUcis = this.pvMoves.map(b => b?.split('|')[1] ?? '');
+  }
+
+  /** Re-read the hovered line from freshly rendered DOM (after an engine
+   *  update rebuilt the rows) and re-show the preview at the same index. */
+  private restorePvHover(): void {
+    const line = [...this.pvBoxEl.querySelectorAll<HTMLElement>('div.pv')].find(
+      l => l.dataset.uci === this.hoverLineUci,
+    );
+    if (!line) {
+      this.resetPvHover();
+      return;
+    }
+    this.collectPvLine(line);
+    const board = this.pvIndex !== null ? this.pvMoves[this.pvIndex] : null;
+    if (board) this.showPvBoard(board);
+    else this.resetPvHover();
+  }
+
+  private resetPvHover(): void {
+    this.pvIndex = null;
+    this.hoverLineUci = null;
+    this.pvMoves = [];
+    this.pvUcis = [];
+    this.hidePvBoard();
+  }
+
+  /** Show the preview board at `boardAttr` ("<boardFen>|<uci>"), below the
+   *  PV box like lila's ceval preview. The chessground instance is created
+   *  once and reconfigured with set() on every step. */
+  private showPvBoard(boardAttr: string): void {
+    const [fen, uci] = boardAttr.split('|');
+    const config: CgConfig = {
+      fen,
+      lastMove: uciToMove(uci),
+      orientation: this.orientation,
+      coordinates: false,
+      viewOnly: true,
+      drawable: { enabled: false, visible: false },
+    };
+    if (!this.pvBoardCg) {
+      const board = this.doc.createElement('div');
+      board.className = 'pv-board';
+      const square = this.doc.createElement('div');
+      square.className = 'pv-board-square';
+      const cgWrap = this.doc.createElement('div');
+      cgWrap.className = 'cg-wrap is2d';
+      square.append(cgWrap);
+      board.append(square);
+      // The board is a descendant of pvBox so enter/leave semantics keep it
+      // alive while hovered, but fixed positioning lets it escape the
+      // engine panel's overflow clip.
+      board.addEventListener('mouseleave', () => this.resetPvHover());
+      this.pvBoxEl.append(board);
+      this.pvBoardEl = board;
+      this.pvBoardCg = Chessground(cgWrap, config);
+    } else {
+      this.pvBoardCg.set(config);
+    }
+    this.positionPvBoard();
+    this.pvBoardEl!.hidden = false;
+  }
+
+  /** Anchor the fixed preview just under the PV box, clamped inside the
+   *  viewport so it can never hang off the bottom or right edge. */
+  private positionPvBoard(): void {
+    const board = this.pvBoardEl;
+    if (!board) return;
+    const win = this.doc.defaultView;
+    const viewportWidth = win?.innerWidth || 1024;
+    const viewportHeight = win?.innerHeight || 768;
+    const size = Math.min(
+      240,
+      viewportWidth * 0.8,
+      Math.min(viewportWidth, viewportHeight) * 0.4,
+    );
+    const anchor = this.pvBoxEl.getBoundingClientRect();
+    const margin = 4;
+    const left = Math.max(
+      margin,
+      Math.min((anchor.left || 0) + 41.6, viewportWidth - size - margin),
+    );
+    const top = Math.max(
+      margin,
+      Math.min((anchor.bottom || 0) + margin, viewportHeight - size - margin),
+    );
+    board.style.width = `${size}px`;
+    board.style.left = `${left}px`;
+    board.style.top = `${top}px`;
+  }
+
+  private hidePvBoard(): void {
+    if (this.pvBoardEl) this.pvBoardEl.hidden = true;
+  }
+
+  private buildGauge(): void {
+    this.gaugeEl.innerHTML = '';
+    this.gaugeFill = this.doc.createElement('div');
+    this.gaugeFill.className = 'eval-gauge__fill';
+    this.gaugeEl.append(this.gaugeFill);
+    for (let i = 0; i < 7; i++) {
+      const tick = this.doc.createElement('span');
+      tick.className = i === 3 ? 'tick zero' : 'tick';
+      tick.style.height = `${(i + 1) * 12.5}%`;
+      this.gaugeEl.append(tick);
+    }
+  }
+
+  private renderGauge(state: ClientState, orientation: 'white' | 'black'): void {
+    const best = state.enabled ? state.eval?.pvs[0] : undefined;
+    this.gaugeEl.classList.toggle('empty', !best);
+    this.gaugeEl.classList.toggle('reverse', orientation === 'black');
+    const chance = best ? winningChances(best.score) : 0;
+    // White fills from the bottom; ev = +1 → 100% white, −1 → 0%.
+    this.gaugeFill.style.height = `${(chance + 1) * 50}%`;
+  }
+}
