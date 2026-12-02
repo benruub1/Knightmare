@@ -1,7 +1,7 @@
 {
   "name": "knightmare",
   "private": true,
-  "version": "0.0.1",
+  "version": "1.0.0",
   "type": "module",
   "description": "Standalone desktop chess analysis application",
   "packageManager": "pnpm@12.14.0",

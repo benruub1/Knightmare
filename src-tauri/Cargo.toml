@@ -1,6 +1,6 @@
 [package]
 name = "knightmare"
-version = "0.0.1"
+version = "1.0.0"
 description = "Standalone desktop chess analysis application"
 edition = "2021"
 

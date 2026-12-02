@@ -2,8 +2,8 @@
 
 A standalone desktop chess analysis application that reuses as much of the
 [Lichess lila](https://github.com/lichess-org/lila) analysis frontend as
-practical — analysis board, move tree with variations, local engine
-evaluation (Stockfish wasm), opening preparation, and a personal game
+practical — analysis board, move tree with variations, local UCI engine
+evaluation, opening preparation, and a personal game
 database — **without** any gameplay, puzzles, tournaments, chat, or social
 features.
 
@@ -14,7 +14,7 @@ features.
 - Move tree with nested variations, comments, glyphs, and full keyboard
   navigation matching Lichess interaction quality.
 - Local engine analysis: evaluation gauge, multiple principal variations,
-  hover previews of engine lines (Stockfish wasm in-browser/in-app).
+  hover previews of engine lines (external UCI engine, not bundled).
 - PGN import/export, saved studies/chapters, personal notes.
 - Personal game database with filters, game download from online sources,
   and an aggregate opening tree (OpeningTree-style statistics across all
@@ -430,9 +430,9 @@ features.
     (`--platform=windows`), which is how the Windows binary is prepared
     from Linux or macOS.
   - [x] Windows packaging: `src-tauri/tauri.windows.conf.json` is merged
-    into the main configuration on Windows only. It turns bundling on
-    (NSIS), adds the icons, and ships the engine as a bundled resource
-    that lands in `engine/stockfish/` next to the executable.
+    into the main configuration on Windows only and selects the NSIS/MSI
+    targets. Engines are **not** bundled; the release uses only user-managed
+    external engines.
   - [x] Browser front end: the Rust backend serves the app over HTTP
     (`POST /api/invoke`, `GET /api/events`, `POST /api/emit`) and
     `src/bridge.ts` picks IPC or HTTP at runtime, so the same front end
@@ -502,15 +502,20 @@ features.
 
 ```sh
 pnpm install                     # once
-pnpm setup                       # download the Stockfish engine (~100 MB, not in git)
 pnpm build                       # bundle the frontend into dist/
 pnpm tauri dev                   # run the desktop app
 ```
 
-`pnpm setup` fetches the Stockfish build for this machine into
-`engine/stockfish/` (the directory is git-ignored). To fetch the Windows
-binary from Linux or macOS: `node scripts/fetch-stockfish.mjs
---platform=windows`.
+Engine analysis is optional. The installer does not ship a chess engine;
+during development you can fetch the official Stockfish binary for this
+machine into the git-ignored `engine/stockfish/` directory with `pnpm setup`.
+To fetch the Windows binary from Linux or macOS:
+`node scripts/fetch-stockfish.mjs --platform=windows`.
+
+> **Engine selection status:** the current release resolves an engine from
+> the `KNIGHTMARE_STOCKFISH` environment variable (or a development checkout
+> path). A Settings → Engines → Add Engine browser is not implemented yet;
+> see *Outstanding engine work* below.
 
 ## Browser front end
 
@@ -537,6 +542,42 @@ How it works: `src/bridge.ts` picks the transport — Tauri's IPC inside the
 webview, `POST /api/invoke` plus a server-sent-event stream in a browser —
 so the application code is identical in both.
 
+## Distribution (1.0.0)
+
+Release builds use Tauri 2's native bundler. The application version is
+`1.0.0` in `package.json`, `src-tauri/Cargo.toml` and
+`src-tauri/tauri.conf.json`; future releases follow semantic versioning
+(patch for fixes, minor for features, major for breaking changes).
+
+- **Linux:** `deb` and `AppImage` (`pnpm tauri build`).
+- **Windows:** `nsis` and `msi` (`pnpm tauri build` on Windows; the
+  platform-specific `src-tauri/tauri.windows.conf.json` selects those
+  targets).
+- **macOS:** not configured for 1.0.0.
+
+The installer contains only the compiled application and the frontend assets
+in `dist/`. It deliberately does **not** contain a chess engine, PGN files,
+user databases, credentials, source maps or development artefacts.
+
+### User data
+
+The library database is created at `chess.db` inside the OS application data
+directory reported by Tauri (`app_data_dir()`), for example
+`~/.local/share/com.github.benruub1.knightmare/chess.db` on Linux. Installing,
+updating or reinstalling the application never writes to that directory, and
+uninstalling does not remove it. Existing databases are migrated in place
+with a backup copy (`chess.db.backup-v{N}`) taken before each schema upgrade.
+
+### Outstanding engine work
+
+Chess engines are intentionally user-managed and are not bundled or
+downloaded. The current release can use an engine through the
+`KNIGHTMARE_STOCKFISH` environment variable, but the planned
+Settings → Engines → Add Engine → Browse flow is not implemented yet. When no
+engine is configured the application still starts and the engine panel
+reports that no engine is available; library, board, PGN, studies and
+analysis-graph functionality remain usable.
+
 ## Windows build
 
 Windows builds are native: Rust (MSVC toolchain), Node and pnpm on the
@@ -544,14 +585,12 @@ Windows machine, then
 
 ```sh
 pnpm install
-node scripts/fetch-stockfish.mjs  # the Windows Stockfish binary
-pnpm tauri build                  # NSIS installer under src-tauri/target/release/bundle/
+pnpm tauri build                  # NSIS and MSI installers under src-tauri/target/release/bundle/
 ```
 
 - `src-tauri/tauri.windows.conf.json` is merged into the main configuration
-  on Windows only: it enables the NSIS bundle, the icons, and the bundled
-  engine. The engine is installed in `engine/stockfish/` next to the
-  executable, where the app looks for it.
+  on Windows only and selects the NSIS/MSI targets. It does not bundle an
+  engine.
 - The frontend is platform independent; the backend needs the MSVC
   toolchain and the WebView2 runtime (the installer downloads it).
 - Cross-compiling from Linux or macOS is not supported: Tauri on Windows
@@ -580,8 +619,8 @@ pnpm tauri build                  # NSIS installer under src-tauri/target/releas
 - **M11** Empty-until-filtered explorer, PGN filenames as the only game
   collections, scoped Positions/Studies folders with virtual Other, and
   full-width Library layouts ✅
-- **M12** Native Windows packaging (NSIS + bundled engine) and a browser
-  front end served by the same Rust backend ✅
+- **M12** Native Windows packaging (NSIS) and a browser front end served by
+  the same Rust backend ✅
 - **M13** Analysis layout: collapsed Game Analysis strip, bigger board, no
   sideways scrolling, settings button on the right of the engine bar ✅
 - **M14** Settings: Board themes/pieces/notation/engine bar, Display,

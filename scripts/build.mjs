@@ -1,6 +1,11 @@
 import { build } from 'esbuild';
 import { cp, mkdir, rm } from 'node:fs/promises';
 
+// `--release` is used by Tauri's beforeBuildCommand. Release bundles must not
+// carry source maps or other development artefacts; `pnpm build` keeps them
+// for local debugging.
+const release = process.argv.includes('--release');
+
 await rm('dist', { recursive: true, force: true });
 await mkdir('dist', { recursive: true });
 
@@ -9,7 +14,8 @@ await build({
   bundle: true,
   format: 'esm',
   outfile: 'dist/app.js',
-  sourcemap: true,
+  sourcemap: !release,
+  minify: release,
   target: ['es2022'],
   logLevel: 'info',
 });

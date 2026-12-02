@@ -233,16 +233,17 @@ fn parse_info(rest: &str) -> Option<ParsedLine> {
     }))
 }
 
-/// Locate the Stockfish binary.
+/// Locate the configured UCI engine executable.
 ///
 /// Search order:
 /// 1. `KNIGHTMARE_STOCKFISH` — explicit override, always wins.
-/// 2. Next to the running executable (packaged layout) and in Tauri's
+/// 2. Next to the running executable (legacy bundled layout) and in Tauri's
 ///    resource directory beside it.
-/// 3. The repository checkout the binary was built from (dev layout).
+/// 3. The repository checkout the binary was built from (debug builds only;
+///    release binaries must not embed the build machine's paths).
 ///
-/// The first candidate that exists wins; when nothing exists the first
-/// candidate's path is returned anyway so the spawn error names a real
+/// No engine is shipped with the installer. When nothing is configured the
+/// first candidate's path is returned anyway so the spawn error names a real
 /// location instead of an empty path.
 #[allow(dead_code)]
 pub fn resolve_engine_path() -> PathBuf {
@@ -257,13 +258,13 @@ pub fn resolve_engine_path_from(app: Option<&AppHandle>) -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut fallback: Option<PathBuf> = None;
     for rel in engine_bin_candidates() {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                // Packaged layout: the bundle copies the engine next to the
-                // executable, and/or under the `resources` subdirectory.
+                // Packaged layout: the engine may sit next to the executable,
+                // and/or under the `resources` subdirectory.
                 let beside = dir.join(rel);
                 if beside.exists() {
                     return beside;
@@ -282,16 +283,25 @@ pub fn resolve_engine_path_from(app: Option<&AppHandle>) -> PathBuf {
                 }
             }
         }
-        // Dev layout: the checkout this binary was compiled in.
-        let in_repo = repo_root.join(rel);
-        if in_repo.exists() {
-            return in_repo;
-        }
-        if fallback.is_none() {
-            fallback = Some(in_repo);
+        // Dev layout: the checkout this binary was compiled in. Never compile
+        // this absolute path into a release binary.
+        #[cfg(debug_assertions)]
+        {
+            let in_repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(rel);
+            if in_repo.exists() {
+                return in_repo;
+            }
+            if fallback.is_none() {
+                fallback = Some(in_repo);
+            }
         }
     }
-    fallback.unwrap_or_else(|| repo_root.join("engine").join("stockfish").join("stockfish"))
+    // Release builds ship no engine. Fall back to a plain name so the OS can
+    // resolve a user-supplied `stockfish` on PATH; otherwise the spawn error
+    // below explains that no engine is configured.
+    fallback.unwrap_or_else(|| PathBuf::from("stockfish"))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -467,11 +477,15 @@ impl EngineShared {
       .stdout(Stdio::piped())
       .stderr(Stdio::piped())
       .spawn()
-      .map_err(|e| {
-        format!(
-          "failed to spawn Stockfish at {} ({e}); set the exec bit (`chmod +x`) or point KNIGHTMARE_STOCKFISH at the binary",
-          path.display()
-        )
+      .map_err(|e| match e.kind() {
+          std::io::ErrorKind::NotFound => format!(
+              "no chess engine is configured (no executable at {}); set KNIGHTMARE_STOCKFISH to a UCI engine executable",
+              path.display()
+          ),
+          _ => format!(
+              "failed to start the chess engine at {} ({e}); check that the file exists and is executable",
+              path.display()
+          ),
       })?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stdin = child.stdin.take().expect("piped stdin");

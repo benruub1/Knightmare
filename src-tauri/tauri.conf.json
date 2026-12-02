@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Knightmare",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "identifier": "com.github.benruub1.knightmare",
   "build": {
     "frontendDist": "../dist",
-    "beforeBuildCommand": "node scripts/build.mjs"
+    "beforeBuildCommand": "node scripts/build.mjs --release"
   },
   "app": {
     "windows": [
@@ -14,7 +14,9 @@
         "width": 1200,
         "height": 800,
         "minWidth": 700,
-        "minHeight": 500
+        "minHeight": 500,
+        "resizable": true,
+        "center": true
       }
     ],
     "security": {
@@ -23,6 +25,17 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"]
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "Utility",
+    "shortDescription": "Standalone desktop chess analysis application",
+    "longDescription": "Knightmare is a standalone desktop chess analysis application with a local game library, move tree, opening explorer, studies and optional external UCI engine analysis.",
+    "publisher": "benruub1",
+    "copyright": "Copyright © 2026 benruub1"
   }
 }
