@@ -1,0 +1,107 @@
+// Save Game metadata rules: optional ratings, real dates (with leap years),
+// and the single folder picker that owns both provider and folder selection.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { JSDOM } from 'jsdom';
+
+import { renderFolderPicker, defaultFolderSelection } from '../src/folderPicker';
+import { validGameDate } from '../src/saveTree';
+import type { LibraryTree } from '../src/libraryDb';
+
+const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+(globalThis as Record<string, unknown>).document = dom.window.document;
+(globalThis as Record<string, unknown>).window = dom.window;
+
+const tree = (): LibraryTree => ({
+  roots: [
+    {
+      key: 'all', label: 'All games', nodeType: 'all', parentKey: null, gameCount: 4,
+      filter: {}, connected: null, children: [],
+    },
+    {
+      key: 'otb', label: 'OTB', nodeType: 'group', parentKey: null, gameCount: 1,
+      filter: { providerIds: ['provider-system-otb'] }, connected: null,
+      children: [
+        {
+          key: 'provider:provider-system-otb', label: 'OTB games', nodeType: 'provider',
+          parentKey: 'otb', gameCount: 1,
+          filter: { classification: 'otb', providerIds: ['provider-system-otb'] },
+          connected: null, children: [],
+        },
+      ],
+    },
+    {
+      key: 'online', label: 'Online', nodeType: 'group', parentKey: null, gameCount: 3,
+      filter: {}, connected: null,
+      children: [
+        {
+          key: 'provider:provider-system-lichess', label: 'Lichess', nodeType: 'provider',
+          parentKey: 'online', gameCount: 2,
+          filter: { classification: 'online', providerIds: ['provider-system-lichess'] },
+          connected: null,
+          children: [
+            {
+              key: 'collection:c1', label: 'Studies', nodeType: 'collection',
+              parentKey: 'provider:provider-system-lichess', gameCount: 1,
+              filter: { collectionIds: ['c1'], providerIds: ['provider-system-lichess'] },
+              connected: null, children: [],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+});
+
+test('dates accept real leap days and reject impossible ones', () => {
+  assert.equal(validGameDate(''), true);
+  assert.equal(validGameDate('2024.02.29'), true, '2024 is a leap year');
+  assert.equal(validGameDate('2026.02.29'), false, '2026 is not a leap year');
+  assert.equal(validGameDate('2024.13.01'), false);
+  assert.equal(validGameDate('2024.04.31'), false);
+  assert.equal(validGameDate('2024-01-01'), false, 'the placeholder format is YYYY.MM.DD');
+  // An existing partial imported date survives an unrelated edit.
+  assert.equal(validGameDate('2024.??.??', '2024.??.??'), true);
+  assert.equal(validGameDate('2024.??.??', '2023.01.01'), false);
+});
+
+test('the folder picker defaults to OTB and stores provider plus folder', () => {
+  const defaultSelection = defaultFolderSelection(tree());
+  assert.deepEqual(defaultSelection, { providerId: 'provider-system-otb', collectionIds: [] });
+
+  const host = dom.window.document.createElement('div');
+  dom.window.document.body.append(host);
+  const picker = renderFolderPicker(host, tree());
+  assert.deepEqual(picker.value(), { providerId: 'provider-system-otb', collectionIds: [] });
+
+  const lichess = host.querySelector<HTMLElement>(
+    '[data-node-key="provider:provider-system-lichess"]',
+  )!;
+  lichess.click();
+  assert.deepEqual(picker.value(), {
+    providerId: 'provider-system-lichess',
+    collectionIds: [],
+  });
+
+  const folder = host.querySelector<HTMLElement>('[data-node-key="collection:c1"]')!;
+  folder.click();
+  assert.deepEqual(picker.value(), {
+    providerId: 'provider-system-lichess',
+    collectionIds: ['c1'],
+  });
+  assert.equal(host.querySelectorAll('[data-state="full"]').length, 2, 'one folder tick');
+});
+
+test('editing a game restores its selected folder', () => {
+  const host = dom.window.document.createElement('div');
+  const picker = renderFolderPicker(host, tree(), {
+    providerId: 'provider-system-lichess',
+    collectionIds: ['c1'],
+  });
+  assert.deepEqual(picker.value(), {
+    providerId: 'provider-system-lichess',
+    collectionIds: ['c1'],
+  });
+  const selected = host.querySelector<HTMLElement>('[data-node-key="collection:c1"]')!;
+  assert.equal(selected.dataset.state, 'full');
+});

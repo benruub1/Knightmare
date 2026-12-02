@@ -12,7 +12,9 @@ import { initNav } from '../src/nav';
 let dom: JSDOM;
 let doc: Document;
 let selected: string[];
+let pageIds: Array<string | undefined>;
 let clicks: number;
+let nav: ReturnType<typeof initNav>;
 
 const click = (el: Element): void => {
   el.dispatchEvent(
@@ -26,15 +28,16 @@ before(() => {
   dom = new JSDOM(readFileSync(htmlPath, 'utf8'));
   doc = dom.window.document;
   selected = [];
+  pageIds = [];
   clicks = 0;
-  initNav(doc, {
-    onSelect: view => {
+  nav = initNav(doc, {
+    onSelect: (view, pageId) => {
       clicks += 1;
       selected.push(view);
+      pageIds.push(pageId);
     },
   });
 });
-
 test('nav: header exposes brand, three section groups, and a settings link', () => {
   const header = doc.querySelector('header#top.site-header');
   assert.ok(header, 'header#top missing');
@@ -54,13 +57,20 @@ test('nav: header exposes brand, three section groups, and a settings link', () 
     assert.ok(item.querySelector('svg'), `icon missing on ${item.textContent}`);
   }
 
-  const dropdown = header!.querySelector<HTMLElement>('.topnav__dropdown')!;
+  const dropdown = header!.querySelector<HTMLElement>('[aria-label="Library sections"]')!;
   assert.ok(dropdown, 'Library hover menu missing');
   assert.deepEqual(
     [...dropdown.querySelectorAll('a')].map(a => a.textContent?.trim()),
     ['Games', 'Studies', 'Positions'],
   );
   assert.equal(dropdown.querySelector<HTMLElement>('[data-view="games"]')?.getAttribute('href'), '#');
+
+  const analysisGroup = header!.querySelector<HTMLElement>('.topnav__group [data-nav-group="analysis"]')!;
+  assert.ok(analysisGroup, 'Analysis is a hover group');
+  assert.equal(analysisGroup.getAttribute('href'), '#');
+  const analysisMenu = header!.querySelector<HTMLElement>('[data-analysis-menu]')!;
+  assert.ok(analysisMenu, 'Analysis hover menu missing');
+  assert.equal(analysisMenu.getAttribute('aria-label'), 'Analysis pages');
 
   const tabs = doc.querySelector<HTMLElement>('.library-tabs')!;
   assert.equal(tabs.hidden, true, 'library tabs are hidden until Library is active');
@@ -174,6 +184,16 @@ test('nav: disabled sections stay inert while Settings navigates', () => {
   click(doc.querySelector<HTMLElement>('.topnav [data-view="analysis"]')!);
 });
 
+test('nav: Library dropdown is dismissed on selection and reopens after mouseleave', () => {
+  const group = doc.querySelector<HTMLElement>('.topnav__group [data-nav-group="library"]')!.closest<HTMLElement>('.topnav__group')!;
+  const item = group.querySelector<HTMLElement>('.topnav__dropdown [data-view="games"]')!;
+  click(item);
+  assert.ok(group.classList.contains('dropdown-dismissed'), 'selection closes the dropdown');
+  group.dispatchEvent(new dom.window.MouseEvent('mouseleave', { bubbles: false }));
+  assert.equal(group.classList.contains('dropdown-dismissed'), false, 'leaving re-arms hover');
+  click(doc.querySelector<HTMLElement>('.topnav [data-view="analysis"]')!);
+});
+
 test('nav: a future section slots in via data-view and takes the active state', () => {
   selected = [];
   const topnav = doc.querySelector('.topnav')!;
@@ -195,4 +215,52 @@ test('nav: a future section slots in via data-view and takes the active state', 
   assert.deepEqual(selected, ['study', 'analysis']);
   assert.ok(analysis.classList.contains('active'));
   future.remove();
+});
+
+test('nav: analysis template entries pass their page id and keep the group active', () => {
+  selected = [];
+  pageIds = [];
+  clicks = 0;
+  const menu = doc.querySelector<HTMLElement>('[data-analysis-menu]')!;
+  const link = doc.createElement('a');
+  link.href = '#';
+  link.dataset.view = 'analysis';
+  link.dataset.pageId = 'editor';
+  link.textContent = 'Board editor';
+  menu.append(link);
+
+  click(link);
+  assert.deepEqual(selected, ['analysis']);
+  assert.deepEqual(pageIds, ['editor']);
+  const anchor = doc.querySelector<HTMLElement>('.topnav [data-nav-group="analysis"]')!;
+  assert.ok(anchor.classList.contains('active'));
+  assert.equal(anchor.getAttribute('aria-current'), 'page');
+  assert.equal(
+    link.classList.contains('active'),
+    false,
+    'template entries are marked by the controller render pass, not setActive',
+  );
+
+  link.remove();
+  click(anchor);
+  assert.deepEqual(selected, ['analysis', 'analysis']);
+  assert.deepEqual(pageIds, ['editor', undefined], 'the section anchor opens the default');
+});
+
+test('nav: locking blocks navigation and dropdowns during layout editing', () => {
+  selected = [];
+  clicks = 0;
+  nav.setLocked(true);
+  assert.equal(nav.isLocked(), true);
+  assert.ok(doc.body.classList.contains('layout-editing'));
+  click(doc.querySelector<HTMLElement>('.topnav [data-view="analysis"]')!);
+  click(doc.querySelector<HTMLElement>('.site-title')!);
+  assert.deepEqual(selected, []);
+  assert.equal(clicks, 0);
+
+  nav.setLocked(false);
+  assert.equal(nav.isLocked(), false);
+  assert.equal(doc.body.classList.contains('layout-editing'), false);
+  click(doc.querySelector<HTMLElement>('.site-title')!);
+  assert.deepEqual(selected, ['analysis']);
 });

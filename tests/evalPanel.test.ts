@@ -60,13 +60,26 @@ const makePanel = () => {
   const settings: { key: string; value: number | string }[] = [];
   const clicks: string[][] = [];
   const wraps: Set<number>[] = [];
+  let retries = 0;
   const panel = new EvalPanel(host, gauge, {
     onToggle: e => toggled.push(e),
     onSetting: (key, value) => settings.push({ key, value }),
     onPvClick: ucis => clicks.push(ucis),
     onLinesWrap: lines => wraps.push(new Set(lines)),
+    onRetry: () => {
+      retries += 1;
+    },
   });
-  return { host, gauge, panel, toggled, settings, clicks, wraps };
+  return {
+    host,
+    gauge,
+    panel,
+    toggled,
+    settings,
+    clicks,
+    wraps,
+    retryCount: () => retries,
+  };
 };
 
 const state = (patch: Partial<ClientState>): ClientState => ({
@@ -122,9 +135,10 @@ test('winningChances: 0cp = 0, large positive → ~1, mate 3 near max', () => {
 test('pvSans: converts UCI to SAN from the given fen', () => {
   const start = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
   assert.deepEqual(pvSans(start, ['e2e4', 'e7e5', 'g1f3', 'b8c6']), ['e4', 'e5', 'Nf3', 'Nc6']);
-  // stops cleanly at an unparseable token instead of throwing
+  // stops cleanly at an illegal or unparseable token instead of throwing
   assert.deepEqual(pvSans(start, ['e2e4', 'garbage']), ['e4']);
-  assert.deepEqual(pvSans('not-a-fen', ['e2e4']), ['e2e4']);
+  assert.deepEqual(pvSans(start, ['e2e5']), []);
+  assert.deepEqual(pvSans('not-a-fen', ['e2e4']), []);
 });
 
 test('bar: off state shows toggle off, dash pearl, "Engine off"', () => {
@@ -261,6 +275,35 @@ test('failed state: bang pearl + error meta', () => {
   assert.ok(host.querySelector('.ceval__meta')!.classList.contains('error'));
 });
 
+test('failure offers a Retry action that is hidden while healthy', () => {
+  const { host, panel, retryCount } = makePanel();
+  const retry = host.querySelector<HTMLButtonElement>('.ceval__retry')!;
+  assert.equal(retry.hidden, true, 'no retry button while the engine is healthy');
+  panel.update(
+    state({
+      enabled: true,
+      status: 'failed',
+      error: 'recovery exhausted',
+      failure: { category: 'recovery', message: 'recovery exhausted' },
+    }),
+    'white',
+  );
+  assert.equal(retry.hidden, false, 'a failure exposes Retry');
+  assert.match(retry.title, /recovery/);
+  retry.click();
+  assert.equal(retryCount(), 1);
+
+  panel.update(state({ enabled: true, status: 'computing' }), 'white');
+  assert.equal(retry.hidden, true, 'the action disappears once the engine recovers');
+});
+
+test('recovering state reports a restart, not a generic failure', () => {
+  const { host, panel } = makePanel();
+  panel.update(state({ enabled: true, status: 'recovering', error: undefined }), 'white');
+  assert.match(host.querySelector('.ceval__meta')?.textContent ?? '', /Restarting engine/);
+  assert.equal(host.querySelector<HTMLButtonElement>('.ceval__retry')!.hidden, true);
+});
+
 test('toggle click reports intent', () => {
   const { host, panel, toggled } = makePanel();
   const sw = host.querySelector<HTMLButtonElement>('.ceval__switch')!;
@@ -294,8 +337,11 @@ test('the engine bar ends with the settings button, after the progress bar', () 
   assert.equal(order[0], 'ceval__switch');
   assert.equal(order[1], 'ceval__pearl');
   assert.equal(order[2], 'ceval__meta');
-  assert.equal(order[3], 'ceval__progress');
-  assert.match(order[4] ?? '', /ceval__gear/, 'the settings button belongs on the right');
+  // The Retry action sits between the status text and the progress bar; it is
+  // hidden unless the engine has failed.
+  assert.equal(order[3], 'ceval__retry');
+  assert.equal(order[4], 'ceval__progress');
+  assert.match(order[5] ?? '', /ceval__gear/, 'the settings button belongs on the right');
 });
 
 test('gear opens settings; sliders/select/number changes report new values', () => {
@@ -672,4 +718,32 @@ test('setExpandedLines installs persisted expansion (restart path)', () => {
   assert.equal(rows[0]!.classList.contains('pv--nowrap'), true);
   assert.equal(rows[1]!.classList.contains('pv--nowrap'), false);
   assert.equal(rows[2]!.classList.contains('pv--nowrap'), true);
+});
+
+test('layout-editor template shows five expanded lines and restores live state', () => {
+  const { host, panel, wraps } = makePanel();
+  panel.setExpandedLines(new Set([1]));
+  panel.update(state(pvState([['e2e4', 'e7e5'], ['d2d4', 'd7d5']])), 'white');
+
+  panel.setTemplate(true);
+  let rows = [...host.querySelectorAll('.pv')];
+  assert.equal(rows.length, 5, 'the maximum five PV rows are shown');
+  for (const row of rows) {
+    assert.equal(
+      row.classList.contains('pv--nowrap'),
+      false,
+      'every template row is expanded (worst-case height)',
+    );
+  }
+  assert.deepEqual(wraps, [], 'the template never persists a line-count change');
+
+  // A running engine keeps updating; the template stays put meanwhile.
+  panel.update(state(pvState([['d2d4']])), 'white');
+  rows = [...host.querySelectorAll('.pv')];
+  assert.equal(rows.length, 5, 'live updates do not shrink the template while editing');
+
+  panel.setTemplate(false);
+  rows = [...host.querySelectorAll('.pv')];
+  assert.equal(rows.length, 1, 'the live snapshot is restored on exit');
+  assert.equal(rows[0]!.classList.contains('pv--nowrap'), true);
 });

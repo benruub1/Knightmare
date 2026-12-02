@@ -43,6 +43,7 @@ mod analysis_datasets;
 mod collections;
 mod engine_profiles;
 mod explorer;
+pub(crate) mod folder_ops;
 mod folders;
 pub(crate) mod game_sources;
 mod library_tree;
@@ -596,6 +597,123 @@ pub fn db_provider_move_games(
     state.with(|conn| providers::move_games(conn, &source_id, &destination_id))
 }
 
+// ---------------------------------------------------------------- folders
+
+/// Create an ordinary organizational folder. Unlike db_collection_create this
+/// never creates or reuses a provider: folders and sources are separate
+/// backend entities.
+#[tauri::command]
+pub fn db_game_folder_create(
+    state: DbHandle,
+    name: String,
+    parent_id: Option<String>,
+    classification: Option<String>,
+    provider_id: Option<String>,
+) -> Result<GameCollection, String> {
+    state.with(|conn| {
+        collections::create_collection_scoped(
+            conn,
+            &name,
+            None,
+            None,
+            parent_id.as_deref(),
+            classification.as_deref(),
+            None,
+            provider_id.as_deref(),
+        )
+    })
+}
+
+/// Delete a destination folder. `mode` is "move" (requires destination_id) or
+/// "delete_games" (explicit permanent deletion).
+#[tauri::command]
+pub fn db_folder_delete_destination(
+    state: DbHandle,
+    provider_id: String,
+    mode: String,
+    destination_id: Option<String>,
+) -> Result<folder_ops::FolderDeleteReport, String> {
+    let parsed = match mode.as_str() {
+        "move" => folder_ops::DestinationDeletion::Move {
+            destination_id: destination_id
+                .ok_or_else(|| "a destination is required".to_string())?,
+        },
+        "delete_games" => folder_ops::DestinationDeletion::DeleteGames,
+        other => return Err(format!("unknown destination deletion mode: {other}")),
+    };
+    state.with(|conn| folder_ops::delete_destination(conn, &provider_id, parsed))
+}
+
+/// Delete an organizational folder and its subtree. `mode` is "move",
+/// "delete_games" or "promote_children".
+#[tauri::command]
+pub fn db_folder_delete_container(
+    state: DbHandle,
+    collection_id: String,
+    mode: String,
+    destination_id: Option<String>,
+) -> Result<folder_ops::FolderDeleteReport, String> {
+    let parsed = match mode.as_str() {
+        "move" => folder_ops::ContainerDeletion::Move {
+            destination_id: destination_id
+                .ok_or_else(|| "a destination is required".to_string())?,
+        },
+        "delete_games" => folder_ops::ContainerDeletion::DeleteGames,
+        "promote_children" => folder_ops::ContainerDeletion::PromoteChildren,
+        other => return Err(format!("unknown container deletion mode: {other}")),
+    };
+    state.with(|conn| folder_ops::delete_container(conn, &collection_id, parsed))
+}
+
+/// Unified folder deletion. `folder_kind` is the tree node kind so the backend
+/// can route by stable id instead of relying on legacy `collectionId` payloads.
+#[tauri::command]
+pub fn db_game_folder_delete(
+    state: DbHandle,
+    folder_id: String,
+    folder_kind: String,
+    mode: String,
+    destination_id: Option<String>,
+) -> Result<folder_ops::FolderDeleteReport, String> {
+    if folder_kind == "provider" || folder_id.starts_with("provider-") {
+        let parsed = match mode.as_str() {
+            "move" => folder_ops::DestinationDeletion::Move {
+                destination_id: destination_id
+                    .ok_or_else(|| "a destination is required".to_string())?,
+            },
+            "delete_games" => folder_ops::DestinationDeletion::DeleteGames,
+            other => return Err(format!("unknown destination deletion mode: {other}")),
+        };
+        return state.with(|conn| folder_ops::delete_destination(conn, &folder_id, parsed));
+    }
+    if folder_kind == "system-collection" {
+        // The OTB group is backed by the fixed OTB provider; Online is protected.
+        if folder_id == system_collections::SYSTEM_COLLECTION_ONLINE {
+            return Err("this folder is required for online games".into());
+        }
+        let parsed = match mode.as_str() {
+            "move" => folder_ops::DestinationDeletion::Move {
+                destination_id: destination_id
+                    .ok_or_else(|| "a destination is required".to_string())?,
+            },
+            "delete_games" => folder_ops::DestinationDeletion::DeleteGames,
+            other => return Err(format!("unknown destination deletion mode: {other}")),
+        };
+        return state
+            .with(|conn| folder_ops::delete_destination(conn, providers::PROVIDER_OTB, parsed));
+    }
+    let parsed = match mode.as_str() {
+        "move" => folder_ops::ContainerDeletion::Move {
+            destination_id: destination_id
+                .ok_or_else(|| "a destination is required".to_string())?,
+        },
+        "delete_games" => folder_ops::ContainerDeletion::DeleteGames,
+        "promote_children" => folder_ops::ContainerDeletion::PromoteChildren,
+        other => return Err(format!("unknown container deletion mode: {other}")),
+    };
+    state.with(|conn| folder_ops::delete_container(conn, &folder_id, parsed))
+}
+
 // ----------------------------------------------------------------- games
 
 #[tauri::command]
@@ -693,6 +811,28 @@ pub fn db_game_update(state: DbHandle, input: GameUpdateInput) -> Result<Game, S
 #[tauri::command]
 pub fn db_game_delete(state: DbHandle, id: String) -> Result<(), String> {
     state.with(|conn| collections::delete_game(conn, &id))
+}
+
+/// Delete several games; games and their PGNs are removed, collections stay.
+#[tauri::command]
+pub fn db_game_delete_many(state: DbHandle, ids: Vec<String>) -> Result<i64, String> {
+    state.with(|conn| collections::delete_games(conn, &ids))
+}
+
+/// Change the provider (and therefore classification) of several games.
+#[tauri::command]
+pub fn db_game_set_provider(
+    state: DbHandle,
+    ids: Vec<String>,
+    provider_id: String,
+) -> Result<i64, String> {
+    state.with(|conn| collections::set_games_provider(conn, &ids, &provider_id))
+}
+
+/// Every game id matching a query, without pagination (used by Select All).
+#[tauri::command]
+pub fn db_game_query_ids(state: DbHandle, input: GameQueryInput) -> Result<Vec<String>, String> {
+    state.with(|conn| collections::query_ids(conn, &input))
 }
 
 /// Transactional batch import for PGN: per-game savepoints inside one batch
@@ -2721,6 +2861,57 @@ mod tests {
     }
 
     #[test]
+    fn v13_database_migrates_to_v14_with_nullable_ratings_and_comments() {
+        let path = temp_path("v13-to-v14");
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, &migrate::MIGRATIONS[..13]).expect("v13");
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification, created_at, modified_at)
+                 VALUES ('g-legacy', '1. e4 1-0', 'provider-system-otb', 'otb', 1, 1)",
+                [],
+            )
+            .expect("legacy game");
+        }
+        {
+            let conn = Connection::open(&path).expect("reopen");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, migrate::MIGRATIONS).expect("v14");
+            let (white_elo, black_elo, comments): (Option<i64>, Option<i64>, Option<String>) =
+                conn.query_row(
+                    "SELECT white_elo, black_elo, comments FROM games WHERE id = 'g-legacy'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(white_elo, None, "existing games keep a missing rating");
+            assert_eq!(black_elo, None);
+            assert_eq!(comments, None);
+            // The columns are writable and additive: the stored PGN is untouched.
+            conn.execute(
+                "UPDATE games SET white_elo = 2000, black_elo = 1990, comments = 'note'
+                 WHERE id = 'g-legacy'",
+                [],
+            )
+            .expect("write metadata");
+            let pgn: String = conn
+                .query_row("SELECT pgn FROM games WHERE id = 'g-legacy'", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(pgn, "1. e4 1-0");
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                14
+            );
+        }
+        cleanup(&path);
+    }
+
+    #[test]
     fn root_collection_creation_creates_a_provider_but_nested_does_not() {
         use std::sync::Arc;
 
@@ -3209,11 +3400,14 @@ mod tests {
                 black_id: None,
                 white_name: Some("White".into()),
                 black_name: Some("Black".into()),
+                white_elo: None,
+                black_elo: None,
                 result: Some("1-0".into()),
                 date: None,
                 event: None,
                 site: None,
                 round: None,
+                comments: None,
                 pgn: "1. e4 e5 2. Nf3 *".into(),
             },
         )

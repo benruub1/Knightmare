@@ -39,10 +39,11 @@ const fake = (onAnalyse?: (args: Record<string, unknown>, emit: FakeEngine['emit
   return fakeEngine;
 };
 
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const positions = [
-  { ply: 0, fen: 'root w', stm: 'w' as const },
-  { ply: 1, fen: 'move1 b', stm: 'b' as const },
-  { ply: 2, fen: 'move2 w', stm: 'w' as const },
+  { ply: 0, fen: START_FEN, stm: 'w' as const },
+  { ply: 1, fen: START_FEN, stm: 'b' as const },
+  { ply: 2, fen: START_FEN, stm: 'w' as const },
 ];
 
 const options = (gen = 1): BatchAnalysisOptions => ({
@@ -99,7 +100,7 @@ test('batch analysis evaluates each mainline position and returns engine points'
   assert.equal(analyses.length, 3);
   assert.deepEqual(analyses[0]!.args, {
     gen: 1,
-    fen: 'root w',
+    fen: START_FEN,
     multipv: 1,
     movetimeMs: 300,
     threads: 2,

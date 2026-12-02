@@ -5,7 +5,14 @@
 // Structure lives in HTML, behavior here, like main.ts + movelist.ts.
 
 export interface NavHandlers {
-  onSelect: (view: string) => void;
+  /** `pageId` is set when a template entry in a section menu was clicked. */
+  onSelect: (view: string, pageId?: string) => void;
+}
+
+export interface NavController {
+  /** Block navigation (used while a layout editing session is open). */
+  setLocked: (locked: boolean) => void;
+  isLocked: () => boolean;
 }
 
 const viewOf = (el: Element): string | undefined => {
@@ -17,6 +24,9 @@ const LIBRARY_VIEWS = new Set(['library', 'games', 'study']);
 
 const setActive = (root: Document | Element, view: string): void => {
   for (const link of root.querySelectorAll<HTMLElement>('[data-view]')) {
+    // Template entries are marked by the controller's own render pass; they
+    // all share data-view="analysis" and would otherwise light up together.
+    if (link.hasAttribute('data-page-id')) continue;
     const linkView = viewOf(link);
     const group = link.dataset.navGroup;
     const on = group
@@ -28,14 +38,44 @@ const setActive = (root: Document | Element, view: string): void => {
   }
 };
 
-export const initNav = (root: Document | Element, { onSelect }: NavHandlers): void => {
+export const initNav = (root: Document | Element, { onSelect }: NavHandlers): NavController => {
+  let locked = false;
+
+  // A clicked dropdown item keeps focus, which would keep :focus-within (and
+  // often :hover) open. Dismiss the group until the pointer leaves it.
+  for (const group of root.querySelectorAll<HTMLElement>('.topnav__group')) {
+    group.addEventListener('mouseleave', () => group.classList.remove('dropdown-dismissed'));
+  }
+
   root.addEventListener('click', e => {
     const item = (e.target as Element | null)?.closest?.('a[data-view], button[data-view]');
     if (!item || !root.contains(item)) return;
     const view = viewOf(item);
     if (!view) return;
+    if (locked) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     e.preventDefault();
+    const group = item.closest<HTMLElement>('.topnav__group');
+    if (group) {
+      group.classList.add('dropdown-dismissed');
+      (item as HTMLElement).blur();
+    }
     setActive(root, view);
-    onSelect(view);
+    onSelect(view, item.getAttribute('data-page-id') ?? undefined);
   });
+
+  return {
+    setLocked: (value: boolean): void => {
+      locked = value;
+      const doc = root.nodeType === 9 ? (root as Document) : root.ownerDocument;
+      doc?.body.classList.toggle('layout-editing', value);
+      for (const group of root.querySelectorAll<HTMLElement>('.topnav__group')) {
+        group.classList.toggle('dropdown-dismissed', value);
+      }
+    },
+    isLocked: () => locked,
+  };
 };

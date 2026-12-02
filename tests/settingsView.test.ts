@@ -7,6 +7,7 @@ import { JSDOM } from 'jsdom';
 
 import { DEFAULT_PREFERENCES, type AppPreferences } from '../src/prefs';
 import { initSettingsView } from '../src/settingsView';
+import { createDefaultPages } from '../src/layout/layoutModel';
 
 const html = readFileSync(`${process.cwd()}/index.html`, 'utf8');
 
@@ -49,7 +50,7 @@ test('the section menu offers Board first and Board is selected', () => {
   const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')];
   assert.deepEqual(
     tabs.map(tab => tab.dataset.settingsTab),
-    ['board', 'display', 'gameplay', 'sound', 'other'],
+    ['board', 'display', 'analysis', 'gameplay', 'sound', 'other'],
   );
   assert.equal(tabs[0]!.getAttribute('aria-selected'), 'true');
   assert.ok(tabs[0]!.classList.contains('active'));
@@ -204,4 +205,157 @@ test('a remembered-panel switch is part of Other settings', () => {
   const remember = root.querySelector<HTMLInputElement>('[data-pref="rememberPanelOpen"]')!;
   assert.ok(remember.closest('[data-settings-panel="other"]'), 'lives under Other settings');
   assert.equal(remember.checked, true);
+});
+
+test('Analysis settings lists pages and delegates management actions', () => {
+  const dom = new JSDOM(html, { url: 'http://localhost/' });
+  const document = dom.window.document;
+  const root = document.querySelector<HTMLElement>('.settings')!;
+  const state = createDefaultPages();
+  const calls: string[] = [];
+  const view = initSettingsView(
+    root,
+    {
+      onChange: () => undefined,
+      onFullscreen: () => undefined,
+      onReset: () => undefined,
+      templates: {
+        getPages: () => state.pages,
+        getDefaultPageId: () => state.defaultPageId,
+        getCurrentPageId: () => 'analysis',
+        create: kind => {
+          calls.push(`create:${kind}`);
+        },
+        rename: id => {
+          calls.push(`rename:${id}`);
+        },
+        remove: id => {
+          calls.push(`remove:${id}`);
+        },
+        move: (id, toIndex) => {
+          calls.push(`move:${id}:${toIndex}`);
+        },
+        editLayout: id => {
+          calls.push(`edit:${id}`);
+        },
+      },
+    },
+    DEFAULT_PREFERENCES,
+  );
+
+  root.querySelector<HTMLButtonElement>('[data-settings-tab="analysis"]')!.click();
+  assert.equal(root.querySelector<HTMLElement>('[data-settings-panel="analysis"]')!.hidden, false);
+
+  const rows = [...root.querySelectorAll<HTMLElement>('.analysis-template')];
+  assert.deepEqual(
+    rows.map(row => row.dataset.templateId),
+    ['analysis', 'study', 'editor'],
+  );
+  assert.ok(rows[0]!.classList.contains('is-default'));
+  assert.ok(rows[0]!.classList.contains('is-current'));
+  assert.match(rows[0]!.textContent ?? '', /Default/);
+  assert.match(rows[0]!.textContent ?? '', /Permanent/);
+  assert.match(rows[2]!.textContent ?? '', /Board editor/);
+
+  const rowAt = (index: number): HTMLElement =>
+    root.querySelectorAll<HTMLElement>('.analysis-template')[index]!;
+  const action = (row: number, name: string): HTMLButtonElement =>
+    rowAt(row).querySelector<HTMLButtonElement>(`[data-template-action="${name}"]`)!;
+  assert.equal(action(0, 'delete').disabled, true, 'the permanent page cannot be deleted');
+  assert.equal(action(1, 'delete').disabled, false, 'custom pages can be deleted');
+
+  root.querySelector<HTMLButtonElement>('[data-template-new="editor"]')!.click();
+  action(0, 'edit').click();
+  action(0, 'rename').click();
+  action(1, 'delete').click();
+
+  assert.deepEqual(calls, [
+    'create:editor',
+    'edit:analysis',
+    'rename:analysis',
+    'remove:study',
+  ]);
+
+  // The returned updater repaints from the current provider state.
+  state.pages[0]!.name = 'Renamed externally';
+  view.updateTemplates();
+  assert.equal(
+    root.querySelector<HTMLElement>('.analysis-template__name')!.textContent,
+    'Renamed externally',
+  );
+});
+
+test('analysis pages expose a grip for drag and keyboard reordering', () => {
+  const dom = new JSDOM(readFileSync(`${process.cwd()}/index.html`, 'utf8'), {
+    url: 'http://localhost/',
+  });
+  const root = dom.window.document.querySelector<HTMLElement>('.settings')!;
+  const state = createDefaultPages();
+  const moved: Array<[string, number]> = [];
+  initSettingsView(
+    root,
+    {
+      onChange: () => undefined,
+      onFullscreen: () => undefined,
+      onReset: () => undefined,
+      templates: {
+        getPages: () => state.pages,
+        getDefaultPageId: () => state.defaultPageId,
+        getCurrentPageId: () => state.defaultPageId,
+        create: () => undefined,
+        rename: () => undefined,
+        remove: () => undefined,
+        move: (id, toIndex) => {
+          moved.push([id, toIndex]);
+        },
+        editLayout: () => undefined,
+      },
+    },
+    DEFAULT_PREFERENCES,
+  );
+
+  const grips = [...root.querySelectorAll<HTMLButtonElement>('.analysis-template__grip')];
+  assert.equal(grips.length, state.pages.length);
+  // Pointer drag, not HTML5 drag or click-to-move.
+  assert.equal(grips.every(grip => !grip.draggable), true);
+  assert.match(grips[0]!.getAttribute('aria-label') ?? '', /Reorder/);
+  // The handle is the last item on each row, at its far right.
+  const head = grips[0]!.parentElement!;
+  assert.equal(head.className, 'analysis-template__head');
+  assert.equal(head.lastElementChild, grips[0], 'the grip is the final child of the row');
+  const css = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
+  const gripRule = css.match(/\.analysis-template__grip\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(gripRule, /margin-left:\s*auto/, 'the grip is pushed to the far right');
+
+  grips[0]!.dispatchEvent(
+    new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+  );
+  assert.deepEqual(moved[0], ['analysis', 1]);
+
+  const pointer = (element: EventTarget, type: string): void => {
+    element.dispatchEvent(
+      new dom.window.MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: 4,
+        clientY: 1,
+      }),
+    );
+  };
+  pointer(grips[0]!, 'pointerdown');
+  const rows = [...root.querySelectorAll<HTMLElement>('.analysis-template')];
+  pointer(dom.window, 'pointermove');
+  assert.ok(
+    dom.window.document.querySelector('.analysis-template--drag-ghost'),
+    'a floating elevated copy follows the pointer',
+  );
+  assert.ok(
+    root.querySelector('.analysis-template__placeholder'),
+    'a placeholder marks the insertion point',
+  );
+  pointer(dom.window, 'pointerup');
+  assert.deepEqual(moved[1], ['analysis', 2]);
+  assert.equal(dom.window.document.querySelector('.analysis-template--drag-ghost'), null);
+  assert.ok(rows.length >= 3);
 });

@@ -12,13 +12,27 @@
 // user drawable (annotations), so drawing never captures or filters engine
 // arrows.
 
+import { Chess } from 'chessops/chess';
+import { parseFen } from 'chessops/fen';
+import { parseUci } from 'chessops/util';
+
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import type { Key } from '@lichess-org/chessground/types';
+
 
 import type { ClientState, SideToMove, WhiteScore } from './engineClient';
 import { winningChances } from './evalPanel';
 
 const UCI_MOVE_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+
+/** Only draw an arrow when its move is legal in the exact position shown. */
+export const legalFirstMove = (fen: string, uci: string): boolean => {
+  if (!UCI_MOVE_RE.test(uci)) return false;
+  const parsed = parseFen(fen).chain(setup => Chess.fromSetup(setup));
+  if (parsed.isErr) return false;
+  const move = parseUci(uci);
+  return move !== undefined && parsed.value.isLegal(move);
+};
 
 /** toPov: winning chances from `color`'s perspective (lila winningChances). */
 const povChances = (color: SideToMove, score: WhiteScore): number => {
@@ -56,7 +70,7 @@ export function engineArrows(state: ClientState, fen?: string): DrawShape[] {
   const shapes: DrawShape[] = [];
   for (let i = 0; i < pvs.length; i++) {
     const uci = pvs[i]!.moves[0];
-    if (!uci || !UCI_MOVE_RE.test(uci)) continue;
+    if (!uci || !legalFirstMove(fen, uci)) continue;
     const orig = uci.slice(0, 2) as Key;
     const dest = uci.slice(2, 4) as Key;
     const endpoints = `${orig}${dest}`;

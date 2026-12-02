@@ -2,8 +2,7 @@
 // can become a game (library PGN), a study (editable starting position), or
 // a bare FEN position; a session without moves goes straight to the latter.
 import { dialogShell } from './dialogs';
-import { renderCollectionSelect } from './collectionSelect';
-import { renderProviderPicker } from './providerPicker';
+import { renderFolderPicker, type FolderSelection } from './folderPicker';
 import type { LibraryTree } from './libraryDb';
 
 export type SaveTarget = 'game' | 'study' | 'position';
@@ -76,9 +75,12 @@ export function chooseSaveTarget(opts: SaveTargetOptions): Promise<SaveTarget | 
 export interface GameSaveDefaults {
   whiteName: string;
   blackName: string;
+  whiteElo?: number | null;
+  blackElo?: number | null;
   result: string;
   date: string;
   event: string;
+  comments?: string;
   providerId?: string | null;
   collectionIds?: string[];
 }
@@ -86,14 +88,50 @@ export interface GameSaveDefaults {
 export interface GameSaveValues {
   whiteName: string;
   blackName: string;
+  whiteElo: number | null;
+  blackElo: number | null;
   result: string;
   date: string;
   event: string;
+  comments: string;
   providerId: string | null;
   collectionIds: string[];
 }
 
 const RESULTS = ['1-0', '0-1', '1/2-1/2', '*'] as const;
+
+/** A rating field is optional; empty means "not recorded", never zero. */
+function parseRating(value: string): { value: number | null } | { error: string } {
+  const text = value.trim();
+  if (!text) return { value: null };
+  if (!/^\d+$/.test(text)) return { error: 'ratings must be whole numbers' };
+  const rating = Number(text);
+  if (rating < 1 || rating > 4000) return { error: 'ratings must be between 1 and 4000' };
+  return { value: rating };
+}
+
+/** Accept an empty date, a real `YYYY.MM.DD`, or the value the game already
+ *  had. Keeping the existing value is what lets imported partial dates such as
+ *  `2024.??.??` survive an unrelated edit instead of being rejected. */
+export function validGameDate(value: string, original = ''): boolean {
+  const text = value.trim();
+  if (!text) return true;
+  if (original && text === original) return true;
+  const match = /^(\d{4})\.(\d{2})\.(\d{2})$/.exec(text);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  // Date normalizes impossible days (2024.02.30 → March), so a round-trip
+  // check rejects them while still accepting leap years.
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
 
 export function gameFormDialog(
   defaults: GameSaveDefaults,
@@ -105,10 +143,18 @@ export function gameFormDialog(
     heading.className = 'cm-dialog-title';
     heading.textContent = 'Save as game';
 
-    const white = field('White', 'white', defaults.whiteName);
-    const black = field('Black', 'black', defaults.blackName);
-    const date = field('Date', 'date', defaults.date);
-    const event = field('Event', 'event', defaults.event);
+    const whiteName = field('White', 'white', defaults.whiteName);
+    const whiteElo = field('White rating', 'white-elo', defaults.whiteElo?.toString() ?? '', {
+      placeholder: 'Optional',
+      inputMode: 'numeric',
+    });
+    const blackName = field('Black', 'black', defaults.blackName);
+    const blackElo = field('Black rating', 'black-elo', defaults.blackElo?.toString() ?? '', {
+      placeholder: 'Optional',
+      inputMode: 'numeric',
+    });
+    const whiteGroup = pairField(whiteName, whiteElo);
+    const blackGroup = pairField(blackName, blackElo);
 
     const resultField = document.createElement('label');
     resultField.className = 'cm-field';
@@ -125,25 +171,37 @@ export function gameFormDialog(
     result.value = (RESULTS as readonly string[]).includes(defaults.result) ? defaults.result : '*';
     resultField.appendChild(result);
 
-    const providerTree = document.createElement('div');
-    providerTree.className = 'cm-field hierarchy-picker';
-    providerTree.dataset.field = 'provider';
-    // Let the picker choose its default provider when the game has none yet,
-    // so a game is never saved without exactly one provider.
-    const provider = renderProviderPicker(providerTree, tree, defaults.providerId ?? undefined);
+    const date = field('Date', 'date', defaults.date, { placeholder: 'YYYY.MM.DD' });
+    const event = field('Event', 'event', defaults.event);
 
-    const collectionField = document.createElement('div');
-    collectionField.className = 'cm-field';
-    const collectionLabel = document.createElement('span');
-    collectionLabel.textContent = 'Collections';
-    const collectionSelect = document.createElement('div');
-    collectionSelect.dataset.field = 'collections';
-    const collection = renderCollectionSelect(
-      collectionSelect,
-      tree,
-      defaults.collectionIds ?? [],
-    );
-    collectionField.append(collectionLabel, collectionSelect);
+    const folderField = document.createElement('div');
+    folderField.className = 'cm-field';
+    const folderLabel = document.createElement('span');
+    folderLabel.textContent = 'Folders';
+    const folderTree = document.createElement('div');
+    folderTree.className = 'hierarchy-picker folder-picker';
+    folderTree.dataset.field = 'folder';
+    const folder = renderFolderPicker(folderTree, tree, {
+      providerId: defaults.providerId,
+      collectionIds: defaults.collectionIds,
+    });
+    folderField.append(folderLabel, folderTree);
+
+    const commentsField = document.createElement('label');
+    commentsField.className = 'cm-field';
+    commentsField.textContent = 'Comments';
+    const comments = document.createElement('textarea');
+    comments.className = 'cm-input';
+    comments.rows = 3;
+    comments.dataset.field = 'comments';
+    comments.placeholder = 'Optional game notes';
+    comments.value = defaults.comments ?? '';
+    commentsField.appendChild(comments);
+
+    const error = document.createElement('p');
+    error.className = 'cm-error';
+    error.dataset.field = 'save-error';
+    error.hidden = true;
 
     const actions = document.createElement('div');
     actions.className = 'cm-actions';
@@ -158,13 +216,14 @@ export function gameFormDialog(
     actions.append(cancel, save);
     panel.append(
       heading,
-      white.field,
-      black.field,
+      whiteGroup,
+      blackGroup,
       resultField,
       date.field,
       event.field,
-      providerTree,
-      collectionField,
+      folderField,
+      commentsField,
+      error,
       actions,
     );
 
@@ -174,24 +233,61 @@ export function gameFormDialog(
       overlay.remove();
       resolve(value);
     };
+    const fail = (message: string): void => {
+      error.textContent = message;
+      error.hidden = false;
+    };
     detach = onEscape(() => done(null));
     cancel.addEventListener('click', () => done(null));
-    save.addEventListener('click', () =>
+    save.addEventListener('click', () => {
+      error.hidden = true;
+      const whiteRating = parseRating(whiteElo.input.value);
+      if ('error' in whiteRating) return fail(`White rating: ${whiteRating.error}`);
+      const blackRating = parseRating(blackElo.input.value);
+      if ('error' in blackRating) return fail(`Black rating: ${blackRating.error}`);
+      const dateValue = date.input.value.trim();
+      if (!validGameDate(dateValue, defaults.date)) {
+        return fail('Date must be a real date in YYYY.MM.DD format, or empty.');
+      }
+      const selection: FolderSelection | null = folder.value();
+      if (!selection?.providerId) {
+        return fail('Choose a folder. If the list is empty, create one in Games first.');
+      }
       done({
-        whiteName: white.input.value.trim(),
-        blackName: black.input.value.trim(),
+        whiteName: whiteName.input.value.trim(),
+        blackName: blackName.input.value.trim(),
+        whiteElo: whiteRating.value,
+        blackElo: blackRating.value,
         result: result.value,
-        date: date.input.value.trim(),
+        date: dateValue,
         event: event.input.value.trim(),
-        providerId: provider.id(),
-        collectionIds: collection.ids(),
-      }),
-    );
+        comments: comments.value.trim(),
+        providerId: selection.providerId,
+        collectionIds: selection.collectionIds,
+      });
+    });
     save.focus();
   });
 }
 
-function field(label: string, name: string, value: string): { field: HTMLElement; input: HTMLInputElement } {
+function pairField(
+  name: { field: HTMLElement },
+  rating: { field: HTMLElement },
+): HTMLElement {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'cm-field-pair';
+  name.field.classList.add('cm-field-pair__name');
+  rating.field.classList.add('cm-field-pair__rating');
+  wrapper.append(name.field, rating.field);
+  return wrapper;
+}
+
+function field(
+  label: string,
+  name: string,
+  value: string,
+  options: { placeholder?: string; inputMode?: 'numeric' } = {},
+): { field: HTMLElement; input: HTMLInputElement } {
   const wrapper = document.createElement('label');
   wrapper.className = 'cm-field';
   wrapper.textContent = label;
@@ -200,6 +296,8 @@ function field(label: string, name: string, value: string): { field: HTMLElement
   input.type = 'text';
   input.dataset.field = name;
   input.value = value;
+  if (options.placeholder) input.placeholder = options.placeholder;
+  if (options.inputMode) input.inputMode = options.inputMode;
   wrapper.appendChild(input);
   return { field: wrapper, input };
 }

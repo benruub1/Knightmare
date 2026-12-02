@@ -98,7 +98,10 @@ export function pvMoveDisplays(
   for (let i = 0; i < uciMoves.length && i < limit; i++) {
     const uci = uciMoves[i]!;
     const move = parseUci(uci);
-    if (!move) break;
+    // makeSanAndPlay formats a move; it does not verify legality. An engine
+    // line must never become a SAN string (or a clickable PV) for an illegal
+    // or foreign move.
+    if (!move || !pos.isLegal(move)) break;
     let moveNumber: string | undefined;
     if (pos.turn === 'white') moveNumber = `${pos.fullmoves}.`;
     else if (i === 0) moveNumber = `${pos.fullmoves}...`;
@@ -114,13 +117,10 @@ export function pvMoveDisplays(
   return out;
 }
 
-/** UCI → SAN list from the given fen (best-effort; stops at the first
- *  illegal/unknown move rather than failing). Unparseable fen falls back to
- *  the raw UCI text. */
+/** UCI → SAN list from the given fen. Stops at the first illegal/unknown
+ *  move; an unparseable fen yields no moves rather than leaking raw UCI. */
 export function pvSans(fen: string, uciMoves: string[], limit = MAX_PV_MOVES): string[] {
-  const displays = pvMoveDisplays(fen, uciMoves, limit);
-  if (displays.length) return displays.map(d => d.san);
-  return uciMoves.slice(0, limit);
+  return pvMoveDisplays(fen, uciMoves, limit).map(d => d.san);
 }
 
 export interface EvalPanelActions {
@@ -130,6 +130,8 @@ export interface EvalPanelActions {
   onPvClick(ucis: string[]): void;
   /** A line's wrap toggle flipped: persist the new expanded-index set. */
   onLinesWrap(lines: Set<number>): void;
+  /** Recover from a failed engine by starting a fresh process. */
+  onRetry(): void;
 }
 
 export class EvalPanel {
@@ -138,6 +140,7 @@ export class EvalPanel {
   private pearlEl!: HTMLElement;
   private metaEl!: HTMLElement;
   private progressEl!: HTMLElement;
+  private retryEl!: HTMLButtonElement;
   private gearEl!: HTMLButtonElement;
   private settingsEl!: HTMLElement;
   private pvBoxEl!: HTMLElement;
@@ -166,6 +169,10 @@ export class EvalPanel {
    *  ellipsised view. Survives re-renders (moves played, new evals) and,
    *  via onLinesWrap → settings persistence, app restarts. */
   private expandedLines = new Set<number>();
+  /** Layout-editor template mode: show a stable worst-case footprint while
+   *  remembering the live state and the user's real line wrapping. */
+  private templateMode = false;
+  private templateExpandedLines: Set<number> | undefined;
 
   constructor(
     cevalHost: HTMLElement,
@@ -180,10 +187,78 @@ export class EvalPanel {
   update(state: ClientState, orientation: 'white' | 'black'): void {
     this.lastState = state;
     this.orientation = orientation;
+    // A running engine keeps updating while the layout editor is open. Keep
+    // the live snapshot but leave the template on screen until editing ends.
+    if (this.templateMode) return;
+    this.render(state, orientation);
+  }
+
+  private render(state: ClientState, orientation: 'white' | 'black'): void {
     this.renderBar(state);
     this.renderPvs(state);
     this.renderGauge(state, orientation);
     if (!this.settingsEl.hidden) this.syncSettings(state.settings);
+  }
+
+  /** Swap the panel into its layout-editor template: five expanded PV lines,
+   *  the maximum footprint, without touching the persisted user settings. */
+  setTemplate(active: boolean): void {
+    if (this.templateMode === active) return;
+    this.templateMode = active;
+    if (active) {
+      this.templateExpandedLines = new Set(this.expandedLines);
+      this.expandedLines = new Set([0, 1, 2, 3, 4]);
+      this.render(this.templateState(), this.orientation);
+      return;
+    }
+    if (this.templateExpandedLines) {
+      this.expandedLines = this.templateExpandedLines;
+      this.templateExpandedLines = undefined;
+    }
+    if (this.lastState) this.render(this.lastState, this.orientation);
+  }
+
+  private templateState(): ClientState {
+    const fen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+    const moves = [
+      'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5',
+      'd2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8 f1d3 d7d5 g1f3 c7c5',
+      'c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5 c4d5 f6d5 f1g2 d5b6',
+      'g1f3 d7d5 g2g3 g8f6 f1g2 g7g6 e1g1 f8g7 d2d3 e8g8 b1d2 b8c6',
+      'e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 f1e2 e7e5',
+    ];
+    const scores: WhiteScore[] = [
+      { cp: 24 },
+      { cp: 12 },
+      { cp: 8 },
+      { cp: 3 },
+      { cp: -6 },
+    ];
+    const settings: EngineSettings = this.lastState?.settings
+      ? { ...this.lastState.settings, multipleLines: 5 }
+      : {
+          multipleLines: 5,
+          multipleArrows: 0,
+          movetimeMs: 1000,
+          threads: 1,
+          hashMb: 16,
+          engineId: 'stockfish',
+        };
+    return {
+      status: 'ready',
+      enabled: true,
+      settings,
+      fen,
+      eval: {
+        depth: 24,
+        nodes: 12_500_000,
+        millis: 1500,
+        pvs: moves.map((line, index) => ({
+          score: scores[index]!,
+          moves: line.split(' '),
+        })),
+      },
+    };
   }
 
   /** Rebound the threads/hash sliders to the detected hardware and re-sync
@@ -201,6 +276,12 @@ export class EvalPanel {
   /** Install the persisted wrap-toggle state (loaded from settings) and
    *  re-render the current lines against it. */
   setExpandedLines(lines: Set<number>): void {
+    // While templating, keep the user's real preference aside; the template
+    // itself must stay fully expanded.
+    if (this.templateMode) {
+      this.templateExpandedLines = new Set(lines);
+      return;
+    }
     this.expandedLines = new Set(lines);
     if (this.lastState) this.renderPvs(this.lastState);
   }
@@ -240,8 +321,23 @@ export class EvalPanel {
     this.progressEl = this.doc.createElement('span');
     progress.append(this.progressEl);
 
+    this.retryEl = this.doc.createElement('button');
+    this.retryEl.type = 'button';
+    this.retryEl.className = 'ceval__retry';
+    this.retryEl.textContent = 'Retry';
+    this.retryEl.title = 'Restart the engine on the current position';
+    this.retryEl.hidden = true;
+    this.retryEl.addEventListener('click', () => this.actions.onRetry());
+
     // The settings button sits at the far right, after the progress bar.
-    bar.append(this.switchEl, this.pearlEl, this.metaEl, progress, this.gearEl);
+    bar.append(
+      this.switchEl,
+      this.pearlEl,
+      this.metaEl,
+      this.retryEl,
+      progress,
+      this.gearEl,
+    );
     host.append(bar);
 
     this.settingsEl = this.doc.createElement('div');
@@ -456,6 +552,10 @@ export class EvalPanel {
     const best = state.eval?.pvs[0];
     this.pearlEl.classList.toggle('threat', false);
     this.pearlEl.classList.toggle('failed', state.status === 'failed');
+    this.retryEl.hidden = state.status !== 'failed';
+    if (state.status === 'failed') {
+      this.retryEl.title = `Restart the engine (${state.failure?.category ?? 'failure'})`;
+    }
 
     if (state.status === 'failed') {
       this.pearlEl.textContent = '!';
@@ -472,6 +572,7 @@ export class EvalPanel {
             : '';
       if (!on) this.metaEl.textContent = 'Engine off';
       else if (state.status === 'starting') this.metaEl.textContent = 'Starting engine…';
+      else if (state.status === 'recovering') this.metaEl.textContent = 'Restarting engine…';
       else if (state.status === 'computing' && !best) this.metaEl.textContent = 'Thinking…';
       else if (state.eval) {
         const nps = npsText(state.eval.nodes, state.eval.millis);

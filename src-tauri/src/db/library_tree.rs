@@ -41,6 +41,7 @@ struct RawCollection {
     name: String,
     parent_id: Option<String>,
     provider_id: Option<String>,
+    classification: Option<String>,
     count: i64,
 }
 
@@ -64,6 +65,7 @@ fn count_classification(conn: &Connection, classification: &str) -> Result<i64, 
 fn collection_children(
     parent: Option<&str>,
     provider_id: Option<&str>,
+    parent_key: Option<&str>,
     raw: &[RawCollection],
 ) -> Vec<LibraryTreeNode> {
     raw.iter()
@@ -71,18 +73,28 @@ fn collection_children(
             item.parent_id.as_deref() == parent && item.provider_id.as_deref() == provider_id
         })
         .map(|item| {
+            let key = format!("collection:{}", item.id);
             let mut result = node(
-                &format!("collection:{}", item.id),
+                &key,
                 item.name.clone(),
                 "collection",
-                None,
+                parent_key,
                 item.count,
                 LibraryTreeFilter {
                     collection_ids: Some(vec![item.id.clone()]),
+                    classification: item.classification.clone(),
+                    provider_ids: item.provider_id.as_ref().map(|id| vec![id.clone()]),
                     ..LibraryTreeFilter::default()
                 },
                 None,
-                collection_children(Some(&item.id), None, raw),
+                // Nested folders keep the parent's provider scope, so the
+                // recursion must pass it through instead of assuming Custom.
+                collection_children(
+                    Some(&item.id),
+                    item.provider_id.as_deref(),
+                    Some(&key),
+                    raw,
+                ),
             );
             result.menu = Some(LibraryTreeNodeMenu {
                 kind: "collection".into(),
@@ -106,7 +118,7 @@ fn provider_nodes(
             "SELECT p.id, p.name, p.is_system,
                (SELECT COUNT(*) FROM games g WHERE g.provider_id = p.id)
                FROM providers p
-              WHERE p.classification = ?1
+              WHERE p.classification = ?1 AND p.id <> ?2
               ORDER BY p.is_system DESC,
                        CASE p.id WHEN 'provider-system-lichess' THEN 0
                                  WHEN 'provider-system-chesscom' THEN 1 ELSE 2 END,
@@ -114,7 +126,7 @@ fn provider_nodes(
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![classification], |row| {
+        .query_map(params![classification, providers::PROVIDER_OTB], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -126,8 +138,9 @@ fn provider_nodes(
     let mut nodes = Vec::new();
     for row in rows {
         let (id, name, is_system, total) = row.map_err(|e| e.to_string())?;
+        let provider_key = format!("provider:{id}");
         let mut result = node(
-            &format!("provider:{id}"),
+            &provider_key,
             name,
             "provider",
             Some(classification),
@@ -138,7 +151,7 @@ fn provider_nodes(
                 ..LibraryTreeFilter::default()
             },
             None,
-            collection_children(None, Some(&id), raw),
+            collection_children(None, Some(&id), Some(&provider_key), raw),
         );
         result.menu = Some(LibraryTreeNodeMenu {
             kind: "provider".into(),
@@ -171,14 +184,41 @@ fn classification_root(
             |row| row.get::<_, String>(0),
         )
         .map_err(|e| e.to_string())?;
-    let children = provider_nodes(conn, classification, raw)?;
+    let mut children = provider_nodes(conn, classification, raw)?;
+    // Collections scoped to the classification itself (no provider) belong
+    // under the OTB/Online heading rather than at the document root.
+    for mut item in collection_children(None, None, Some(classification), raw) {
+        if item.filter.classification.as_deref() == Some(classification) {
+            item.parent_key = Some(classification.to_string());
+            children.push(item);
+        }
+    }
+    // The OTB provider node is hidden (the group is the destination), so its
+    // folders are promoted to direct children of the OTB group.
+    if classification == "otb" {
+        children.extend(collection_children(
+            None,
+            Some(providers::PROVIDER_OTB),
+            Some(classification),
+            raw,
+        ));
+    }
     let mut result = node(
         classification,
         label,
         "group",
         None,
         count_classification(conn, classification)?,
-        LibraryTreeFilter::default(),
+        LibraryTreeFilter {
+            // The OTB group itself is the default OTB destination: the extra
+            // provider node is hidden from the visible hierarchy.
+            provider_ids: if classification == "otb" {
+                Some(vec![providers::PROVIDER_OTB.into()])
+            } else {
+                None
+            },
+            ..LibraryTreeFilter::default()
+        },
         None,
         children,
     );
@@ -195,7 +235,7 @@ fn classification_root(
 fn collections_raw(conn: &Connection) -> Result<Vec<RawCollection>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT c.id, c.name, c.parent_id, c.provider_id,
+            "SELECT c.id, c.name, c.parent_id, c.provider_id, c.classification,
                (SELECT COUNT(DISTINCT g.id) FROM games g
                  LEFT JOIN game_collection_games m ON m.game_id = g.id
                  WHERE g.collection_id = c.id OR m.collection_id = c.id)
@@ -210,18 +250,21 @@ fn collections_raw(conn: &Connection) -> Result<Vec<RawCollection>, String> {
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
-                row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })
         .map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     for row in rows {
-        let (id, name, parent_id, provider_id, count) = row.map_err(|e| e.to_string())?;
+        let (id, name, parent_id, provider_id, classification, count) =
+            row.map_err(|e| e.to_string())?;
         raw.push(RawCollection {
             id,
             name,
             parent_id,
             provider_id,
+            classification,
             count,
         });
     }
@@ -244,7 +287,13 @@ pub fn build(conn: &Connection) -> Result<LibraryTree, String> {
     )];
     roots.push(classification_root(conn, "otb", &raw)?);
     roots.push(classification_root(conn, "online", &raw)?);
-    roots.extend(collection_children(None, None, &raw));
+    // Only unscoped custom folders are document roots; classification-scoped
+    // folders live under the OTB/Online headings.
+    roots.extend(
+        collection_children(None, None, None, &raw)
+            .into_iter()
+            .filter(|item| item.filter.classification.is_none()),
+    );
     Ok(LibraryTree { roots })
 }
 
@@ -340,6 +389,87 @@ mod tests {
         assert_eq!(tree.roots[2].label, "Online");
         assert!(!format!("{tree:?}").contains("Custom"));
         assert!(!format!("{tree:?}").contains("\"account\""));
+    }
+
+    #[test]
+    fn classification_scoped_folders_nest_under_their_heading() {
+        let conn = open_test_db();
+        // Created from the OTB / Online headings: no provider scope, so the
+        // heading (not a provider) is the parent.
+        let otb = collections::create_collection_scoped(
+            &conn,
+            "Club night",
+            None,
+            None,
+            None,
+            Some("otb"),
+            None,
+            None,
+        )
+        .unwrap();
+        let online = collections::create_collection_scoped(
+            &conn,
+            "Blitz prep",
+            None,
+            None,
+            None,
+            Some("online"),
+            None,
+            None,
+        )
+        .unwrap();
+        let nested = collections::create_collection_scoped(
+            &conn,
+            "Team",
+            None,
+            None,
+            Some(&otb.id),
+            Some("otb"),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let tree = build(&conn).unwrap();
+        let find = |key: &str| -> Option<LibraryTreeNode> {
+            fn walk(key: &str, nodes: &[LibraryTreeNode]) -> Option<LibraryTreeNode> {
+                for node in nodes {
+                    if node.key == key {
+                        return Some(node.clone());
+                    }
+                    if let Some(found) = walk(key, &node.children) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            walk(key, &tree.roots)
+        };
+        let otb_key = format!("collection:{}", otb.id);
+        let online_key = format!("collection:{}", online.id);
+        assert!(
+            !tree.roots.iter().any(|node| node.key == otb_key),
+            "classification folders are not document roots"
+        );
+        let otb_node = tree.roots.iter().find(|node| node.key == "otb").unwrap();
+        let parent = otb_node
+            .children
+            .iter()
+            .find(|node| node.key == otb_key)
+            .expect("OTB-scoped folder sits under OTB");
+        assert!(
+            parent
+                .children
+                .iter()
+                .any(|node| node.key == format!("collection:{}", nested.id)),
+            "nested folders keep their parent"
+        );
+        let online_node = tree.roots.iter().find(|node| node.key == "online").unwrap();
+        assert!(
+            online_node.children.iter().any(|node| node.key == online_key),
+            "Online-scoped folder sits under Online"
+        );
+        assert!(find(&online_key).is_some());
     }
 
     #[test]

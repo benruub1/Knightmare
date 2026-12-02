@@ -68,6 +68,13 @@ export interface Provider {
   modifiedAt: number;
 }
 
+export interface FolderDeleteReport {
+  gamesMoved: number;
+  gamesDeleted: number;
+  foldersDeleted: number;
+  childrenPromoted: number;
+}
+
 export interface SystemCollection {
   id: string;
   name: string;
@@ -97,6 +104,9 @@ export interface Game {
   blackId: string | null;
   whiteName: string | null;
   blackName: string | null;
+  /** Optional ratings. `null` means "not recorded", never zero. */
+  whiteElo: number | null;
+  blackElo: number | null;
   result: string;
   date: string | null;
   event: string | null;
@@ -104,6 +114,8 @@ export interface Game {
   round: string | null;
   eco: string | null;
   opening: string | null;
+  /** Optional game-level comment (not a move annotation). */
+  comments: string | null;
   pgn: string;
   contentHash: string | null;
   importedAt: number | null;
@@ -124,11 +136,14 @@ export interface GameInput {
   blackId?: string | null;
   whiteName?: string | null;
   blackName?: string | null;
+  whiteElo?: number | null;
+  blackElo?: number | null;
   result?: string | null;
   date?: string | null;
   event?: string | null;
   site?: string | null;
   round?: string | null;
+  comments?: string | null;
   pgn: string;
 }
 
@@ -589,6 +604,12 @@ export function fenOnlyPgn(fen: string): string {
  * unknown headers, comments, NAGs, variations, shapes — round-trips into
  * the stored pgn text. Games that fail to parse are reported per index.
  */
+function parseElo(value: string | undefined): number | null {
+  if (!value) return null;
+  const rating = Number.parseInt(value.trim(), 10);
+  return Number.isFinite(rating) && rating >= 1 && rating <= 4000 ? rating : null;
+}
+
 function splitPgnGames(pgn: string): {
   games: GameInput[];
   failed: ImportFailure[];
@@ -606,6 +627,8 @@ function splitPgnGames(pgn: string): {
     games.push({
       whiteName: headers.get('White') ?? null,
       blackName: headers.get('Black') ?? null,
+      whiteElo: parseElo(headers.get('WhiteElo')),
+      blackElo: parseElo(headers.get('BlackElo')),
       result: headers.get('Result') ?? null,
       date: headers.get('Date') ?? null,
       event: headers.get('Event') ?? null,
@@ -777,7 +800,33 @@ export interface LibraryApi {
   deleteProvider(id: string): Promise<void>;
   /** Move all games to another provider of the same classification. */
   moveProviderGames(sourceId: string, destinationId: string): Promise<number>;
+  /** Unified folder deletion using the tree node's stable id and kind. */
+  deleteGameFolder(
+    folderId: string,
+    folderKind: string,
+    mode: 'move' | 'delete_games' | 'promote_children',
+    destinationId?: string,
+  ): Promise<FolderDeleteReport>;
+  /** Delete a destination folder, optionally moving or deleting its games. */
+  deleteDestinationFolder(
+    providerId: string,
+    mode: 'move' | 'delete_games',
+    destinationId?: string,
+  ): Promise<FolderDeleteReport>;
+  /** Delete an organizational folder and its subtree. */
+  deleteContainerFolder(
+    collectionId: string,
+    mode: 'move' | 'delete_games' | 'promote_children',
+    destinationId?: string,
+  ): Promise<FolderDeleteReport>;
 
+  /** Create an organizational folder without creating a source/provider. */
+  createGameFolder(
+    name: string,
+    parentId?: string | null,
+    classification?: string | null,
+    providerId?: string | null,
+  ): Promise<GameCollection>;
   createCollection(
     name: string,
     folderId?: string | null,
@@ -828,6 +877,11 @@ export interface LibraryApi {
     },
   ): Promise<Game>;
   deleteGame(id: string): Promise<void>;
+  deleteGames(ids: string[]): Promise<number>;
+  /** Change provider (and classification) for several games at once. */
+  setGamesProvider(ids: string[], providerId: string): Promise<number>;
+  /** All ids matching a game query, ignoring pagination. */
+  queryGameIds(input?: GameQuery): Promise<string[]>;
   importGames(
     collectionId: string | null,
     games: GameInput[],
@@ -928,6 +982,13 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
     },
     deletePlayer: id => inv<void>('db_player_delete', { id }),
 
+    createGameFolder: (name, parentId = null, classification = null, providerId = null) =>
+      inv<GameCollection>('db_game_folder_create', {
+        name,
+        parentId,
+        classification,
+        providerId,
+      }),
     createCollection: (
       name,
       folderId = null,
@@ -973,7 +1034,26 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
     renameProvider: (id, name) => inv<Provider>('db_provider_rename', { id, name }),
     deleteProvider: id => inv<void>('db_provider_delete', { id }),
     moveProviderGames: (sourceId, destinationId) =>
-      inv<number>('db_provider_move_games', { source_id: sourceId, destination_id: destinationId }),
+      inv<number>('db_provider_move_games', { sourceId, destinationId }),
+    deleteGameFolder: (folderId, folderKind, mode, destinationId) =>
+      inv<FolderDeleteReport>('db_game_folder_delete', {
+        folderId,
+        folderKind,
+        mode,
+        destinationId: destinationId ?? null,
+      }),
+    deleteDestinationFolder: (providerId, mode, destinationId) =>
+      inv<FolderDeleteReport>('db_folder_delete_destination', {
+        providerId,
+        mode,
+        destinationId: destinationId ?? null,
+      }),
+    deleteContainerFolder: (collectionId, mode, destinationId) =>
+      inv<FolderDeleteReport>('db_folder_delete_container', {
+        collectionId,
+        mode,
+        destinationId: destinationId ?? null,
+      }),
 
     createGame: (input, collectionId = null, options = {}) =>
       inv<Game>('db_game_create', {
@@ -1070,6 +1150,7 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
       inv<ExplorerResponse>('db_explorer_query', {
         input: {
           fen: input.fen,
+          gameIds: input.gameIds ?? null,
           collectionId: input.collectionId ?? null,
           collectionIds: input.collectionIds ?? null,
           unfiled: input.unfiled ?? null,
@@ -1110,6 +1191,47 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
         },
       }),
     deleteGame: id => inv<void>('db_game_delete', { id }),
+    deleteGames: ids => inv<number>('db_game_delete_many', { ids }),
+    setGamesProvider: (ids, providerId) =>
+      inv<number>('db_game_set_provider', { ids, providerId }),
+    queryGameIds: (input = {}) =>
+      inv<string[]>('db_game_query_ids', {
+        input: {
+          search: input.search ?? null,
+          playerId: input.playerId ?? null,
+          color: input.color ?? null,
+          opponentPlayerId: input.opponentPlayerId ?? null,
+          result: input.result ?? null,
+          opening: input.opening ?? null,
+          eco: input.eco ?? null,
+          dateFrom: input.dateFrom ?? null,
+          dateTo: input.dateTo ?? null,
+          includeUndated: input.includeUndated ?? true,
+          collectionId: input.collectionId ?? null,
+          collectionIds: input.collectionIds ?? null,
+          gameIds: input.gameIds ?? null,
+          classification: input.classification ?? null,
+          classifications: input.classifications ?? null,
+          providers: input.providers ?? null,
+          providerIds: input.providerIds ?? null,
+          custom: input.custom ?? null,
+          unfiled: input.unfiled ?? null,
+          folderId: input.folderId ?? null,
+          topLevel: input.topLevel ?? null,
+          source: input.source ?? null,
+          sourceKind: input.sourceKind ?? null,
+          sourceLabel: input.sourceLabel ?? null,
+          provider: input.provider ?? null,
+          onlineAccountId: input.onlineAccountId ?? null,
+          onlineAccountIds: input.onlineAccountIds ?? null,
+          onlineAccountKey: input.onlineAccountKey ?? null,
+          onlineAccountKeys: input.onlineAccountKeys ?? null,
+          sort: input.sort ?? 'date',
+          direction: input.direction ?? 'desc',
+          limit: input.limit ?? null,
+          offset: input.offset ?? null,
+        },
+      }),
     importGames: (collectionId, games, options = {}) =>
       inv<ImportReport>('db_game_import', {
         collectionId,

@@ -51,6 +51,7 @@ translation/js/
 # Local PGN data / personal study exports (never publish real game data)
 Database/
 *.pgn
+*.PGN
 
 # Local application databases and migration backups
 *.db

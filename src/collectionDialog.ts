@@ -1,5 +1,5 @@
-// Create-collection dialog: name plus a full, indented location tree.
-// The selected location determines the inherited classification/provider.
+// New-folder dialog: a name plus a tree of existing folders. No location mode
+// selector: an unselected location means a top-level folder.
 
 import { dialogShell } from './dialogs';
 import type { LibraryTree, LibraryTreeNode } from './libraryDb';
@@ -12,14 +12,23 @@ export interface NewCollectionValues {
   providerId: string | null;
 }
 
-function findNode(nodes: LibraryTreeNode[], key: string): LibraryTreeNode | undefined {
-  for (const node of nodes) {
-    if (node.key === key) return node;
-    const found = findNode(node.children, key);
-    if (found) return found;
-  }
-  return undefined;
-}
+const folderIdOf = (node: LibraryTreeNode): string | undefined =>
+  node.filter.collectionIds?.[0] ?? node.filter.collectionId ?? undefined;
+
+/** Every place a folder can be created under: the fixed OTB/Online groups,
+ *  their provider destinations, and the user folders nested below them. */
+const parentNodes = (nodes: LibraryTreeNode[]): LibraryTreeNode[] =>
+  nodes.flatMap(node => {
+    if (node.nodeType === 'all') return [];
+    const children = parentNodes(node.children);
+    if (node.nodeType === 'group' || node.nodeType === 'provider' || node.nodeType === 'collection') {
+      return [{ ...node, children }];
+    }
+    return children;
+  });
+
+const classificationOf = (node: LibraryTreeNode): string | null =>
+  node.filter.classification ?? node.menu?.classification ?? null;
 
 function field(label: string, control: HTMLElement): HTMLElement {
   const wrapper = document.createElement('label');
@@ -28,52 +37,28 @@ function field(label: string, control: HTMLElement): HTMLElement {
   return wrapper;
 }
 
-export function createCollectionDialog(
-  tree: LibraryTree,
-): Promise<NewCollectionValues | null> {
+export function createCollectionDialog(tree: LibraryTree): Promise<NewCollectionValues | null> {
   return new Promise(resolve => {
     const { overlay, panel } = dialogShell();
     const heading = document.createElement('p');
     heading.className = 'cm-dialog-title';
-    heading.textContent = 'Add collection';
+    heading.textContent = 'New folder';
 
     const name = document.createElement('input');
     name.className = 'cm-input';
     name.dataset.field = 'collection-name';
-    name.placeholder = 'Collection name';
+    name.placeholder = 'Folder name';
 
-    const location = document.createElement('select');
-    location.className = 'cm-input';
-    location.dataset.field = 'collection-location';
-    for (const [value, label] of [
-      ['top', 'Top level'],
-      ['nested', 'Within an existing collection'],
-    ] as const) {
-      const option = document.createElement('option');
-      option.value = value;
-      option.textContent = label;
-      location.append(option);
-    }
-
-    const classification = document.createElement('select');
-    classification.className = 'cm-input';
-    classification.dataset.field = 'classification';
-    for (const [value, label] of [
-      ['otb', 'OTB'],
-      ['online', 'Online'],
-    ] as const) {
-      const option = document.createElement('option');
-      option.value = value;
-      option.textContent = label;
-      classification.append(option);
-    }
-    const classificationField = field('Classification', classification);
+    const note = document.createElement('p');
+    note.className = 'cm-dialog-note';
+    note.textContent = 'Not choosing a location creates another top-level folder.';
 
     const parentWrap = document.createElement('div');
     parentWrap.className = 'hierarchy-picker collection-parent-picker';
-    parentWrap.hidden = true;
+    parentWrap.dataset.field = 'folder-location';
 
     let selectedKey: string | null = null;
+    const allParents = (): LibraryTreeNode[] => parentNodes(tree.roots);
     const renderParents = (): void => {
       parentWrap.replaceChildren();
       const walk = (nodes: LibraryTreeNode[], depth: number): void => {
@@ -90,22 +75,17 @@ export function createCollectionDialog(
           bullet.setAttribute('aria-hidden', 'true');
           row.append(bullet, document.createTextNode(node.label));
           row.addEventListener('click', () => {
-            selectedKey = node.key;
+            // Clicking the selected folder again clears the choice (top level).
+            selectedKey = selectedKey === node.key ? null : node.key;
             renderParents();
           });
           parentWrap.append(row);
           walk(node.children, depth + 1);
         }
       };
-      walk(tree.roots, 0);
+      walk(allParents(), 0);
     };
     renderParents();
-
-    location.addEventListener('change', () => {
-      parentWrap.hidden = location.value !== 'nested';
-      classificationField.hidden = location.value === 'nested';
-    });
-    classificationField.hidden = location.value === 'nested';
 
     const actions = document.createElement('div');
     actions.className = 'cm-actions';
@@ -121,14 +101,9 @@ export function createCollectionDialog(
     create.textContent = 'Create';
     actions.append(cancel, create);
 
-    panel.append(
-      heading,
-      field('Name', name),
-      field('Location', location),
-      classificationField,
-      parentWrap,
-      actions,
-    );
+    const locationSection = document.createElement('div');
+    locationSection.append(document.createTextNode('Location'), note, parentWrap);
+    panel.append(heading, field('Name', name), locationSection, actions);
 
     let detach: () => void;
     const done = (value: NewCollectionValues | null): void => {
@@ -147,27 +122,21 @@ export function createCollectionDialog(
     create.addEventListener('click', () => {
       const trimmed = name.value.trim();
       if (!trimmed) return;
-      const parent = location.value === 'nested' && selectedKey
-        ? findNode(tree.roots, selectedKey)
+      const parent = selectedKey
+        ? allParents().find(node => node.key === selectedKey)
         : undefined;
-      let resolvedClassification: string | null = null;
-      let provider: string | null = null;
-      let providerId: string | null = null;
-      if (parent) {
-        const filter = parent.filter;
-        resolvedClassification = filter.classification ?? null;
-        providerId = filter.providerIds?.[0] ?? null;
-        if (providerId === 'provider-system-lichess') provider = 'lichess';
-        if (providerId === 'provider-system-chesscom') provider = 'chesscom';
-        if (resolvedClassification === 'otb') provider = null;
-      } else {
-        resolvedClassification = classification.value;
-      }
+      const parentId = parent?.nodeType === 'collection' ? folderIdOf(parent) ?? null : null;
+      // A group heading (OTB / Online) is a classification container, not a
+      // provider destination, so its folder must not be blocked by games that
+      // already sit directly under the provider. Provider nodes keep their
+      // provider scope; user folders inherit whatever their parent uses.
+      const providerId =
+        parent && parent.nodeType !== 'group' ? parent.filter.providerIds?.[0] ?? null : null;
       done({
         name: trimmed,
-        parentId: parent?.filter.collectionIds?.[0] ?? null,
-        classification: resolvedClassification,
-        provider,
+        parentId,
+        classification: parent ? classificationOf(parent) : null,
+        provider: parent?.nodeType === 'group' ? null : parent?.filter.provider ?? null,
         providerId,
       });
     });

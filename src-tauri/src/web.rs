@@ -545,6 +545,38 @@ fn dispatch_command(
             source_id: String,
             destination_id: String,
         }),
+        "db_game_folder_create" => call!(args, db::db_game_folder_create, (db.clone(),), {
+            name: String,
+            #[serde(default)] parent_id: Option<String>,
+            #[serde(default)] classification: Option<String>,
+            #[serde(default)] provider_id: Option<String>,
+        }),
+        "db_game_folder_delete" => call!(args, db::db_game_folder_delete, (db.clone(),), {
+            folder_id: String,
+            folder_kind: String,
+            mode: String,
+            #[serde(default)] destination_id: Option<String>,
+        }),
+        "db_folder_delete_destination" => call!(
+            args,
+            db::db_folder_delete_destination,
+            (db.clone(),),
+            {
+                provider_id: String,
+                mode: String,
+                #[serde(default)] destination_id: Option<String>,
+            }
+        ),
+        "db_folder_delete_container" => call!(
+            args,
+            db::db_folder_delete_container,
+            (db.clone(),),
+            {
+                collection_id: String,
+                mode: String,
+                #[serde(default)] destination_id: Option<String>,
+            }
+        ),
 
         // ----------------------------------------------------------- games
         "db_game_create" => call!(args, db::db_game_create, (db.clone(),), {
@@ -564,6 +596,9 @@ fn dispatch_command(
         "db_game_query" => call!(args, db::db_game_query, (db.clone(),), {
             input: db::GameQueryInput,
         }),
+        "db_game_query_ids" => call!(args, db::db_game_query_ids, (db.clone(),), {
+            input: db::GameQueryInput,
+        }),
         "db_game_export" => call!(args, db::db_game_export, (db.clone(),), {
             input: db::GameQueryInput,
         }),
@@ -577,6 +612,13 @@ fn dispatch_command(
             input: db::GameUpdateInput,
         }),
         "db_game_delete" => call!(args, db::db_game_delete, (db.clone(),), { id: String }),
+        "db_game_delete_many" => {
+            call!(args, db::db_game_delete_many, (db.clone(),), { ids: Vec<String> })
+        }
+        "db_game_set_provider" => call!(args, db::db_game_set_provider, (db.clone(),), {
+            ids: Vec<String>,
+            provider_id: String,
+        }),
         "db_game_import" => call!(args, db::db_game_import, (db.clone(),), {
             games: Vec<db::GameInput>,
             #[serde(default)] collection_id: Option<String>,
@@ -914,6 +956,21 @@ fn dispatch_command(
             })
         }
         "engine_stop" => call!(args, engine::engine_stop, (engine.clone(),), { gen: u64 }),
+        "engine_restart" => {
+            let app = app
+                .cloned()
+                .ok_or_else(|| "engine commands need a running app".to_string())?;
+            call!(args, engine::engine_restart, (app, engine.clone(),), {
+                gen: u64,
+                fen: String,
+                multipv: u32,
+                #[serde(default)] movetime_ms: Option<u64>,
+                #[serde(default)] depth: Option<u32>,
+                #[serde(default)] nodes: Option<u64>,
+                threads: u32,
+                hash_mb: u32,
+            })
+        }
         "engine_quit" => to_value(engine::engine_quit(engine.clone())),
         "engine_identity" => {
             let app = app
@@ -1017,6 +1074,39 @@ mod tests {
         )
         .expect_err("mode is required");
         assert!(error.contains("missing field `mode`"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Folder deletion once failed with `missing field 'folderid'` because the
+    /// frontend sent snake_case args. The web bridge (and Tauri IPC) expect
+    /// camelCase; lock that contract down for old and new folders alike.
+    #[test]
+    fn folder_delete_uses_camel_case_wire_args() {
+        let dir =
+            std::env::temp_dir().join(format!("knightmare-web-folder-{}.db", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = DbHandle::new(Arc::new(DbState::open(dir.clone())));
+        let engine = EngineHandle::new(Arc::new(EngineState::default()));
+
+        let wrong = dispatch_command(
+            None,
+            &db,
+            &engine,
+            "db_game_folder_delete",
+            json!({"folder_id": "missing", "folder_kind": "collection", "mode": "move"}),
+        )
+        .expect_err("snake_case args must not deserialise");
+        assert!(wrong.contains("missing field `folderId`"), "{wrong}");
+
+        let right = dispatch_command(
+            None,
+            &db,
+            &engine,
+            "db_game_folder_delete",
+            json!({"folderId": "missing", "folderKind": "collection", "mode": "move", "destinationId": null}),
+        )
+        .expect_err("the folder itself does not exist");
+        assert!(!right.contains("missing field"), "{right}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -36,7 +36,7 @@ export function moveGamesDialog(source: MoveSource, tree: LibraryTree): Promise<
       providerIdOf(node) !== source.id;
     const choices = selectableProviders(tree, allowed);
     if (choices.length === 0) {
-      summary.textContent += ' — no other provider of this classification is available';
+      summary.textContent += ' — no other destination of this type is available';
     }
 
     const destination = document.createElement('div');

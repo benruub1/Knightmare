@@ -31,8 +31,6 @@ export interface PlayersViewOptions {
   onOpenGame?: (gameId: string) => void;
   /** The online-account management panel shown in the player profile. */
   accounts?: OnlineAccountsViewOptions;
-  /** Open the standalone online-account manager (every account). */
-  onOpenAccountManager?: () => void;
   /**
    * Update every enabled online account of one player. Injectable so tests
    * (and embedded hosts) can drive the action without the real transport.
@@ -127,7 +125,6 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
   const historyMoreBtn = root.querySelector<HTMLButtonElement>('.players__history-more')!;
   const addBtn = root.querySelector<HTMLButtonElement>('.players__add')!;
   const accountsEl = root.querySelector<HTMLElement>('.players__accounts');
-  const accountsBtn = root.querySelector<HTMLButtonElement>('.players__accounts-btn');
 
   // The online accounts of the open player. They are not players: they live
   // in their own panel inside the profile, never in the player list.
@@ -453,7 +450,6 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     // No player is open, so the panel lists nothing of theirs.
     void accountsView?.setScope(null);
   });
-  accountsBtn?.addEventListener('click', () => opts.onOpenAccountManager?.());
 
   void loadList(false);
 

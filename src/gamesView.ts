@@ -12,7 +12,9 @@ import { createCollectionDialog } from './collectionDialog';
 import { pgnImportDialog } from './pgnImportDialog';
 import { textExportDialog } from './transferDialogs';
 import { gameFormDialog } from './saveTree';
-import { createProviderFromPrompt } from './providerCreateDialog';
+import { bulkProviderDialog } from './bulkProviderDialog';
+import { folderDeleteDialog, formatGameCount } from './folderDeleteDialog';
+import { providerIdOf } from './providerPicker';
 import { moveProviderGamesFromPrompt, type MoveSource } from './moveGamesDialog';
 import type { LibraryTreeNodeMenu } from './libraryDb';
 import {
@@ -20,7 +22,6 @@ import {
   type CollectionFilterDropdownController,
 } from './collectionFilterDropdown';
 import { filterFromTree, leavesOf } from './hierarchyPicker';
-import { collectionsFromTree, type CollectionOption } from './collectionPicker';
 import {
   importPgnFile,
   library,
@@ -35,8 +36,10 @@ import {
 
 export interface GamesViewOptions {
   api?: LibraryApi;
-  /** Open an imported game on the analysis board (caller switches views). */
+  /** Open one game on the analysis board (caller switches views). */
   onOpen?: (gameId: string) => void;
+  /** Open several selected games together (the analysis explorer). */
+  onOpenGames?: (gameIds: string[]) => void;
 }
 
 export interface GamesView {
@@ -89,18 +92,17 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   const listEl = root.querySelector<HTMLElement>('.games__collection-list')!;
   const newCollectionBtn = root.querySelector<HTMLButtonElement>('.games__collection-new')!;
   const bulkEl = root.querySelector<HTMLElement>('.games__bulk')!;
-  const bulkCountEl = root.querySelector<HTMLElement>('.games__bulk-count')!;
-  const bulkCollectionEl = root.querySelector<HTMLSelectElement>('.games__bulk-collection')!;
-  const bulkAddBtn = root.querySelector<HTMLButtonElement>('.games__bulk-add')!;
-  const bulkRemoveBtn = root.querySelector<HTMLButtonElement>('.games__bulk-remove')!;
+  const selectAllEl = root.querySelector<HTMLButtonElement>('.games__select-all')!;
+  const selectedCountEl = root.querySelector<HTMLElement>('.games__selected-count')!;
+  const bulkOpenBtn = root.querySelector<HTMLButtonElement>('.games__bulk-open')!;
+  const bulkDeleteBtn = root.querySelector<HTMLButtonElement>('.games__bulk-delete')!;
   const bulkEditBtn = root.querySelector<HTMLButtonElement>('.games__bulk-edit')!;
   const bulkExportBtn = root.querySelector<HTMLButtonElement>('.games__bulk-export')!;
   const exportFilteredBtn = root.querySelector<HTMLButtonElement>('.games__browse-export')!;
-  const selectAllEl = root.querySelector<HTMLInputElement>('.games__select-all')!;
 
   // browse shell
   const searchEl = root.querySelector<HTMLInputElement>('.games__browse-search')!;
-  const playerEl = root.querySelector<HTMLSelectElement>('.games__browse-player')!;
+  const suggestionsEl = root.querySelector<HTMLElement>('.games__player-suggestions')!;
   const colorEl = root.querySelector<HTMLSelectElement>('.games__browse-color')!;
   const opponentEl = root.querySelector<HTMLSelectElement>('.games__browse-opponent')!;
   const resultEl = root.querySelector<HTMLSelectElement>('.games__browse-result')!;
@@ -118,7 +120,6 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   const moreBtn = root.querySelector<HTMLButtonElement>('.games__browse-more')!;
 
   let tree: LibraryTree = { roots: [] };
-  let collections: CollectionOption[] = [];
   const selectedGames = new Set<string>();
   // Expanded state is UI-only: toggling a branch never changes the query.
   // Group and provider branches open by default; their ids are dynamic, so the
@@ -217,28 +218,24 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     renderTree();
   };
 
+  /** Compact count for the selection badge: 999 stays exact, 1000 becomes 1k. */
+  const formatCount = (count: number): string =>
+    count < 1000 ? String(count) : `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+
   const renderBulk = (): void => {
-    bulkEl.hidden = selectedGames.size === 0;
-    bulkCountEl.textContent = `${selectedGames.size} selected`;
-    const keep = bulkCollectionEl.value;
-    bulkCollectionEl.innerHTML = '';
-    for (const collection of collections) {
-      const option = document.createElement('option');
-      option.value = collection.id;
-      option.textContent = collection.name;
-      bulkCollectionEl.append(option);
-    }
-    if (collections.some(collection => collection.id === keep)) bulkCollectionEl.value = keep;
+    const count = selectedGames.size;
+    selectedCountEl.textContent = formatCount(count);
+    bulkEl.hidden = count === 0;
   };
 
-  const ONLINE_COLLECTION_NOTE =
-    'This collection contains online games, including games from Lichess and Chess.com.';
+  const ONLINE_FOLDER_NOTE =
+    'This folder contains online games, including games from Lichess and Chess.com.';
   const platformRenameNote = (platform: string | null): string | undefined => {
     if (platform === 'lichess') {
-      return 'This is the linked provider for Lichess. Renaming it does not change the connected platform or account synchronization.';
+      return 'Games automatically synchronized from Lichess will continue to be stored in this folder, even after renaming it. Renaming does not affect connected accounts or synchronization.';
     }
     if (platform === 'chesscom') {
-      return 'This is the linked provider for Chess.com. Renaming it does not change the connected platform or account synchronization.';
+      return 'Games automatically synchronized from Chess.com will continue to be stored in this folder, even after renaming it. Renaming does not affect connected accounts or synchronization.';
     }
     return undefined;
   };
@@ -249,22 +246,25 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     summaryEl.hidden = false;
   };
 
-  const isLastProviderOfClassification = (menu: LibraryTreeNodeMenu): boolean => {
-    if (menu.kind !== 'provider' || !menu.classification) return false;
-    let count = 0;
-    const walk = (nodes: LibraryTreeNode[]): void => {
-      for (const node of nodes) {
-        if (
-          node.menu?.kind === 'provider' &&
-          node.menu.classification === menu.classification
-        ) {
-          count += 1;
-        }
-        walk(node.children);
-      }
-    };
-    walk(tree.roots);
-    return count <= 1;
+  const destinationFilterFor = (menu: LibraryTreeNodeMenu) => (node: LibraryTreeNode): boolean => {
+    if (node.nodeType !== 'provider' && !node.filter.providerIds?.length) return false;
+    const id = providerIdOf(node);
+    if (id === menu.id) return false;
+    const classification = node.menu?.classification ?? node.filter.classification ?? null;
+    return !menu.classification || classification === menu.classification;
+  };
+
+  const deleteRestriction = (menu: LibraryTreeNodeMenu): string | null => {
+    if (menu.kind === 'system-collection' && menu.classification === 'online') {
+      return 'This folder is required for online games.';
+    }
+    if (menu.platform === 'lichess') {
+      return 'This folder is required for automatically synchronized Lichess games.';
+    }
+    if (menu.platform === 'chesscom') {
+      return 'This folder is required for automatically synchronized Chess.com games.';
+    }
+    return null;
   };
 
   const manageNode = async (
@@ -272,11 +272,12 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     menu: LibraryTreeNodeMenu,
     label: string,
     gameCount: number,
+    hasChildren = false,
   ): Promise<void> => {
     try {
       if (action === 'rename') {
         if (menu.kind === 'system-collection') {
-          const note = menu.classification === 'online' ? ONLINE_COLLECTION_NOTE : undefined;
+          const note = menu.classification === 'online' ? ONLINE_FOLDER_NOTE : undefined;
           const name = await promptDialog(`Rename ${label}`, label, 'Rename', note);
           if (name) await api.renameSystemCollection(menu.id, name);
         } else if (menu.kind === 'provider') {
@@ -299,23 +300,83 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
           gameCount,
         };
         const moved = await moveProviderGamesFromPrompt(api, source, tree);
-        if (moved !== null) showInfo(`Moved ${moved} ${moved === 1 ? 'game' : 'games'} to the destination provider.`);
-      } else if (
-        await confirmDialog(`Delete ${menu.kind} “${label}”? Games will be kept.`, 'Delete')
-      ) {
-        if (menu.kind === 'provider') await api.deleteProvider(menu.id);
-        else await api.deleteCollection(menu.id);
+        if (moved !== null) showInfo(`Moved ${moved} ${moved === 1 ? 'game' : 'games'} to the chosen destination.`);
+      } else if (action === 'delete') {
+        const restriction = deleteRestriction(menu);
+        if (restriction) {
+          showInfo(restriction);
+          return;
+        }
+        const count = formatGameCount(gameCount);
+        if (menu.kind === 'provider') {
+          if (gameCount === 0) {
+            if (!(await confirmDialog(`Are you sure you want to delete '${label}'?`, 'Delete'))) return;
+            await api.deleteGameFolder(menu.id, menu.kind, 'delete_games');
+          } else {
+            const choice = await folderDeleteDialog({
+              title: `Delete folder: ${label}`,
+              description: `This folder contains ${count} games.`,
+              gameCount,
+              tree,
+              destinationFilter: destinationFilterFor(menu),
+              options: [
+                { id: 'move', label: `Move all ${count} games to another destination`, needsDestination: true },
+                { id: 'delete_games', label: `Delete all ${count} games permanently`, danger: true },
+              ],
+            });
+            if (!choice) return;
+            if (choice.option === 'move') {
+              if (
+                !(await confirmDialog(
+                  `Are you sure you want to delete '${label}' and move its ${count} games to '${choice.destinationId}'?`,
+                  'Delete',
+                ))
+              ) return;
+              await api.deleteGameFolder(menu.id, menu.kind, 'move', choice.destinationId);
+            } else {
+              if (
+                !(await confirmDialog(
+                  `Are you sure you want to permanently delete '${label}' and all ${count} games inside it?`,
+                  'Delete permanently',
+                ))
+              ) return;
+              await api.deleteGameFolder(menu.id, menu.kind, 'delete_games');
+            }
+          }
+        } else if (gameCount === 0) {
+          const suffix = hasChildren ? ' and all its subfolders' : '';
+          if (!(await confirmDialog(`Are you sure you want to delete '${label}'${suffix}?`, 'Delete'))) return;
+          await api.deleteGameFolder(menu.id, menu.kind, hasChildren ? 'promote_children' : 'delete_games');
+        } else {
+          const options = [
+            { id: 'move', label: `Move all ${count} games to another destination`, needsDestination: true },
+            { id: 'delete_games', label: `Delete all ${count} games permanently`, danger: true },
+            ...(hasChildren ? [{ id: 'promote_children', label: 'Move subfolders to the current level and keep all games' }] : []),
+          ];
+          const choice = await folderDeleteDialog({
+            title: `Delete folder: ${label}`,
+            description: hasChildren
+              ? `This folder and its subfolders contain ${count} games in total.`
+              : `This folder contains ${count} games.`,
+            gameCount,
+            tree,
+            destinationFilter: destinationFilterFor(menu),
+            options,
+          });
+          if (!choice) return;
+          if (choice.option === 'move') {
+            if (!(await confirmDialog(`Are you sure you want to delete '${label}'${hasChildren ? ' and all its subfolders' : ''}, and move its ${count} games to '${choice.destinationId}'?`, 'Delete'))) return;
+            await api.deleteGameFolder(menu.id, menu.kind, 'move', choice.destinationId);
+          } else if (choice.option === 'delete_games') {
+            if (!(await confirmDialog(`Are you sure you want to permanently delete '${label}'${hasChildren ? ', all its subfolders' : ''} and all ${count} games?`, 'Delete permanently'))) return;
+            await api.deleteGameFolder(menu.id, menu.kind, 'delete_games');
+          } else {
+            if (!(await confirmDialog(`Are you sure you want to delete '${label}' and keep all ${count} games in their existing locations?`, 'Delete'))) return;
+            await api.deleteGameFolder(menu.id, menu.kind, 'promote_children');
+          }
+        }
+        showInfo(`Folder '${label}' deleted.`);
       }
-      await refresh();
-    } catch (error) {
-      showError(error instanceof Error ? error.message : String(error));
-    }
-  };
-
-  const createProviderFromPlus = async (): Promise<void> => {
-    try {
-      const result = await createProviderFromPrompt(api);
-      if (result) showInfo(`Provider “${result.values.name}” created.`);
       await refresh();
     } catch (error) {
       showError(error instanceof Error ? error.message : String(error));
@@ -324,12 +385,27 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
 
   const exportGames = async (selectedOnly: boolean): Promise<void> => {
     try {
-      const query = buildQuery(0);
+      let pgn: string;
       if (selectedOnly) {
-        query.gameIds = [...selectedGames];
-        query.limit = 500;
+        // The backend clamps one query to 500 games; export large selections
+        // in chunks so every selected PGN is included.
+        const ids = [...selectedGames];
+        const parts: string[] = [];
+        for (let index = 0; index < ids.length; index += 500) {
+          parts.push(
+            await api.exportGames({
+              gameIds: ids.slice(index, index + 500),
+              sort: 'date',
+              direction: 'desc',
+              limit: 500,
+              offset: 0,
+            }),
+          );
+        }
+        pgn = parts.join('\n\n');
+      } else {
+        pgn = await api.exportGames(buildQuery(0));
       }
-      const pgn = await api.exportGames(query);
       textExportDialog('Export PGN', pgn, selectedOnly ? 'selected-games.pgn' : 'library.pgn');
     } catch (error) {
       showError(error instanceof Error ? error.message : String(error));
@@ -358,15 +434,15 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   };
 
   const permittedActions = (menu: LibraryTreeNodeMenu, gameCount: number): MenuAction[] => {
-    if (menu.kind === 'system-collection') return ['rename'];
-    if (menu.kind === 'collection') return ['rename', 'delete'];
-    // Providers: system providers are read-only apart from their name; user
-    // providers can move games when non-empty and be deleted when empty.
-    const actions: MenuAction[] = ['rename'];
-    if (!menu.system && gameCount > 0) actions.push('move-games');
-    if (!menu.system && gameCount === 0 && !isLastProviderOfClassification(menu)) {
-      actions.push('delete');
+    if (menu.kind === 'system-collection') {
+      return menu.classification === 'online'
+        ? ['rename', 'delete']
+        : ['rename', 'move-games', 'delete'];
     }
+    if (menu.kind === 'collection') return ['rename', 'delete'];
+    const actions: MenuAction[] = ['rename'];
+    if (gameCount > 0) actions.push('move-games');
+    actions.push('delete');
     return actions;
   };
 
@@ -375,6 +451,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     menu: LibraryTreeNodeMenu,
     label: string,
     gameCount: number,
+    hasChildren = false,
   ): void => {
     const element = contextMenu(
       point,
@@ -391,33 +468,20 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       else item.dataset.collectionId = menu.id;
       item.textContent =
         action === 'delete' ? 'Delete' : action === 'move-games' ? 'Move games' : 'Rename';
+      if (action === 'delete') {
+        const reason = deleteRestriction(menu);
+        if (reason) {
+          item.disabled = true;
+          item.title = reason;
+        }
+      }
       item.addEventListener('click', event => {
         event.stopPropagation();
+        if ((item as HTMLButtonElement).disabled) return;
         element.remove();
-        void manageNode(action, menu, label, gameCount);
+        void manageNode(action, menu, label, gameCount, hasChildren);
       });
       element.append(item);
-    }
-  };
-
-  const openAddMenu = (point: { x: number; y: number }): void => {
-    const menu = contextMenu(point, 'add-menu');
-    for (const [action, label] of [
-      ['add-collection', 'Add collection'],
-      ['add-provider', 'Add provider'],
-    ] as const) {
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = 'cm-context-menu__item';
-      item.dataset.action = action;
-      item.textContent = label;
-      item.addEventListener('click', event => {
-        event.stopPropagation();
-        menu.remove();
-        if (action === 'add-collection') void createCollectionFromPrompt();
-        else void createProviderFromPlus();
-      });
-      menu.append(item);
     }
   };
 
@@ -475,27 +539,13 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
 
         if (node.menu) {
           const menu = node.menu;
-          // Right-click keeps its existing behaviour; the three-dot button is
-          // the touch-friendly alternative. Neither is a permanent action row.
+          // Folder management lives in the right-click context menu only;
+          // no permanent edit button is rendered beside the folder.
           row.addEventListener('contextmenu', event => {
             event.preventDefault();
             event.stopPropagation();
-            openNodeMenu({ x: event.clientX, y: event.clientY }, menu, node.label, node.gameCount);
+            openNodeMenu({ x: event.clientX, y: event.clientY }, menu, node.label, node.gameCount, node.children.length > 0);
           });
-          const menuButton = document.createElement('button');
-          menuButton.type = 'button';
-          menuButton.className = 'games__collection-menu';
-          menuButton.dataset.action = menu.kind === 'provider' ? 'provider-menu' : 'collection-menu';
-          menuButton.dataset.menuKind = menu.kind;
-          menuButton.dataset.targetId = menu.id;
-          menuButton.setAttribute('aria-label', `Actions for ${node.label}`);
-          menuButton.textContent = '⋯';
-          menuButton.addEventListener('click', event => {
-            event.stopPropagation();
-            const rect = menuButton.getBoundingClientRect();
-            openNodeMenu({ x: rect.right, y: rect.bottom }, menu, node.label, node.gameCount);
-          });
-          row.append(menuButton);
         }
         item.append(row);
 
@@ -573,24 +623,13 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       const item = document.createElement('tr');
       item.className = 'games__browse-row';
       item.dataset.id = row.id;
-      const selectCell = document.createElement('td');
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.className = 'games__row-select';
-      checkbox.checked = selectedGames.has(row.id);
-      checkbox.addEventListener('click', event => event.stopPropagation());
-      checkbox.addEventListener('change', () => {
-        if (checkbox.checked) selectedGames.add(row.id);
-        else selectedGames.delete(row.id);
-        renderBulk();
-      });
-      selectCell.append(checkbox);
-      item.append(selectCell);
+      item.dataset.selected = String(selectedGames.has(row.id));
       item.tabIndex = 0;
-      item.setAttribute('role', 'link');
+      item.setAttribute('role', 'button');
+      item.setAttribute('aria-pressed', item.dataset.selected);
       item.setAttribute(
         'aria-label',
-        `Open ${row.whiteName ?? '?'} vs ${row.blackName ?? '?'}, ${row.result}, ${row.date ?? 'no date'}`,
+        `${row.whiteName ?? '?'} vs ${row.blackName ?? '?'}, ${row.result}, ${row.date ?? 'no date'}`,
       );
       const cell = (className: string, text: string | null): HTMLTableCellElement => {
         const td = document.createElement('td');
@@ -608,17 +647,27 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         cell('games__browse-opening', row.opening),
         cell('games__browse-collection', row.source ?? row.collectionName),
       );
-      const open = (): void => opts.onOpen?.(row.id);
-      item.addEventListener('click', open);
+      // Clicking a row selects it; opening is an explicit action in the toolbar.
+      const toggle = (): void => {
+        if (selectedGames.has(row.id)) selectedGames.delete(row.id);
+        else selectedGames.add(row.id);
+        item.dataset.selected = String(selectedGames.has(row.id));
+        item.setAttribute('aria-pressed', item.dataset.selected);
+        renderBulk();
+      };
+      item.addEventListener('click', toggle);
       item.addEventListener('keydown', e => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          open();
+          toggle();
         }
       });
       rowsEl.append(item);
     }
-    selectAllEl.checked = rows.length > 0 && rows.every(row => selectedGames.has(row.id));
+    selectAllEl.setAttribute(
+      'aria-pressed',
+      String(rows.length > 0 && rows.every(row => selectedGames.has(row.id))),
+    );
   };
 
   const renderStatus = (): void => {
@@ -626,29 +675,68 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     moreBtn.hidden = rows.length >= total;
   };
 
+  /** A player filter is a single text field: typing narrows the suggestions,
+   *  and picking one commits the player id. "Any player" is always first when
+   *  the field is empty (and is itself searchable). */
+  const hideSuggestions = (): void => {
+    suggestionsEl.hidden = true;
+    suggestionsEl.replaceChildren();
+    searchEl.setAttribute('aria-expanded', 'false');
+  };
+
+  const selectPlayer = (id: string, label: string): void => {
+    browse.playerId = id;
+    browse.search = '';
+    searchEl.value = id ? label : '';
+    if (!id) {
+      browse.color = '';
+      colorEl.value = '';
+    }
+    hideSuggestions();
+    renderPlayerOptions();
+    applyFilterChange();
+  };
+
+  const renderSuggestions = (): void => {
+    const query = searchEl.value.trim().toLowerCase();
+    const matches = players.filter(player => player.name.toLowerCase().includes(query));
+    const options = [
+      ...(!query || 'any player'.includes(query) ? [{ id: '', label: 'Any player' }] : []),
+      ...matches.map(player => ({ id: player.id, label: player.name })),
+    ];
+    suggestionsEl.replaceChildren();
+    for (const option of options) {
+      const item = document.createElement('li');
+      item.className = 'games__player-suggestion';
+      item.setAttribute('role', 'option');
+      item.dataset.playerId = option.id;
+      item.setAttribute('aria-selected', String(option.id === browse.playerId));
+      item.textContent = option.label;
+      item.addEventListener('mousedown', event => event.preventDefault());
+      item.addEventListener('click', () => selectPlayer(option.id, option.label));
+      suggestionsEl.append(item);
+    }
+    suggestionsEl.hidden = options.length === 0;
+    searchEl.setAttribute('aria-expanded', String(!suggestionsEl.hidden));
+  };
+
   const renderPlayerOptions = (): void => {
-    const keepPlayer = browse.playerId;
     const keepOpponent = browse.opponentId;
-    const fill = (select: HTMLSelectElement, placeholder: string, keep: string): void => {
-      select.innerHTML = '';
-      const prompt = document.createElement('option');
-      prompt.value = '';
-      prompt.textContent = placeholder;
-      select.append(prompt);
-      for (const player of players) {
-        const option = document.createElement('option');
-        option.value = player.id;
-        option.textContent = player.name;
-        select.append(option);
-      }
-      select.value = players.some(p => p.id === keep) ? keep : '';
-      if (!select.value) {
-        if (select === playerEl) browse.playerId = '';
-        if (select === opponentEl) browse.opponentId = '';
-      }
-    };
-    fill(playerEl, 'Any player', keepPlayer);
-    fill(opponentEl, 'Any opponent', keepOpponent);
+    const select = opponentEl;
+    select.innerHTML = '';
+    const prompt = document.createElement('option');
+    prompt.value = '';
+    prompt.textContent = 'Any opponent';
+    select.append(prompt);
+    for (const player of players) {
+      const option = document.createElement('option');
+      option.value = player.id;
+      option.textContent = player.name;
+      select.append(option);
+    }
+    select.value = players.some(p => p.id === keepOpponent) ? keepOpponent : '';
+    if (!select.value) browse.opponentId = '';
+    if (browse.playerId && !players.some(p => p.id === browse.playerId)) browse.playerId = '';
     // Perspective results and color need a player on the board.
     const hasPlayer = browse.playerId !== '';
     colorEl.disabled = !hasPlayer;
@@ -663,7 +751,6 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
 
   const renderLocationOptions = (): void => {
     if (!findNode(browse.location)) browse.location = ALL_NODE_KEY;
-    collections = collectionsFromTree(tree);
     renderBulk();
     filterDropdown = renderCollectionFilterDropdown(locationEl, tree, selectedFilterKeys, keys => {
       selectedFilterKeys = keys;
@@ -720,7 +807,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     clearTimeout(searchDebounce);
     browse = { ...freshBrowse(), sort: browse.sort, includeUndated: browse.includeUndated };
     searchEl.value = '';
-    playerEl.value = '';
+    hideSuggestions();
     colorEl.value = '';
     opponentEl.value = '';
     resultEl.value = '';
@@ -789,22 +876,26 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   importButtonEl.addEventListener('click', () => void importFile());
 
   // ---- browse shell wiring ----
+  searchEl.addEventListener('focus', renderSuggestions);
   searchEl.addEventListener('input', () => {
     clearTimeout(searchDebounce);
+    renderSuggestions();
     searchDebounce = setTimeout(() => {
       browse.search = searchEl.value;
       void loadBrowse(false);
     }, SEARCH_DEBOUNCE_MS);
   });
-  playerEl.addEventListener('change', () => {
-    browse.playerId = playerEl.value;
-    if (!browse.playerId) {
-      browse.color = '';
-      colorEl.value = '';
+  searchEl.addEventListener('keydown', event => {
+    if (event.key === 'Escape') hideSuggestions();
+    if (event.key === 'Enter') {
+      const first = suggestionsEl.querySelector<HTMLElement>('.games__player-suggestion');
+      if (first && !suggestionsEl.hidden) {
+        event.preventDefault();
+        first.click();
+      }
     }
-    renderPlayerOptions();
-    applyFilterChange();
   });
+  searchEl.addEventListener('blur', () => window.setTimeout(hideSuggestions, 120));
   colorEl.addEventListener('change', () => {
     browse.color = colorEl.value as BrowseState['color'];
     applyFilterChange();
@@ -837,46 +928,25 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     if (rows.length < total) void loadBrowse(true);
   });
 
-  newCollectionBtn.addEventListener('click', event => {
-    event.stopPropagation();
-    const rect = newCollectionBtn.getBoundingClientRect();
-    openAddMenu({ x: rect.right, y: rect.bottom });
-  });
+  newCollectionBtn.addEventListener('click', () => void createCollectionFromPrompt());
   exportFilteredBtn.addEventListener('click', () => void exportGames(false));
   bulkExportBtn.addEventListener('click', () => void exportGames(true));
-  selectAllEl.addEventListener('change', () => {
-    selectedGames.clear();
-    if (selectAllEl.checked) for (const row of rows) selectedGames.add(row.id);
-    renderRows();
-    renderBulk();
+  bulkOpenBtn.addEventListener('click', () => openSelected());
+  bulkDeleteBtn.addEventListener('click', () => void deleteSelected());
+  bulkEditBtn.addEventListener('click', () => {
+    if (selectedGames.size === 1) void editSelected();
+    else void editSelectedProviders();
   });
-  bulkAddBtn.addEventListener('click', () => {
-    if (!bulkCollectionEl.value) return;
-    void api
-      .addGamesToCollection(bulkCollectionEl.value, [...selectedGames])
-      .then(() => refresh())
-      .catch(error => showError(String(error)));
-  });
-  bulkRemoveBtn.addEventListener('click', () => {
-    if (!bulkCollectionEl.value) return;
-    void api
-      .removeGamesFromCollection(bulkCollectionEl.value, [...selectedGames])
-      .then(() => refresh())
-      .catch(error => showError(String(error)));
-  });
-  bulkEditBtn.addEventListener('click', () => void editSelected());
+  selectAllEl.addEventListener('click', () => void toggleSelectAll());
 
   async function createCollectionFromPrompt(): Promise<void> {
     const values = await createCollectionDialog(tree);
     if (!values) return;
     try {
-      await api.createCollection(
+      await api.createGameFolder(
         values.name,
-        null,
-        null,
         values.parentId,
         values.classification,
-        values.provider,
         values.providerId,
       );
       await refresh();
@@ -884,6 +954,67 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       showError(error instanceof Error ? error.message : String(error));
     }
   }
+
+  const openSelected = (): void => {
+    const ids = [...selectedGames];
+    if (ids.length === 0) return;
+    // One collection-based path for one or many games: the shell decides
+    // whether to load a single game into Analysis or pin a collection.
+    if (opts.onOpenGames) opts.onOpenGames(ids);
+    else if (ids.length === 1) opts.onOpen?.(ids[0]);
+  };
+
+  const toggleSelectAll = async (): Promise<void> => {
+    const allLoadedSelected = rows.length > 0 && rows.every(row => selectedGames.has(row.id));
+    if (allLoadedSelected) {
+      selectedGames.clear();
+      renderRows();
+      renderBulk();
+      return;
+    }
+    try {
+      const ids = await api.queryGameIds(buildQuery(0));
+      selectedGames.clear();
+      for (const id of ids) selectedGames.add(id);
+      renderRows();
+      renderBulk();
+    } catch (error) {
+      showError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const deleteSelected = async (): Promise<void> => {
+    const ids = [...selectedGames];
+    if (ids.length === 0) return;
+    const confirmed = await confirmDialog(
+      `Are you sure you want to delete ${ids.length} ${ids.length === 1 ? 'game' : 'games'}?`,
+      'Delete games',
+    );
+    if (!confirmed) return;
+    try {
+      const removed = await api.deleteGames(ids);
+      selectedGames.clear();
+      showInfo(`Deleted ${removed} ${removed === 1 ? 'game' : 'games'}.`);
+      await refresh();
+    } catch (error) {
+      showError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const editSelectedProviders = async (): Promise<void> => {
+    const ids = [...selectedGames];
+    if (ids.length < 2) return;
+    try {
+      const values = await bulkProviderDialog(tree, ids.length);
+      if (!values) return;
+      const changed = await api.setGamesProvider(ids, values.providerId);
+      selectedGames.clear();
+      showInfo(`Moved ${changed} games to the chosen destination.`);
+      await refresh();
+    } catch (error) {
+      showError(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   async function editSelected(): Promise<void> {
     const id = [...selectedGames][0];
@@ -894,9 +1025,12 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         {
           whiteName: game.whiteName ?? '',
           blackName: game.blackName ?? '',
+          whiteElo: game.whiteElo,
+          blackElo: game.blackElo,
           result: game.result,
           date: game.date ?? '',
           event: game.event ?? '',
+          comments: game.comments ?? '',
           providerId: game.providerId,
           collectionIds: game.collectionIds,
         },
@@ -907,9 +1041,12 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         id,
         whiteName: values.whiteName || null,
         blackName: values.blackName || null,
+        whiteElo: values.whiteElo,
+        blackElo: values.blackElo,
         result: values.result,
         date: values.date || null,
         event: values.event || null,
+        comments: values.comments || null,
         providerId: values.providerId,
         collectionIds: values.collectionIds,
       });

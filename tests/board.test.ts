@@ -432,13 +432,13 @@ test('K: playUciList inserts PV moves into the tree and the board', () => {
   assert.equal(app.node.san, 'e5');
   assert.equal(app.tree.root.children.length, 1);
   // a different move from a branch point becomes a sideline
-  app.jump(app.tree.root.children[0]!.id); // at e4
-  app.playUci('g1f3');
+  app.jump(app.tree.root.children[0]!.id); // at e4, black to move
+  app.playUci('c7c5'); // a legal alternative to ...e5
   const e4 = app.tree.root.children[0]!;
   assert.equal(e4.children.length, 2, 'second move from e4 must create a variation');
   assert.deepEqual(
     e4.children.map(c => c.san),
-    ['e5', 'Nf3'],
+    ['e5', 'c5'],
   );
 });
 
@@ -449,6 +449,17 @@ test('L: playUciList preserves underpromotions from PVs', () => {
   app.playUciList(['a7a8r']);
   assert.equal(app.node.san, 'a8=R+'); // chessops SAN: underpromotion with '='
   assert.equal(app.node.uci, 'a7a8r');
+});
+
+test('L: playUciList refuses illegal UCI moves', () => {
+  app.setPgn('[Event "illegal"]\n[Result "*"]\n\n*');
+  const before = app.node.fen;
+  app.playUciList(['e2e5']); // illegal from the initial position
+  assert.equal(app.node.fen, before);
+  app.playUciList(['e2e4']); // legal
+  assert.equal(app.node.san, 'e4');
+  app.playUciList(['e2e4']); // illegal with Black to move after e4
+  assert.equal(app.node.san, 'e4', 'the illegal move did not extend the line');
 });
 
 test('M: promotion waits for the chosen piece instead of auto-queening', () => {

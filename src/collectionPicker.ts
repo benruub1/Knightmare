@@ -86,7 +86,7 @@ export function renderCollectionPicker(
   };
 
   container.append(
-    makeButton('All collections', all, { action: 'collection-all' }, () => onChange([])),
+    makeButton('All folders', all, { action: 'collection-all' }, () => onChange([])),
   );
   for (const collection of collections) {
     const selected = all || selectedIds.includes(collection.id);

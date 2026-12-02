@@ -10,6 +10,7 @@
   --c-primary: #3692e7;
   --site-header-height: 40px;
   --ui-transition: 150ms;
+  --layout-editor-chrome-height: 1.55rem;
 }
 
 body {
@@ -24,31 +25,43 @@ body[data-view='analysis'] {
 
 main.analyse {
   box-sizing: border-box;
-  display: grid;
-  grid-template-columns: minmax(250px, 320px) minmax(380px, 720px) minmax(260px, 360px);
-  grid-template-rows: minmax(0, 1fr);
-  grid-template-areas: "left board right";
-  gap: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
   height: calc(100dvh - var(--site-header-height));
   max-width: 1600px;
   margin: 0 auto;
-  padding: 1rem;
+  padding: 0.75rem 1rem 1rem;
+  min-height: 0;
+}
+
+
+.analyse__pages {
+  display: grid;
+  grid-template-columns: minmax(250px, 320px) minmax(380px, 720px) minmax(260px, 360px);
+  gap: 1rem;
+  flex: 1 1 auto;
+  min-height: 0;
   justify-content: center;
   align-items: stretch;
 }
 
-.analyse__left {
-  grid-area: left;
+.analyse__left,
+.analyse__right {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: auto;
+}
+
+.analyse__right {
+  gap: 0.6rem;
 }
 
 .analyse__board-col {
-  grid-area: board;
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
@@ -59,25 +72,387 @@ main.analyse {
      instead: the strips carry no visible content here. */
   overflow-x: clip;
   overflow-y: auto;
+  /* The column still scrolls; only its scrollbar is hidden. */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.analyse__board-col::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 .analyse__board-row {
   display: flex;
   gap: 0.35rem;
-  align-items: stretch;
+  /* The board frame must never be stretched to the row's cross-size. The
+     player strips are positioned against the frame, so a stretched frame
+     would push the bottom strip away from the square board. Items keep their
+     own height; only the gauge opts into stretching so it matches the board. */
+  align-items: flex-start;
   /* The board and its gauge stay centered, with background on both sides. */
   justify-content: center;
   min-width: 0;
 }
 
-.analyse__right {
-  grid-area: right;
+/* --------------------------------------------------------- layout components
+   Every component is a live DOM node re-parented by LayoutManager. The
+   wrapper owns the edit chrome and resize handles; the component content
+   keeps its original class names and behaviour. */
+.analyse__component {
+  position: relative;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+}
+
+.analyse__component > :not(.layout-item__chrome):not(.layout-item__resize) {
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Content Area: owns the live component and its own measured dimensions.
+   The outer element (the Layout Container) owns the space in the column. */
+.layout-item__inner {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.layout-item__inner > :not(.layout-item__resize) {
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The clipped content viewport. It is exactly the Content Area's size, so
+   content can never paint over a neighbouring component. The resize handles
+   and the red debug outline stay on `.layout-item__inner` above this layer,
+   which keeps them fully visible and interactive. */
+.layout-item__viewport {
+  position: static;
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+/* Content Area handles. They live inside the Content Area and are only
+   reachable where its boundary is not coincident with the container's. */
+.layout-item__resize--inner {
+  z-index: 4;
+  border-color: var(--c-primary);
+}
+
+.layout-item__resize--inner-nw,
+.layout-item__resize--inner-ne,
+.layout-item__resize--inner-se,
+.layout-item__resize--inner-sw {
+  width: 14px;
+  height: 14px;
+}
+
+.layout-item__resize--inner-nw {
+  left: 0;
+  top: 0;
+  cursor: nwse-resize;
+}
+
+.layout-item__resize--inner-ne {
+  right: 0;
+  top: 0;
+  cursor: nesw-resize;
+}
+
+.layout-item__resize--inner-se {
+  right: 0;
+  bottom: 0;
+  cursor: nwse-resize;
+}
+
+.layout-item__resize--inner-sw {
+  left: 0;
+  bottom: 0;
+  cursor: nesw-resize;
+}
+
+.layout-item__resize--inner-n,
+.layout-item__resize--inner-s {
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.layout-item__resize--inner-n {
+  top: 0;
+}
+
+.layout-item__resize--inner-s {
+  bottom: 0;
+}
+
+.layout-item__resize--inner-e,
+.layout-item__resize--inner-w {
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.layout-item__resize--inner-e {
+  right: 0;
+}
+
+.layout-item__resize--inner-w {
+  left: 0;
+}
+
+/* Container handles win when a Content Area edge exactly reaches the
+   container edge. Expand the container once, then the inner handles are
+   available again. */
+.layout-item--content-full-w .layout-item__resize--inner-e,
+.layout-item--content-full-w .layout-item__resize--inner-w,
+.layout-item--content-full-w .layout-item__resize--inner-nw,
+.layout-item--content-full-w .layout-item__resize--inner-ne,
+.layout-item--content-full-w .layout-item__resize--inner-se,
+.layout-item--content-full-w .layout-item__resize--inner-sw,
+.layout-item--content-full-h .layout-item__resize--inner-n,
+.layout-item--content-full-h .layout-item__resize--inner-s,
+.layout-item--content-full-h .layout-item__resize--inner-nw,
+.layout-item--content-full-h .layout-item__resize--inner-ne,
+.layout-item--content-full-h .layout-item__resize--inner-se,
+.layout-item--content-full-h .layout-item__resize--inner-sw {
+  pointer-events: none;
+  opacity: 0.25;
+}
+
+.analyse__component[data-component='library'],
+.analyse__component[data-component='analysisBoard'],
+.analyse__component[data-component='gameAnalysis'],
+.analyse__component[data-component='engine'],
+.analyse__component[data-component='arrowLayers'],
+.analyse__component[data-component='positionInfo'],
+.analyse__component[data-component='editorOptions'],
+.analyse__component[data-component='whitePieces'],
+.analyse__component[data-component='blackPieces'],
+.analyse__component[data-component='fenIO'] {
+  flex: 0 1 auto;
+}
+
+.analyse__component[data-component='editorBoard'] {
+  flex: 1 1 auto;
+}
+
+.layout-item__chrome {
+  position: relative;
+  /* Above the Content Area, below the container handles: the header stays
+     clickable, but the 6px top resize edge still belongs to the container. */
+  z-index: 6;
+  display: none;
+  align-items: center;
+  gap: 0.3rem;
+  flex: none;
+  box-sizing: border-box;
+  height: var(--layout-editor-chrome-height, 1.55rem);
+  padding: 0.15rem 0.25rem;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #22201d;
+  color: var(--c-font-dim);
+  font-size: 0.7rem;
+}
+
+/* The header is not part of the Layout Container: it floats directly above
+   it, in the column gap. The container's dashed outline and its resize box
+   therefore start below the header, and moved content can never reach it. */
+.layout-edit .layout-item__chrome {
+  display: flex;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 0.15rem);
+  z-index: 7;
+}
+
+.layout-item__grip {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--c-font-dim);
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 0 0.15rem;
+  cursor: grab;
+}
+
+.layout-item__grip:active {
+  cursor: grabbing;
+}
+
+.layout-item__align {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--c-font-dim);
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.layout-item__align:hover,
+.layout-item__align[aria-pressed='true'] {
+  color: var(--c-primary);
+}
+
+.layout-item__title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.layout-item__settings,
+.layout-item__remove {
+  flex: none;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--c-font-dim);
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0.1rem 0.25rem;
+  cursor: pointer;
+}
+
+.layout-item__settings:hover,
+.layout-item__remove:hover {
+  background: #3c3934;
+  color: #fff;
+}
+
+.layout-item__remove:hover {
+  color: #e06c6c;
+}
+
+.layout-item__resize {
+  display: none;
+  position: absolute;
+  /* Outer handles sit above the Content Area (z-index: 1) so they win when
+     the two boundaries coincide. */
+  z-index: 8;
+}
+
+.layout-edit .layout-item__resize {
+  display: block;
+}
+
+.layout-item__resize--nw,
+.layout-item__resize--ne,
+.layout-item__resize--se,
+.layout-item__resize--sw {
+  width: 14px;
+  height: 14px;
+}
+
+.layout-item__resize--nw {
+  left: 0;
+  top: 0;
+  cursor: nwse-resize;
+}
+
+.layout-item__resize--ne {
+  right: 0;
+  top: 0;
+  cursor: nesw-resize;
+}
+
+.layout-item__resize--se {
+  right: 0;
+  bottom: 0;
+  cursor: nwse-resize;
+}
+
+.layout-item__resize--sw {
+  left: 0;
+  bottom: 0;
+  cursor: nesw-resize;
+}
+
+.layout-item__resize--n,
+.layout-item__resize--s {
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.layout-item__resize--n {
+  top: 0;
+}
+
+.layout-item__resize--s {
+  bottom: 0;
+}
+
+.layout-item__resize--e,
+.layout-item__resize--w {
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.layout-item__resize--e {
+  right: 0;
+}
+
+.layout-item__resize--w {
+  left: 0;
+}
+
+.layout-edit .analyse__component {
+  outline: 1px dashed #4a4a4a;
+  outline-offset: -1px;
+}
+
+.layout-item--dragging {
+  opacity: 0.4;
+}
+
+.layout-item--resizing {
+  user-select: none;
+}
+
+.layout-placeholder {
+  flex: none;
+  min-height: 80px;
+  border: 2px dashed var(--c-primary);
+  border-radius: 6px;
+  background: rgb(54 146 231 / 0.08);
+}
+
+.analyse__component-store[hidden] {
+  display: none;
 }
 
 .analyse__engine {
@@ -106,21 +481,123 @@ main.analyse {
   overflow: auto;
 }
 
-/* Keep the board square within the available viewport height, so the fixed
-   analysis viewport never clips it on shorter displays. The board is as
-   large as it can be, but always keeps a strip of background on both sides
-   so it never touches the panels next to it. */
-.analyse__board {
+/* The board frame keeps the same size the board used to have; the player
+   bars are positioned against it, outside the square, exactly like lila's
+   study player bars. The board itself is unchanged in size and shape.
+   One custom property drives the bar height, both offsets and the row
+   margin, so the gap above and below the board can never drift apart. */
+.analyse__board-frame {
+  position: relative;
+  flex: none;
+  /* The frame stacks the top bar, the square board and the bottom bar, so its
+     own rect is the real board footprint (including both player strips). The
+     Content Area is measured from this frame, which keeps the red outline
+     around everything the board actually occupies. */
+  display: flex;
+  flex-direction: column;
+  align-self: flex-start;
+  --player-strip-height: 1.6rem;
   width: min(calc(100% - 2rem), calc(100dvh - var(--site-header-height) - 2rem));
+}
+
+.analyse__board {
+  width: 100%;
+  flex: none;
+}
+
+.analyse__player-strip {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex: none;
+  width: 100%;
+  height: var(--player-strip-height);
+  padding: 0 0.5rem;
+  background: #2e2b27;
+  border: 1px solid #3d3a36;
+  color: var(--c-font, #e8e6e0);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.analyse__player-strip[hidden] {
+  display: none;
+}
+
+.analyse__player-strip--top {
+  border-radius: 5px 5px 0 0;
+}
+
+.analyse__player-strip--bottom {
+  border-radius: 0 0 5px 5px;
+}
+
+/* Chessground rounds its container down to whole device pixels, which leaves
+   a sub-pixel strip between the board and the frame. Filling the board box
+   exactly removes that asymmetry without changing the board geometry. */
+.analyse__board-frame .cg-container,
+.editor-board__frame .cg-container {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.analyse__board-frame.has-players .main-board cg-board {
+  border-radius: 0;
+}
+
+.player-strip__score {
+  flex: none;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.player-strip__score--win {
+  color: #629924;
+}
+
+.player-strip__score--loss {
+  color: #e06c6c;
+}
+
+.player-strip__score--draw {
+  color: #9aa0a6;
+}
+
+.player-strip__separator {
+  flex: none;
+  margin-inline: 0.2rem;
+  color: var(--c-font-dim, #949494); /* light grey */
+  font-weight: 400;
+}
+
+.player-strip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 700;
+  color: #e8e6e0;
+}
+
+.player-strip__rating {
+  flex: none;
+  font-weight: 400;
+  color: var(--c-font-dim, #949494);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Medium desktops keep three columns but give the board less width; the
    page only scrolls again once the layout genuinely has to stack. */
 @media (max-width: 1180px) {
-  main.analyse {
+  .analyse__pages {
     grid-template-columns: minmax(200px, 280px) minmax(240px, 1fr) minmax(200px, 280px);
     gap: 0.75rem;
-    padding: 0.75rem;
+  }
+
+  main.analyse {
+    padding: 0.6rem 0.75rem 0.75rem;
   }
 }
 
@@ -130,21 +607,27 @@ main.analyse {
   }
 
   main.analyse {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: none;
-    grid-template-areas:
-      "board"
-      "left"
-      "right";
     height: auto;
     min-height: calc(100dvh - var(--site-header-height));
     overflow: visible;
+    padding: 0.5rem;
+  }
+
+  .analyse__pages {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: auto;
+    gap: 0.75rem;
   }
 
   .analyse__left,
-  .analyse__right {
+  .analyse__right,
+  .analyse__board-col {
     max-height: none;
     overflow: visible;
+  }
+
+  .analyse__board-frame {
+    width: 100%;
   }
 
   .analyse__board {
@@ -258,6 +741,11 @@ main.analyse {
 .topnav__group:hover .topnav__dropdown,
 .topnav__group:focus-within .topnav__dropdown {
   display: flex;
+}
+
+/* Dismissed after a click; reopens once the pointer leaves and returns. */
+.topnav__group.dropdown-dismissed .topnav__dropdown {
+  display: none;
 }
 
 .topnav__dropdown a {
@@ -552,6 +1040,14 @@ cg-board {
 .cg-wrap.orientation-black coords.ranks coord:nth-child(even),
 .cg-wrap.orientation-black coords.files coord:nth-child(even) {
   color: var(--board-coord-light, #fff);
+}
+
+/* Use the platform's native mouse cursor on the board, not chessground's
+   custom pointer/move cursors. Dragging and drawing still work unchanged. */
+.cg-wrap.manipulable cg-board,
+.main-board.manipulable cg-board,
+cg-board piece.dragging {
+  cursor: auto;
 }
 
 /* Settings → Board: notation on/off. Hiding the strips keeps the board DOM
@@ -1098,41 +1594,131 @@ body[data-eval-bar='off'] .eval-gauge {
   color: var(--c-font-dim);
 }
 
-.explorer__arrow-layers {
-  display: flex;
+/* Standalone Engine / Explorer / Theory selector: one compact rounded
+   container, with the active layers filled in. It owns no panel chrome, so it
+   can be moved anywhere in the page. */
+.arrow-layer-selector {
+  display: inline-flex;
+  align-self: flex-start;
   align-items: center;
-  gap: 0.25rem;
-  margin-top: 0.35rem;
+  gap: 0.15rem;
+  padding: 0.15rem;
+  border: 1px solid #3d3a36;
+  border-radius: 999px;
+  background: #22201d;
 }
 
-.explorer__arrow-label {
-  margin-right: 0.15rem;
-  color: var(--c-font-dim);
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.explorer__arrow-toggle {
-  padding: 0.18rem 0.42rem;
-  border: 1px solid #4a4640;
-  border-radius: 4px;
+.arrow-layer-selector__option {
+  padding: 0.2rem 0.55rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: transparent;
   color: var(--c-font-dim);
   font: inherit;
   font-size: 0.72rem;
   cursor: pointer;
+  transition:
+    background var(--ui-transition),
+    color var(--ui-transition),
+    border-color var(--ui-transition);
 }
 
-.explorer__arrow-toggle:hover {
-  border-color: var(--c-primary);
-  color: var(--c-primary);
+.arrow-layer-selector__option:hover {
+  color: var(--c-font);
 }
 
-.explorer__arrow-toggle[aria-pressed='true'] {
+.arrow-layer-selector__option[aria-pressed='true'] {
   border-color: var(--c-primary);
-  background: color-mix(in srgb, var(--c-primary) 18%, transparent);
+  background: color-mix(in srgb, var(--c-primary) 22%, transparent);
   color: #fff;
+}
+
+.arrow-layer-selector__group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  transition:
+    background var(--ui-transition),
+    border-color var(--ui-transition);
+}
+
+/* The Theory bubble contains both the Theory toggle and its settings icon.
+   While Theory is off the bubble is neutral and the icon is not offered. */
+.arrow-layer-selector__group[data-active='true'] {
+  border-color: var(--c-primary);
+  background: color-mix(in srgb, var(--c-primary) 22%, transparent);
+}
+
+.arrow-layer-selector__group .arrow-layer-selector__option[aria-pressed='true'] {
+  border-color: transparent;
+  background: transparent;
+  color: #fff;
+}
+
+.arrow-layer-selector__settings {
+  display: none;
+  padding: 0.1rem 0.35rem 0.1rem 0.15rem;
+  border: 0;
+  border-radius: 0 999px 999px 0;
+  background: transparent;
+  color: var(--c-font-dim);
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.arrow-layer-selector__group[data-active='true'] .arrow-layer-selector__settings {
+  display: inline-block;
+}
+
+.arrow-layer-selector__settings:hover {
+  color: var(--c-font);
+}
+
+.theory-settings {
+  width: min(26rem, 92vw);
+  max-height: 80dvh;
+  overflow: auto;
+}
+
+.theory-tree {
+  border: 1px solid #3d3a36;
+  border-radius: 6px;
+  background: #262421;
+  padding: 0.4rem;
+}
+
+.theory-tree__folder > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem;
+  cursor: pointer;
+  color: var(--c-font);
+  font-size: 0.82rem;
+}
+
+.theory-tree__children {
+  margin-left: 1rem;
+  border-left: 1px solid #3d3a36;
+  padding-left: 0.4rem;
+}
+
+.theory-tree__item {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem;
+  color: var(--c-font-dim);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.theory-tree__item:hover {
+  color: var(--c-font);
 }
 
 .explorer__reset,
@@ -1394,6 +1980,29 @@ body[data-eval-bar='off'] .eval-gauge {
   color: #e66666;
 }
 
+/* Failure recovery: only visible when the engine has given up. */
+.ceval__retry {
+  flex: none;
+  padding: 0.08rem 0.45rem;
+  border: 1px solid #7a3b3b;
+  border-radius: 4px;
+  background: #3a2727;
+  color: #f0c8c8;
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.ceval__retry:hover {
+  border-color: #b05656;
+  background: #482f2f;
+  color: #fff;
+}
+
+.ceval__retry[hidden] {
+  display: none;
+}
+
 .ceval__gear.active {
   color: #fff;
   background-color: var(--c-primary);
@@ -1522,10 +2131,13 @@ body[data-eval-bar='off'] .eval-gauge {
 }
 
 .pv strong {
-  flex: none;
+  /* A fixed score column keeps every line's first move at the same x, even
+     when one score is longer than another. 3.4rem fits ±99.0 and −#99. */
+  flex: 0 0 3.4rem;
   display: inline-block; /* keeps the score column aligned in collapsed block layout */
-  min-width: 3rem;
-  width: auto;
+  box-sizing: border-box;
+  width: 3.4rem;
+  min-width: 3.4rem;
   padding-right: 0.2rem;
   color: var(--c-font);
   text-align: right;
@@ -1599,19 +2211,6 @@ body[data-eval-bar='off'] .eval-gauge {
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.55);
 }
 
-/* Small board cursor with the hotspot on the arrow tip. The themed
-   pointer/move glyphs (Adwaita) are oversized; a compact custom cursor
-   keeps the visible tip unambiguous at the interaction point. Applies
-   to the board and the dragged piece only — UI outside the board keeps
-   its ordinary cursors. (Chessground adds cg-wrap/manipulable to the
-   same element as .main-board, so selectors here are siblings of that
-   class, not descendants.) */
-.main-board.manipulable cg-board,
-.main-board cg-board piece.dragging {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Cpath d='M1.5 1.2 L1.5 12.8 L4.4 10.1 L6.5 14.8 L8.7 13.9 L6.6 9.4 L10.4 9.4 Z' fill='%23ffffff' stroke='%231a1a1a' stroke-width='1.3' stroke-linejoin='round'/%3E%3C/svg%3E")
-      1 1,
-    default;
-}
 
 .analyse__moves {
   flex: 1 1 auto;
@@ -2566,12 +3165,63 @@ index {
   flex: 1 1 100%;
 }
 
-.games__bulk {
+.games__selection-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 0.55rem;
+  margin-bottom: 0.6rem;
+}
+
+.games__bulk {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.games__bulk[hidden] {
+  display: none;
+}
+
+.games__select-all,
+.games__bulk button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   gap: 0.4rem;
-  margin-bottom: 0.5rem;
+  min-height: 1.9rem;
+  padding: 0.25rem 0.8rem;
+  background: #3f3d39;
+  border: 1px solid #5b5853;
+  border-radius: 6px;
+  color: var(--c-font);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.games__select-all:hover,
+.games__bulk button:hover {
+  background: #4d4a45;
+}
+
+.games__select-all[aria-pressed='true'] {
+  background: #3a4757;
+  border-color: #2f81f7;
+}
+
+.games__selected-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: #2f81f7;
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 600;
 }
 
 .filter-dropdown {
@@ -2646,6 +3296,13 @@ index {
   font-size: 0.75rem;
   font-weight: 600;
   text-transform: uppercase;
+}
+
+.hierarchy-picker__count {
+  margin-left: auto;
+  color: var(--c-font-dim);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .hierarchy-picker__all,
@@ -2901,6 +3558,63 @@ index {
   padding: 0.4em 0.5em;
 }
 
+.games__browse-player-field {
+  position: relative;
+  flex: 1 1 9em;
+  min-width: 9em;
+}
+
+.games__browse-player-field > input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 9em;
+  background: #161513;
+  color: var(--c-font);
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.4em 0.5em;
+}
+
+.games__player-suggestions {
+  position: absolute;
+  z-index: 12;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0.2rem;
+  list-style: none;
+  max-height: 16rem;
+  overflow-y: auto;
+  background: #161513;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.4);
+}
+
+.games__player-suggestions[hidden] {
+  display: none;
+}
+
+.games__player-suggestion {
+  padding: 0.3rem 0.4rem;
+  border-radius: 3px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.games__player-suggestion:hover,
+.games__player-suggestion[aria-selected='true'] {
+  background: #3d3a36;
+}
+
+.games__browse-break {
+  flex-basis: 100%;
+  height: 0;
+}
+
 .games__browse-toolbar > select {
   background: #161513;
   color: var(--c-font);
@@ -2964,7 +3678,9 @@ index {
 .games__browse-table {
   width: 100%;
   max-width: 100%;
-  border-collapse: collapse;
+  /* A small gap between rows keeps adjacent selection rectangles separate. */
+  border-collapse: separate;
+  border-spacing: 0 2px;
   table-layout: fixed;
   font-size: 0.85rem;
 }
@@ -3026,6 +3742,24 @@ index {
 .games__browse-row:focus-visible {
   background: #3d3a36;
   outline: none;
+}
+
+.games__browse-row[data-selected='true'] td {
+  background: rgba(47, 129, 247, 0.2);
+  border-top: 1px solid rgba(47, 129, 247, 0.5);
+  border-bottom-color: rgba(47, 129, 247, 0.5);
+}
+
+.games__browse-row[data-selected='true'] td:first-child {
+  border-left: 1px solid rgba(47, 129, 247, 0.5);
+  border-top-left-radius: 6px;
+  border-bottom-left-radius: 6px;
+}
+
+.games__browse-row[data-selected='true'] td:last-child {
+  border-right: 1px solid rgba(47, 129, 247, 0.5);
+  border-top-right-radius: 6px;
+  border-bottom-right-radius: 6px;
 }
 
 .games__browse-date {
@@ -3780,6 +4514,18 @@ index {
   box-sizing: border-box;
   width: 100%;
   margin-top: 0.25em;
+}
+
+/* Save Game: a player's name and optional rating share one row. */
+.cm-field-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(5.5rem, 7rem);
+  gap: 0 0.5rem;
+  align-items: start;
+}
+
+.cm-field-pair > .cm-field {
+  min-width: 0;
 }
 
 .cm-field--check {
@@ -5194,3 +5940,1241 @@ body[data-reduce-motion='on'] *::after {
     padding: 0 0.55rem;
   }
 }
+
+/* -------------------------------------------------------------- board editor
+   The editor board is a normal Chessground instance with free movement. Its
+   panels reuse the analysis panel surface so the page feels like the rest of
+   the app. */
+.editor-board {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.editor-board__frame {
+  position: relative;
+  width: min(100%, calc(100dvh - var(--site-header-height) - 11rem));
+  max-width: 100%;
+}
+
+.editor-board__board {
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+/* Invalid-placement feedback sits over the board for a moment; it is not
+   permanent explanatory copy. */
+.editor-board__feedback {
+  position: absolute;
+  left: 50%;
+  bottom: 0.6rem;
+  z-index: 5;
+  max-width: calc(100% - 1rem);
+  padding: 0.3rem 0.55rem;
+  border: 1px solid #7a3b3b;
+  border-radius: 4px;
+  background: rgb(58 32 32 / 0.94);
+  color: #f3d6d6;
+  font-size: 0.74rem;
+  line-height: 1.3;
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.editor-board__feedback[hidden] {
+  display: none;
+}
+
+.editor-board__feedback--pulse {
+  animation: editor-feedback-pulse 0.4s ease-out;
+}
+
+@keyframes editor-feedback-pulse {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 4px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* A selected pawn cannot be placed on rank 1 or 8. Tint those squares while
+   the pawn is active so the rule is visible before the attempt. */
+.cg-wrap cg-board square.pawn-invalid {
+  background: rgb(224 108 108 / 0.18);
+  box-shadow: inset 0 0 0 2px rgb(224 108 108 / 0.55);
+}
+
+.editor-option {
+  box-sizing: border-box;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #322f2b;
+  color: var(--c-font);
+  font: inherit;
+  font-size: 0.76rem;
+  padding: 0.32rem 0.6rem;
+  cursor: pointer;
+}
+
+.editor-option:hover:not(:disabled) {
+  border-color: #4179ac;
+  color: #fff;
+}
+
+.editor-option:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.editor-option--primary {
+  border-color: #2f6f9e;
+  background: #2d5c82;
+  color: #eef7ff;
+}
+
+.editor-option--primary:hover:not(:disabled) {
+  border-color: var(--c-primary);
+  background: #356f9e;
+}
+
+.editor-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.45rem;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  padding: 0.5rem;
+  background: #2e2b27;
+  border: 1px solid #3d3a36;
+  border-radius: 6px;
+  overflow: auto;
+}
+
+.editor-panel__title {
+  margin: 0;
+  color: var(--c-font-dim);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  color: var(--c-font-dim);
+  font-size: 0.76rem;
+}
+
+.editor-field__label {
+  color: var(--c-font-dim);
+}
+
+.editor-field--row {
+  flex-direction: row;
+  gap: 0.5rem;
+}
+
+.editor-counter {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.editor-field__control,
+.editor-fen__input,
+.editor-fen__output {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #161513;
+  color: var(--c-font);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.3rem 0.4rem;
+}
+
+.editor-fen__input,
+.editor-fen__output {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.editor-fen__output {
+  color: #d9d5cc;
+}
+
+.editor-segmented {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.editor-segmented__option {
+  flex: 1;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #322f2b;
+  color: var(--c-font-dim);
+  font: inherit;
+  font-size: 0.76rem;
+  padding: 0.3rem;
+  cursor: pointer;
+}
+
+.editor-segmented__option[aria-pressed='true'] {
+  border-color: var(--c-primary);
+  background: #2d5c82;
+  color: #eef7ff;
+}
+
+.editor-castling {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.editor-castling legend {
+  grid-column: 1 / -1;
+  padding: 0;
+  color: var(--c-font-dim);
+  font-size: 0.76rem;
+}
+
+.editor-castling__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.3rem;
+  min-width: 0;
+  color: var(--c-font);
+  font-size: 0.72rem;
+  line-height: 1.3;
+}
+
+.editor-castling__option input {
+  flex: none;
+  margin-top: 0.1rem;
+}
+
+.editor-castling__option:has(input:disabled) {
+  opacity: 0.45;
+}
+
+.editor-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.editor-options__reason {
+  margin: 0;
+  min-height: 1em;
+  color: #e3b341;
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+
+.editor-pieces__grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.3rem;
+}
+
+.editor-piece {
+  position: relative;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #262421;
+  cursor: pointer;
+}
+
+.editor-piece:hover {
+  border-color: #4179ac;
+}
+
+.editor-piece[aria-pressed='true'] {
+  border-color: var(--c-primary);
+  box-shadow: inset 0 0 0 1px var(--c-primary);
+}
+
+.editor-piece--hand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--c-font-dim);
+}
+
+.editor-piece--hand svg {
+  width: 62%;
+  height: 62%;
+}
+
+.editor-piece--hand[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--c-primary) 20%, transparent);
+  color: #fff;
+}
+
+.editor-piece__glyph {
+  position: absolute;
+  inset: 7%;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  pointer-events: none;
+}
+
+.editor-piece__glyph.white.king { background-image: var(--piece-wK); }
+.editor-piece__glyph.white.queen { background-image: var(--piece-wQ); }
+.editor-piece__glyph.white.rook { background-image: var(--piece-wR); }
+.editor-piece__glyph.white.bishop { background-image: var(--piece-wB); }
+.editor-piece__glyph.white.knight { background-image: var(--piece-wN); }
+.editor-piece__glyph.white.pawn { background-image: var(--piece-wP); }
+.editor-piece__glyph.black.king { background-image: var(--piece-bK); }
+.editor-piece__glyph.black.queen { background-image: var(--piece-bQ); }
+.editor-piece__glyph.black.rook { background-image: var(--piece-bR); }
+.editor-piece__glyph.black.bishop { background-image: var(--piece-bB); }
+.editor-piece__glyph.black.knight { background-image: var(--piece-bN); }
+.editor-piece__glyph.black.pawn { background-image: var(--piece-bP); }
+
+.editor-fen__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.editor-fen__status {
+  margin: 0;
+  min-height: 1em;
+  color: #86a666;
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+
+.editor-fen__status[data-kind='error'] {
+  color: #e06c6c;
+}
+
+.editor-dialog__hint {
+  margin: 0 0 0.6rem;
+  color: var(--c-font-dim);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.editor-dialog__pages {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-height: 40vh;
+  overflow: auto;
+  margin-bottom: 0.6rem;
+}
+
+.editor-dialog__page {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #262421;
+  color: var(--c-font);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.editor-dialog__page:has(input:checked) {
+  border-color: var(--c-primary);
+  background: #2b4054;
+}
+
+.editor-dialog__remember {
+  margin-bottom: 0.75rem;
+}
+
+@media (max-width: 900px) {
+  .editor-board__frame {
+    width: 100%;
+  }
+
+  .editor-piece__glyph {
+    inset: 4%;
+  }
+}
+
+/* ------------------------------------------- analysis templates in Settings
+   Template management lives with the application preferences; layout editing
+   itself happens on the board after "Edit layout". */
+.analysis-template__new {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.analysis-templates {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.analysis-template {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.6rem;
+  border: 1px solid #3d3a36;
+  border-left: 3px solid #3d3a36;
+  border-radius: 6px;
+  background: #2c2925;
+}
+
+.analysis-template.is-default {
+  border-left-color: #e3b341;
+}
+
+.analysis-template.is-current {
+  border-color: #4179ac;
+}
+
+.analysis-template.is-dragging {
+  display: none;
+}
+
+.analysis-template__placeholder {
+  border: 1px dashed var(--c-primary);
+  border-radius: 6px;
+  background: rgba(65, 121, 172, 0.12);
+}
+
+.analysis-template--drag-ghost {
+  border-color: var(--c-primary);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  opacity: 0.96;
+  transform: rotate(0.4deg);
+}
+
+.analysis-template__grip {
+  flex: none;
+  margin-left: auto;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: var(--c-font-dim);
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: grab;
+}
+
+.analysis-template__grip:active {
+  cursor: grabbing;
+}
+
+.analysis-template__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.analysis-template__name {
+  color: #fff;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.analysis-template__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.analysis-template__badge {
+  border-radius: 999px;
+  padding: 0.05em 0.55em;
+  background: #3b4b31;
+  color: #b9d19a;
+  font-size: 0.7rem;
+}
+
+.analysis-template__badge--default {
+  background: #4a3c1c;
+  color: #e3b341;
+}
+
+.analysis-template__badge--current {
+  background: #2b4054;
+  color: #cfe6ff;
+}
+
+.analysis-template__badge--kind {
+  background: #3c3934;
+  color: var(--c-font-dim);
+}
+
+.analysis-template__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.analysis-template__action {
+  font-size: 0.75rem;
+  padding: 0.28rem 0.5rem;
+}
+
+.topnav__dropdown-default {
+  margin-left: 0.4rem;
+  color: #e3b341;
+  font-size: 0.75em;
+}
+
+/* ------------------------------------------------------ layout editor shell
+   The editor is a full-height workspace below the site header. The editor bar
+   sticks directly under the header, the component library can collapse, and
+   the workspace fills every remaining pixel. */
+.layout-editor {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--site-header-height));
+  min-height: 0;
+  background: #262421;
+}
+
+.layout-editor[hidden] {
+  display: none;
+}
+
+.layout-editor__bar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  flex: none;
+  min-height: 3rem;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid #3d3a36;
+  background: #2b2824;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 25%);
+}
+
+.layout-editor__identity {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.layout-editor__eyebrow {
+  color: var(--c-font-dim);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.layout-editor__page-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #e8e6e0;
+}
+
+.layout-editor__dirty {
+  flex: none;
+  padding: 0.1rem 0.4rem;
+  border: 1px solid #7a5b22;
+  border-radius: 999px;
+  background: #3b2f1a;
+  color: #e3b341;
+  font-size: 0.68rem;
+}
+
+.layout-editor__history,
+.layout-editor__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.layout-editor__history {
+  margin-left: auto;
+}
+
+.layout-editor__bar button,
+.layout-editor__preview-exit {
+  box-sizing: border-box;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #322f2b;
+  color: var(--c-font);
+  font: inherit;
+  font-size: 0.76rem;
+  padding: 0.32rem 0.6rem;
+  cursor: pointer;
+}
+
+.layout-editor__bar button:hover:not(:disabled),
+.layout-editor__preview-exit:hover {
+  border-color: #4a4a4a;
+  color: #fff;
+}
+
+.layout-editor__bar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.layout-editor__bar [data-editor-action='cancel'] {
+  border-color: #5b4038;
+  background: #3a2b27;
+  color: #e8d6d0;
+}
+
+.layout-editor__bar .layout-editor__save {
+  border-color: #2f6f9e;
+  background: #2d5c82;
+  color: #eef7ff;
+}
+
+.layout-editor__bar .layout-editor__save:hover:not(:disabled) {
+  border-color: var(--c-primary);
+  background: #356f9e;
+}
+
+.layout-editor__library-toggle {
+  flex: none;
+  padding: 0.2rem 0.4rem !important;
+}
+
+.layout-editor__body {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.layout-editor__library {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 264px;
+  min-height: 0;
+  border-right: 1px solid #3d3a36;
+  background: #2b2824;
+}
+
+.layout-editor__library-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  flex: none;
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid #3d3a36;
+  color: var(--c-font-dim);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.layout-editor__library-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.4rem;
+}
+
+.layout-editor__library-reopen {
+  position: absolute;
+  top: 0.5rem;
+  left: 0;
+  z-index: 12;
+  border: 1px solid #3d3a36;
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+  background: #322f2b;
+  color: var(--c-font);
+  font: inherit;
+  padding: 0.5rem 0.35rem;
+  cursor: pointer;
+}
+
+.layout-editor--library-collapsed .layout-editor__library {
+  display: none;
+}
+
+.layout-editor__workspace {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.layout-editor__grid {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.layout-column {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 0.6rem;
+  overflow-x: clip;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.layout-column[hidden] {
+  display: none !important;
+}
+
+/* The component header sits in the gap above its container, so the column
+   reserves exactly that gap. Content-to-content distance is therefore the
+   same everywhere and no header is ever clipped by the first row. */
+.layout-edit .layout-column {
+  gap: calc(var(--layout-editor-chrome-height) + 0.15rem);
+  padding-top: calc(0.6rem + var(--layout-editor-chrome-height) + 0.15rem);
+}
+
+.layout-column-divider {
+  flex: none;
+  width: 7px;
+  cursor: col-resize;
+  background: linear-gradient(to right, transparent 2px, #3d3a36 2px, #3d3a36 5px, transparent 5px);
+}
+
+.layout-column-divider:hover,
+.layout-column-divider--active {
+  background: linear-gradient(to right, transparent 2px, var(--c-primary) 2px, var(--c-primary) 5px, transparent 5px);
+}
+
+.layout-column-divider[hidden] {
+  display: none;
+}
+
+.layout-editor__grid[data-layout-scroll='independent'] > .layout-column {
+  overflow-y: auto;
+}
+
+.layout-editor__grid[data-layout-scroll='shared'] {
+  overflow-y: auto;
+}
+
+.layout-editor__grid[data-layout-scroll='shared'] > .layout-column {
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
+}
+
+.layout-editor__grid[data-layout-scroll='custom'] {
+  overflow-y: auto;
+}
+
+.layout-editor__grid[data-layout-scroll='custom'] > .layout-column[data-scroll='true'] {
+  overflow-y: auto;
+}
+
+.layout-editor__grid[data-layout-scroll='custom'] > .layout-column[data-scroll='false'] {
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
+}
+
+/* Analysis view honours the same per-page scroll configuration. */
+.analyse__pages[data-layout-scroll='shared'] {
+  overflow-y: auto;
+}
+
+.analyse__pages[data-layout-scroll='shared'] > [data-layout-column] {
+  overflow: visible;
+}
+
+.analyse__pages[data-layout-scroll='custom'] {
+  overflow-y: auto;
+}
+
+.analyse__pages[data-layout-scroll='custom'] > [data-layout-column][data-scroll='true'] {
+  overflow-y: auto;
+}
+
+.analyse__pages[data-layout-scroll='custom'] > [data-layout-column][data-scroll='false'] {
+  overflow: visible;
+}
+
+[data-layout-column][hidden] {
+  display: none !important;
+}
+
+/* --------------------------------------------------------- library content */
+.layout-library__category {
+  margin-bottom: 0.35rem;
+  border: 1px solid #3d3a36;
+  border-radius: 5px;
+  background: #262421;
+}
+
+.layout-library__category > summary {
+  padding: 0.42rem 0.5rem;
+  color: #d4d0c8;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.layout-library__category > summary::-webkit-details-marker {
+  display: none;
+}
+
+.layout-library__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0 0.4rem 0.45rem;
+}
+
+.layout-library__presets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem;
+}
+
+.layout-library__preset {
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #2e2b27;
+  color: var(--c-font);
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.3rem 0.35rem;
+  cursor: pointer;
+}
+
+.layout-library__preset:hover,
+.layout-library__preset[aria-pressed='true'] {
+  border-color: var(--c-primary);
+  color: #fff;
+}
+
+.layout-library__field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  color: var(--c-font-dim);
+  font-size: 0.72rem;
+}
+
+.layout-library__field select {
+  min-width: 0;
+  flex: 1 1 auto;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #2e2b27;
+  color: var(--c-font);
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.25rem;
+}
+
+.layout-library__columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.6rem;
+}
+
+.layout-library__check {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--c-font-dim);
+  font-size: 0.72rem;
+}
+
+.layout-library__component {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  width: 100%;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #2e2b27;
+  color: var(--c-font);
+  font: inherit;
+  padding: 0.35rem 0.4rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.layout-library__component:hover:not(:disabled) {
+  border-color: var(--c-primary);
+  background: #34312c;
+}
+
+.layout-library__component:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.layout-library__component-name {
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.layout-library__component-description {
+  color: var(--c-font-dim);
+  font-size: 0.68rem;
+  line-height: 1.3;
+}
+
+/* --------------------------------------------------------- editor chrome */
+.layout-item__collapse {
+  flex: none;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--c-font-dim);
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 0.1rem 0.2rem;
+  cursor: pointer;
+}
+
+.layout-item__collapse:hover {
+  background: #3c3934;
+  color: #fff;
+}
+
+.layout-item--collapsed {
+  min-height: 0 !important;
+  height: auto !important;
+  flex: 0 0 auto !important;
+}
+
+/* Outside the editor a collapsed component keeps a slim title strip, so it is
+   never an invisible dead zone. Only the expand control remains. */
+.analyse__pages:not(.layout-edit) .layout-item--collapsed > .layout-item__chrome {
+  display: flex;
+}
+
+.analyse__pages:not(.layout-edit) .layout-item--collapsed > .layout-item__chrome .layout-item__grip,
+.analyse__pages:not(.layout-edit) .layout-item--collapsed > .layout-item__chrome .layout-item__settings,
+.analyse__pages:not(.layout-edit) .layout-item--collapsed > .layout-item__chrome .layout-item__remove {
+  display: none;
+}
+
+.layout-item--collapsed > :not(.layout-item__chrome):not(.layout-item__resize) {
+  display: none !important;
+}
+
+/* Content Area debug outline. Set the variable to `none` (or delete this
+   variable and the block below) to switch it off; nothing else depends on
+   it. Outline never participates in layout, so dimensions are unaffected. */
+:root {
+  --layout-content-debug-outline: 2px solid #ff3b30;
+}
+
+.layout-edit .layout-item__inner {
+  outline: var(--layout-content-debug-outline);
+  outline-offset: -2px;
+}
+
+.layout-edit .layout-item__inner {
+  cursor: grab;
+  /* The Content Area is the drag surface, but its live UI must stay inert in
+     the editor so a press cannot play a move or click an engine control. */
+  pointer-events: auto;
+}
+
+.layout-edit .layout-item__inner:active {
+  cursor: grabbing;
+}
+
+.layout-edit .layout-item__inner > :not(.layout-item__resize) {
+  pointer-events: none;
+}
+
+/* ------------------------------------------------ layout-editor templates
+   Editing never depends on a loaded game or a running engine. Panels use a
+   compact depiction so their Content Areas stay easy to grab, the board shows
+   sample players, and the engine shows its maximum footprint (five expanded
+   PV lines) so it can be sized to the worst case.
+   The compact height is applied by the layout manager to the Content Area
+   itself, not to the rendered child, so the child keeps the same coordinate
+   origin and alignment as Preview and Saved. The clipped viewport above
+   prevents any leftover content from escaping the area. */
+
+/* The engine template must be tall enough for the worst case instead of
+   inheriting the live panel's fixed 180–390px box. Its content is clipped by
+   the Content Area viewport when the area is resized between PV lines. */
+.layout-edit .layout-item--template[data-component='engine'] .analyse__engine {
+  height: auto;
+  max-height: none;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.layout-preview .layout-item__chrome,
+.layout-preview .layout-item__resize,
+.layout-editor--preview .layout-column-divider {
+  display: none !important;
+}
+
+.layout-editor--preview .layout-editor__bar,
+.layout-editor--preview .layout-editor__library,
+.layout-editor--preview .layout-editor__library-reopen,
+.layout-editor--preview .layout-editor__history,
+.layout-editor--preview .layout-editor__actions,
+.layout-editor--preview .layout-editor__dirty,
+.layout-editor--preview .layout-editor__library-toggle {
+  display: none !important;
+}
+
+.layout-editor--preview .layout-item__inner {
+  pointer-events: none;
+}
+
+.layout-editor__preview-exit {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 60;
+  border-color: #2f6f9e;
+  background: #2d5c82;
+  color: #eef7ff;
+}
+
+.layout-editor__preview-exit[hidden] {
+  display: none;
+}
+
+/* ------------------------------------------- real component size adaptation
+   A resized component must change its actual interface, not just its box. */
+.layout-item--sized > * {
+  min-height: 0;
+}
+
+/* The board's Content Area is the square board frame, not the row/background
+   around it. The row is only a positioning context for the frame and gauge. */
+.analyse__component[data-component='analysisBoard'] .analyse__board-row {
+  width: 100%;
+  /* The Content Area is the square board itself; the row must not stretch to
+     the container height and leave dark space inside the red outline. */
+  height: auto;
+  justify-content: flex-start;
+}
+
+.analyse__component[data-component='editorBoard'] .editor-board {
+  width: 100%;
+  height: 100%;
+}
+
+.analyse__component[data-component='analysisBoard'] .analyse__board-frame,
+.analyse__component[data-component='editorBoard'] .editor-board__frame {
+  width: 100%;
+  max-width: 100%;
+}
+
+/* Keep the eval gauge visible beside the square without making the Content
+   Area wider than the board. */
+.analyse__component[data-component='analysisBoard'] .eval-gauge {
+  position: absolute;
+  left: 100%;
+  top: 0;
+  height: 100%;
+  margin-left: 0.35rem;
+}
+
+.analyse__component[data-component='analysisBoard'] .layout-item__viewport {
+  /* The eval gauge is positioned beside the board square and intentionally
+     sits outside the Content Area width. The board's own content is fitted to
+     the area, so it does not need the clipping used by other components. */
+  overflow: visible;
+}
+
+.layout-item--sized[data-component='analysisBoard'] .analyse__board-row {
+  /* Do not grow the row to the component height: a taller row would leave the
+     bottom player strip detached from the board. The row keeps the board's
+     own height; spare component height stays below it. */
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+.layout-item--sized[data-component='analysisBoard'] .analyse__board-frame {
+  flex: none;
+  /* The gauge is positioned outside the Content Area, so the board itself can
+     fill the square exactly. */
+  max-width: 100%;
+}
+
+.layout-item--sized[data-component='editorBoard'] .editor-board {
+  height: 100%;
+}
+
+.layout-item--sized[data-component='editorBoard'] .editor-board__frame {
+  max-width: 100%;
+}
+
+.layout-item--sized[data-component='engine'] .analyse__engine,
+.layout-item--content-fixed[data-component='engine'] .analyse__engine {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+.layout-item--sized[data-component='explorer'] .analyse__explorer,
+.layout-item--content-fixed[data-component='explorer'] .analyse__explorer {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+.layout-item--content-fixed[data-component='library'] .analysis-filter,
+.layout-item--content-fixed[data-component='moveTree'] .analyse__moves-panel,
+.layout-item--content-fixed[data-component='gameAnalysis'] .game-analysis {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+}
+
+.layout-item--sized[data-component='gameAnalysis'] .game-analysis {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.layout-item--sized[data-component='gameAnalysis'] .game-analysis__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.layout-item--sized[data-component='gameAnalysis'] .game-analysis__plot {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 72px;
+}
+
+.layout-item--sized[data-component='library'] .analysis-filter,
+.layout-item--sized[data-component='moveTree'] .analyse__moves-panel {
+  min-height: 0;
+}
+
+.layout-item--sized[data-component='library'] .analysis-filter,
+.layout-item--sized[data-component='moveTree'] .analyse__moves-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Navigation is visible but inert during an editing session. */
+body.layout-editing .topnav__dropdown {
+  display: none !important;
+}
+
+body.layout-editing .site-header a,
+body.layout-editing .site-header button,
+body.layout-editing .site-header summary,
+body.layout-editing .site-header label {
+  pointer-events: none;
+}
+
+@media (max-width: 1100px) {
+  .layout-editor__library {
+    width: 224px;
+  }
+
+  .layout-editor__identity .layout-editor__eyebrow {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .layout-editor__bar {
+    gap: 0.35rem;
+  }
+
+  .layout-editor__history {
+    margin-left: 0;
+  }
+
+  .layout-editor__library {
+    width: 200px;
+  }
+
+  /* Proportional columns cannot fit side by side; stack them and let the
+     workspace scroll like the analysis view does at the same breakpoint. */
+  .layout-editor__grid {
+    flex-direction: column;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .layout-editor__grid > .layout-column {
+    flex: none;
+    min-height: auto;
+    overflow: visible;
+  }
+
+  .layout-editor__grid > .layout-column-divider {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .layout-editor__library {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: min(260px, 82vw);
+    box-shadow: 6px 0 18px rgb(0 0 0 / 35%);
+  }
+
+  .layout-editor--library-collapsed .layout-editor__library {
+    display: none;
+  }
+}
+

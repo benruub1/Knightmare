@@ -15,12 +15,22 @@ export function providerIdOf(node: LibraryTreeNode): string {
 export function defaultProviderId(tree: LibraryTree): string | null {
   for (const root of tree.roots) {
     if (root.nodeType !== 'group') continue;
-    for (const child of root.children) {
-      if (child.nodeType === 'provider') return providerIdOf(child);
-    }
+    const options = destinationsIn(root);
+    if (options.length) return providerIdOf(options[0]);
   }
   return null;
 }
+
+/** Visible destinations in one group: provider nodes, plus the group itself
+ *  when it is the default destination (OTB has no extra provider node). */
+const destinationsIn = (root: LibraryTreeNode): LibraryTreeNode[] => {
+  const children = root.children.filter(child => child.nodeType === 'provider');
+  const groupId = root.filter.providerIds?.[0];
+  if (groupId && !children.some(child => providerIdOf(child) === groupId)) {
+    return [root, ...children];
+  }
+  return children;
+};
 
 export function selectableProviders(
   tree: LibraryTree,
@@ -29,7 +39,7 @@ export function selectableProviders(
   const all: LibraryTreeNode[] = [];
   for (const root of tree.roots) {
     if (root.nodeType !== 'group') continue;
-    all.push(...root.children.filter(child => child.nodeType === 'provider'));
+    all.push(...destinationsIn(root));
   }
   return filter ? all.filter(filter) : all;
 }
@@ -44,9 +54,7 @@ export function renderProviderPicker(
   container.replaceChildren();
   for (const root of tree.roots) {
     if (root.nodeType !== 'group') continue;
-    const providers = root.children.filter(
-      child => child.nodeType === 'provider' && (!filter || filter(child)),
-    );
+    const providers = destinationsIn(root).filter(node => !filter || filter(node));
     if (providers.length === 0) continue;
     const heading = document.createElement('div');
     heading.className = 'hierarchy-picker__heading';

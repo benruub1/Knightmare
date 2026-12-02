@@ -155,6 +155,10 @@ export const LS_KEYS = {
   analysisPanelOpen: 'analysis.panel-open',
   /** Whether that panel's state is remembered at all (Other settings). */
   rememberPanel: 'analysis.remember-panel-open',
+  /** Whether the layout editor's component library was left collapsed. */
+  layoutLibraryCollapsed: 'layout-editor.library-collapsed',
+  /** Enabled/disabled folders and studies for theory arrows. */
+  theorySelection: 'analysis.theory-selection',
   /** Board appearance (Settings → Board). Theme ids are lila's theme names. */
   boardTheme: 'board.theme',
   pieceSet: 'board.piece-set',
@@ -337,4 +341,17 @@ export function loadAnalysisPanelOpen(store: KeyValueStore, fallback = false): b
 /** Remember the Game Analysis panel's expanded state for the next start. */
 export function saveAnalysisPanelOpen(store: KeyValueStore, open: boolean): void {
   store.setItem(LS_KEYS.analysisPanelOpen, String(open));
+}
+
+/** Whether the layout editor's component library was collapsed last time. */
+export function loadLayoutLibraryCollapsed(store: KeyValueStore, fallback = false): boolean {
+  const raw = store.getItem(LS_KEYS.layoutLibraryCollapsed);
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return fallback;
+}
+
+/** Persist the remaining library visibility control's state. */
+export function saveLayoutLibraryCollapsed(store: KeyValueStore, collapsed: boolean): void {
+  store.setItem(LS_KEYS.layoutLibraryCollapsed, String(collapsed));
 }

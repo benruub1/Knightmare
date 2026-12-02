@@ -14,6 +14,9 @@ import {
   type EngineSettings,
 } from '../src/engineClient';
 
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+const BLACK_FEN = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1';
+
 interface FakeTauri {
   deps: EngineDeps;
   calls: { cmd: string; args: Record<string, unknown> }[];
@@ -66,13 +69,13 @@ test('enable is idempotent; analyse sends gen 1 with settings and marks computin
   await client.init();
   client.enable();
   client.enable();
-  client.analyse('startpos-fen w', 'w');
+  client.analyse(START_FEN, 'w');
   assert.equal(t.calls.length, 1);
   const call = t.calls[0]!;
   assert.equal(call.cmd, 'engine_analyse');
   assert.deepEqual(call.args, {
     gen: 1,
-    fen: 'startpos-fen w',
+    fen: START_FEN,
     multipv: 2,
     movetimeMs: 4000,
     threads: 3,
@@ -85,10 +88,10 @@ test('duplicate fen while computing is skipped unless forced', async () => {
   const { t, client } = setup();
   await client.init();
   client.enable();
-  client.analyse('fen-a w', 'w');
-  client.analyse('fen-a w', 'w');
+  client.analyse(START_FEN, 'w');
+  client.analyse(START_FEN, 'w');
   assert.equal(t.calls.length, 1);
-  client.analyse('fen-a w', 'w', true);
+  client.analyse(START_FEN, 'w', true);
   assert.equal(t.calls.length, 2);
   assert.equal(t.calls[1]!.args.gen, 2);
 });
@@ -97,41 +100,74 @@ test('infinite movetime serializes as null', async () => {
   const { t, client } = setup({ movetimeMs: Number.POSITIVE_INFINITY });
   await client.init();
   client.enable();
-  client.analyse('fen w', 'w');
+  client.analyse(START_FEN, 'w');
   assert.equal(t.calls[0]!.args.movetimeMs, null);
+});
+
+test('an infinite search never arms the watchdog', async () => {
+  const timers: number[] = [];
+  const t = fake();
+  const client = new EngineClient(() => undefined, {
+    ...t.deps,
+    schedule: (_fn, ms) => {
+      timers.push(ms);
+      return { cancel: () => undefined };
+    },
+  }, { movetimeMs: Number.POSITIVE_INFINITY });
+  client.enable();
+  client.analyse(START_FEN, 'w');
+  assert.deepEqual(timers, [], 'no deadline means no false timeout');
+  assert.equal(client.getState().status, 'computing');
+});
+
+test('a finite search arms a watchdog beyond its movetime', async () => {
+  const timers: number[] = [];
+  const t = fake();
+  const client = new EngineClient(() => undefined, {
+    ...t.deps,
+    schedule: (_fn, ms) => {
+      timers.push(ms);
+      return { cancel: () => undefined };
+    },
+  }, { movetimeMs: 4000 });
+  client.enable();
+  client.analyse(START_FEN, 'w');
+  assert.deepEqual(timers, [4000 + 2500], 'movetime plus a grace period');
 });
 
 test('info lines aggregate by multipv and convert to white POV', async () => {
   const { t, client } = setup({ multipleLines: 2 });
   await client.init();
   client.enable();
-  client.analyse('fen b', 'b'); // black to move: scores flip
+  client.analyse(BLACK_FEN, 'b'); // black to move: scores flip
   t.emit({
     kind: 'info',
     gen: 1,
+    fen: BLACK_FEN,
     depth: 12,
     multipv: 1,
     score: { type: 'cp', cp: 40 },
     nodes: 1000,
     millis: 10,
-    pv: ['e2e4'],
+    pv: ['e7e5'],
   });
   t.emit({
     kind: 'info',
     gen: 1,
+    fen: BLACK_FEN,
     depth: 12,
     multipv: 2,
     score: { type: 'cp', cp: 10 },
     nodes: 1000,
     millis: 10,
-    pv: ['d2d4'],
+    pv: ['d7d5'],
   });
   const s = client.getState();
   assert.equal(s.status, 'computing');
   assert.equal(s.eval?.depth, 12);
   assert.deepEqual(s.eval?.pvs, [
-    { score: { cp: -40 }, moves: ['e2e4'] },
-    { score: { cp: -10 }, moves: ['d2d4'] },
+    { score: { cp: -40 }, moves: ['e7e5'] },
+    { score: { cp: -10 }, moves: ['d7d5'] },
   ]);
 });
 
@@ -139,11 +175,12 @@ test('stale-generation info and bestmove are dropped', async () => {
   const { t, client } = setup();
   await client.init();
   client.enable();
-  client.analyse('fen-a w', 'w');
-  client.analyse('fen-b w', 'w'); // gen 2
+  client.analyse(START_FEN, 'w');
+  client.analyse(BLACK_FEN, 'b'); // gen 2
   t.emit({
     kind: 'info',
     gen: 1,
+    fen: START_FEN,
     depth: 9,
     multipv: 1,
     score: { type: 'cp', cp: 99 },
@@ -155,29 +192,31 @@ test('stale-generation info and bestmove are dropped', async () => {
   t.emit({
     kind: 'info',
     gen: 2,
+    fen: BLACK_FEN,
     depth: 5,
     multipv: 1,
     score: { type: 'cp', cp: 20 },
     nodes: 2,
     millis: 2,
-    pv: ['e2e4'],
+    pv: ['e7e5'],
   });
   assert.equal(client.getState().eval?.depth, 5);
-  t.emit({ kind: 'bestmove', gen: 1, bestmove: 'a1a2', ponder: null });
+  t.emit({ kind: 'bestmove', gen: 1, fen: START_FEN, bestmove: 'a1a2', ponder: null });
   assert.equal(client.getState().status, 'computing', 'stale bestmove ended live search');
-  t.emit({ kind: 'bestmove', gen: 2, bestmove: 'e2e4', ponder: 'e7e5' });
+  t.emit({ kind: 'bestmove', gen: 2, fen: BLACK_FEN, bestmove: 'e7e5', ponder: null });
   assert.equal(client.getState().status, 'ready');
-  assert.equal(client.getState().bestmove, 'e2e4');
+  assert.equal(client.getState().bestmove, 'e7e5');
 });
 
 test('disable bumps gen, clears eval, and stops the engine', async () => {
   const { t, client } = setup();
   await client.init();
   client.enable();
-  client.analyse('fen w', 'w');
+  client.analyse(START_FEN, 'w');
   t.emit({
     kind: 'info',
     gen: 1,
+    fen: START_FEN,
     depth: 3,
     multipv: 1,
     score: { type: 'cp', cp: 5 },
@@ -207,7 +246,7 @@ test('disable bumps gen, clears eval, and stops the engine', async () => {
   assert.equal(client.getState().status, 'off');
 });
 
-test('invoke rejection surfaces as failed + error message', async () => {
+test('invoke rejection surfaces as a categorized failure and starts recovery', async () => {
   const deps: EngineDeps = {
     invoke: () => Promise.reject(new Error('failed to spawn Stockfish at /x ( Permission denied)')),
     listen: () => Promise.resolve(),
@@ -215,12 +254,49 @@ test('invoke rejection surfaces as failed + error message', async () => {
   const states: ClientState[] = [];
   const client = new EngineClient(s => states.push(s), deps, {});
   client.enable();
-  client.analyse('fen w', 'w');
-  await Promise.resolve(); // flush rejection
-  await Promise.resolve();
+  client.analyse(START_FEN, 'w');
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
   const s = client.getState();
-  assert.equal(s.status, 'failed');
+  // The failure is kept while the hard restart runs; the original message and
+  // its category are never replaced by a generic error.
+  assert.equal(s.status, 'recovering');
+  assert.equal(s.failure?.category, 'spawn');
   assert.match(s.error ?? '', /failed to spawn Stockfish/);
+});
+
+test('recovery retries are bounded, then failed exposes a retry path', async () => {
+  const timers: Array<{ fn: () => void; ms: number }> = [];
+  const deps: EngineDeps = {
+    invoke: () => Promise.reject(new Error('restart stage=spawn: engine binary missing')),
+    listen: () => Promise.resolve(),
+    schedule: (fn, ms) => {
+      timers.push({ fn, ms });
+      return { cancel: () => undefined };
+    },
+  };
+  const recoveryTimers = (): Array<{ fn: () => void; ms: number }> =>
+    timers.filter(timer => timer.ms < 1000);
+  const client = new EngineClient(() => undefined, deps);
+  client.enable();
+  client.analyse(START_FEN, 'w');
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  assert.equal(recoveryTimers().length, 1, 'first restart failed and scheduled a retry');
+
+  recoveryTimers().at(-1)!.fn();
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  const failed = client.getState();
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.failure?.category, 'recovery');
+  assert.match(failed.error ?? '', /recovery failed/i);
+  assert.match(failed.error ?? '', /spawn/, 'the original failure text survives');
+
+  const before = recoveryTimers().length;
+  client.retry();
+  // Retry clears the old text before starting; the new attempt then reports.
+  assert.equal(client.getState().failure, undefined);
+  assert.equal(client.getState().status, 'recovering');
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  assert.ok(recoveryTimers().length > before, 'retry started a fresh recovery attempt');
 });
 
 test('error events mark failed; defaults are lila-ish', () => {
@@ -237,15 +313,15 @@ test('requiredMultiPV is max(lines, arrows, 1); multipv arg follows it', async (
   const { t, client } = setup({ multipleLines: 3, multipleArrows: 2 });
   await client.init();
   client.enable();
-  client.analyse('fen w', 'w');
+  client.analyse(START_FEN, 'w');
   assert.equal(t.calls[0]!.args.multipv, 3);
   // both zero: still 1 — keeps the gauge alive
   client.setSettings({ multipleLines: 0, multipleArrows: 0 });
-  client.analyse('fen w', 'w', true);
+  client.analyse(START_FEN, 'w', true);
   assert.equal(t.calls[1]!.args.multipv, 1);
   // arrows-only still requests lines for the engine to compute
   client.setSettings({ multipleLines: 0, multipleArrows: 4 });
-  client.analyse('fen w', 'w', true);
+  client.analyse(START_FEN, 'w', true);
   assert.equal(t.calls[2]!.args.multipv, 4);
 });
 
@@ -253,15 +329,18 @@ test('external batch search cancels live analysis, ignores live calls, then resu
   const { t, client } = setup();
   await client.init();
   client.enable();
-  client.analyse('live-fen w', 'w');
+  client.analyse(START_FEN, 'w');
   assert.equal(t.calls.length, 1);
 
   const session = client.beginExternalSearch();
   assert.deepEqual(session, { gen: 2, wasEnabled: true });
   assert.equal(t.calls[1]!.cmd, 'engine_stop');
-  assert.equal(t.calls[1]!.args.gen, 3);
+  // The cancellation stop targets the *previous* generation: it stops the live
+  // search if it lands first, and is ignored as stale if the batch (gen 2)
+  // already started. It can never kill the batch it is preparing for.
+  assert.equal(t.calls[1]!.args.gen, 1);
 
-  client.analyse('should-not-run w', 'w');
+  client.analyse(START_FEN, 'w');
   assert.equal(t.calls.length, 2);
   assert.equal(client.getState().status, 'ready');
 
@@ -270,9 +349,54 @@ test('external batch search cancels live analysis, ignores live calls, then resu
 
   client.endExternalSearch(true);
   assert.equal(client.getState().status, 'ready');
-  client.analyse('live-again w', 'w');
+  client.analyse(START_FEN, 'w');
   assert.equal(t.calls[2]!.cmd, 'engine_analyse');
   assert.equal(t.calls[2]!.args.gen, 4);
+});
+
+test('info from another position is dropped even with the current generation', async () => {
+  const { t, client } = setup();
+  await client.init();
+  client.enable();
+  client.analyse(START_FEN, 'w');
+  t.emit({
+    kind: 'info',
+    gen: 1,
+    fen: BLACK_FEN,
+    depth: 30,
+    multipv: 1,
+    score: { type: 'cp', cp: 999 },
+    nodes: 1,
+    millis: 1,
+    pv: ['e7e5'],
+  });
+  assert.equal(client.getState().eval, undefined);
+});
+
+test('a caller-supplied side to move that disagrees with the FEN is rejected', async () => {
+  const { t, client } = setup();
+  await client.init();
+  client.enable();
+  client.analyse(START_FEN, 'b');
+  assert.equal(t.calls.length, 0);
+  assert.equal(client.getState().status, 'failed');
+});
+
+test('an illegal bestmove triggers a hard restart on the same position', async () => {
+  const { t, client } = setup();
+  await client.init();
+  client.enable();
+  client.analyse(START_FEN, 'w');
+  t.emit({ kind: 'bestmove', gen: 1, fen: START_FEN, bestmove: 'e2e5', ponder: null });
+  const s = client.getState();
+  assert.equal(s.status, 'recovering');
+  assert.equal(s.failure?.category, 'protocol');
+  const restart = t.calls.find(call => call.cmd === 'engine_restart');
+  assert.ok(restart, 'recovery uses the hard-restart command, not stop alone');
+  assert.equal(restart!.args.gen, 2);
+  assert.equal(restart!.args.fen, START_FEN, 'the same authoritative position is resent');
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  assert.equal(client.getState().status, 'computing');
 });
 
 test('external batch search does not force an engine-off session on', async () => {
@@ -283,6 +407,6 @@ test('external batch search does not force an engine-off session on', async () =
   assert.equal(client.getState().enabled, false);
   client.endExternalSearch(false);
   assert.equal(client.getState().enabled, false);
-  client.analyse('still-off w', 'w');
+  client.analyse(START_FEN, 'w');
   assert.equal(t.calls.filter(call => call.cmd === 'engine_analyse').length, 0);
 });

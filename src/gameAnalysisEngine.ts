@@ -3,6 +3,7 @@ import { listen } from './bridge';
 import {
   ENGINE_EVENT,
   defaultDeps,
+  legalPv,
   toWhiteScore,
   type EngineDeps,
   type EngineEventPayload,
@@ -84,7 +85,7 @@ export class InvalidEngineResponseError extends Error {
 
 interface CurrentSearch {
   position: BatchAnalysisPosition;
-  info?: Extract<EngineEventPayload, { kind: 'info' }>;
+  info?: EngineEventPayload;
   resolve: (result: EnginePositionResult | undefined) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -179,42 +180,50 @@ export class GameAnalysisEngine {
 
   private onEvent(payload: EngineEventPayload, gen: number): void {
     if (payload.gen !== gen) return;
-    if (payload.kind === 'info' && payload.multipv === 1) {
-      if (this.current) this.current.info = payload;
+    const current = this.current;
+    if (!current) return;
+    // A line is only credible when it belongs to the exact position we sent.
+    if (payload.fen && payload.fen !== current.position.fen) return;
+    if (payload.kind === 'info' && payload.multipv === 1 && payload.score && payload.pv) {
+      current.info = payload;
       return;
     }
     if (payload.kind === 'bestmove') {
-      const current = this.current;
-      if (!current) return;
       clearTimeout(current.timer);
       this.current = undefined;
-      current.resolve(this.resultFrom(current.position, current.info));
+      // `run()` tolerates a position with no usable evaluation (it is simply
+      // omitted); `runDetailed()` turns that into an error after the search.
+      current.resolve(this.resultFrom(current.position, current.info, payload.bestmove ?? undefined));
       return;
     }
     if (payload.kind === 'error') {
-      const current = this.current;
-      if (!current) return;
       clearTimeout(current.timer);
       this.current = undefined;
-      current.reject(new Error(payload.message));
+      current.reject(new Error(payload.message ?? 'engine error'));
     }
   }
 
   private resultFrom(
     position: BatchAnalysisPosition,
-    info: Extract<EngineEventPayload, { kind: 'info' }> | undefined,
+    info: EngineEventPayload | undefined,
+    bestmove?: string,
   ): EnginePositionResult | undefined {
-    if (!info) return undefined;
+    if (!info || info.kind !== 'info' || !info.score || !info.depth || !info.pv || !info.pv.length) {
+      return undefined;
+    }
+    const pv = legalPv(position.fen, info.pv);
+    if (pv.length === 0) return undefined;
+    const validatedBest = bestmove && legalPv(position.fen, [bestmove])[0];
     return {
       ply: position.ply,
       fen: position.fen,
       stm: position.stm,
       score: toWhiteScore(info.score, position.stm),
       depth: info.depth,
-      nodes: info.nodes,
-      millis: info.millis,
-      pv: info.pv,
-      ...(info.pv[0] ? { bestmove: info.pv[0] } : {}),
+      nodes: info.nodes ?? 0,
+      millis: info.millis ?? 0,
+      pv,
+      ...(validatedBest ? { bestmove: validatedBest } : {}),
       searchCompleted: true,
     };
   }

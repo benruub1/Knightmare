@@ -215,9 +215,25 @@ class GamesBackend {
         return undefined;
       }
       case 'db_provider_move_games': {
-        this.movedGames.push({ sourceId: args.source_id as string, destinationId: args.destination_id as string });
+        this.movedGames.push({ sourceId: args.sourceId as string, destinationId: args.destinationId as string });
         return 2;
       }
+      case 'db_game_query_ids':
+        return this.games.map(game => game.id);
+      case 'db_game_delete_many':
+        for (const id of args.ids as string[]) {
+          this.games = this.games.filter(game => game.id !== id);
+        }
+        return (args.ids as string[]).length;
+      case 'db_game_set_provider':
+        return (args.ids as string[]).length;
+      case 'db_game_folder_delete':
+        return { gamesMoved: 0, gamesDeleted: 0, foldersDeleted: 1, childrenPromoted: 0 };
+      case 'db_game_folder_create':
+        return { id: 'folder-new', name: args.name, description: null, folderId: null, parentId: args.parentId ?? null, classification: null, provider: null, providerId: null, gameCount: 0, createdAt: 1, modifiedAt: 1 };
+      case 'db_folder_delete_destination':
+      case 'db_folder_delete_container':
+        return { gamesMoved: 0, gamesDeleted: 0, foldersDeleted: 1, childrenPromoted: 0 };
       case 'db_game_export':
         return '[Event "Export"]\n\n1. e4 1-0';
       case 'db_collection_set_parent':
@@ -275,7 +291,7 @@ interface Harness {
   summaryEl: HTMLElement;
   listEl: HTMLElement;
   searchEl: HTMLInputElement;
-  playerEl: HTMLSelectElement;
+  suggestionsEl: HTMLElement;
   colorEl: HTMLSelectElement;
   opponentEl: HTMLSelectElement;
   resultEl: HTMLSelectElement;
@@ -286,7 +302,15 @@ interface Harness {
   rowsEl: HTMLElement;
   emptyEl: HTMLElement;
   moreEl: HTMLButtonElement;
+  selectAllBtn: HTMLButtonElement;
+  selectedCountEl: HTMLElement;
+  bulkEl: HTMLElement;
+  bulkOpenBtn: HTMLButtonElement;
+  bulkDeleteBtn: HTMLButtonElement;
+  bulkEditBtn: HTMLButtonElement;
+  bulkExportBtn: HTMLButtonElement;
   opens: string[];
+  openedGroups: string[][];
 }
 
 const shell = (): HTMLElement => {
@@ -299,9 +323,11 @@ const harness = (backend = new GamesBackend()): Harness => {
   const root = shell();
   win.document.body.append(root);
   const opens: string[] = [];
+  const openedGroups: string[][] = [];
   const view = initGamesView(root, {
     api: createLibraryApi(backend.invoke),
     onOpen: id => opens.push(id),
+    onOpenGames: ids => openedGroups.push(ids),
   });
   return {
     backend,
@@ -314,7 +340,7 @@ const harness = (backend = new GamesBackend()): Harness => {
     summaryEl: root.querySelector<HTMLElement>('.games__summary')!,
     listEl: root.querySelector<HTMLElement>('.games__collection-list')!,
     searchEl: root.querySelector<HTMLInputElement>('.games__browse-search')!,
-    playerEl: root.querySelector<HTMLSelectElement>('.games__browse-player')!,
+    suggestionsEl: root.querySelector<HTMLElement>('.games__player-suggestions')!,
     colorEl: root.querySelector<HTMLSelectElement>('.games__browse-color')!,
     opponentEl: root.querySelector<HTMLSelectElement>('.games__browse-opponent')!,
     resultEl: root.querySelector<HTMLSelectElement>('.games__browse-result')!,
@@ -325,7 +351,15 @@ const harness = (backend = new GamesBackend()): Harness => {
     rowsEl: root.querySelector<HTMLElement>('.games__browse-rows')!,
     emptyEl: root.querySelector<HTMLElement>('.games__browse-empty')!,
     moreEl: root.querySelector<HTMLButtonElement>('.games__browse-more')!,
+    selectAllBtn: root.querySelector<HTMLButtonElement>('.games__select-all')!,
+    selectedCountEl: root.querySelector<HTMLElement>('.games__selected-count')!,
+    bulkEl: root.querySelector<HTMLElement>('.games__bulk')!,
+    bulkOpenBtn: root.querySelector<HTMLButtonElement>('.games__bulk-open')!,
+    bulkDeleteBtn: root.querySelector<HTMLButtonElement>('.games__bulk-delete')!,
+    bulkEditBtn: root.querySelector<HTMLButtonElement>('.games__bulk-edit')!,
+    bulkExportBtn: root.querySelector<HTMLButtonElement>('.games__bulk-export')!,
     opens,
+    openedGroups,
   };
 };
 
@@ -426,10 +460,15 @@ test('gamesView: user collections expose actions through a context menu', async 
   h.shell.remove();
 });
 
-test('gamesView: a three-dot menu opens collection actions on touch-style devices', async () => {
+test('gamesView: folders have no visible edit buttons; right-click opens management', async () => {
   const h = harness();
   await h.view.refresh();
-  h.listEl.querySelector<HTMLButtonElement>('[data-action="collection-menu"]')!.click();
+  assert.equal(h.listEl.querySelector('[data-action="collection-menu"]'), null);
+  assert.equal(h.listEl.querySelector('[data-action="provider-menu"]'), null);
+  const folder = treeButton(h, 'collection:c1');
+  folder.dispatchEvent(
+    new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 }),
+  );
   assert.ok(dom.window.document.querySelector('.collection-context-menu'));
   h.shell.remove();
 });
@@ -564,33 +603,17 @@ test('gamesView: provider selector allows exactly one provider', async () => {
 
 const tick = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
 
-test('gamesView: the single plus button offers add collection and add provider', async () => {
+test('gamesView: the plus button opens the New folder dialog directly', async () => {
   const h = harness();
   await h.view.refresh();
-  assert.equal(h.shell.querySelector('.games__providers-manage'), null, 'no separate provider button');
   assert.equal(h.shell.querySelectorAll('.games__collection-new').length, 1);
 
   h.shell.querySelector<HTMLButtonElement>('.games__collection-new')!.click();
-  const menu = dom.window.document.querySelector<HTMLElement>('.add-menu')!;
-  assert.ok(menu, 'plus button opens a compact menu');
-  assert.deepEqual(
-    [...menu.querySelectorAll<HTMLElement>('.cm-context-menu__item')].map(item => item.dataset.action),
-    ['add-collection', 'add-provider'],
-  );
-
-  menu.querySelector<HTMLButtonElement>('[data-action="add-provider"]')!.click();
   const overlay = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
-  assert.equal(overlay.dataset.dialog, 'add-provider');
-  overlay.querySelector<HTMLInputElement>('[data-field="provider-name"]')!.value = 'Club games';
-  overlay.querySelector<HTMLSelectElement>('[data-field="provider-classification"]')!.value = 'online';
-  overlay.querySelector<HTMLButtonElement>('[data-action="create-provider"]')!.click();
-  await tick();
-  await tick();
-  assert.deepEqual(h.backend.called('db_provider_create').at(-1), {
-    name: 'Club games',
-    classification: 'online',
-  });
-  assert.equal(h.backend.called('db_collection_create').length, 0, 'no collection is created');
+  assert.match(overlay.textContent ?? '', /New folder/);
+  assert.equal(dom.window.document.querySelector('.add-menu'), null, 'no choice menu');
+  assert.equal(overlay.querySelector('[data-field="provider-name"]'), null, 'no Add source form');
+  overlay.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();
   h.shell.remove();
 });
 
@@ -603,15 +626,15 @@ test('gamesView: system collection rename shows the explanatory note', async () 
   const menu = dom.window.document.querySelector<HTMLElement>('.collection-context-menu')!;
   assert.deepEqual(
     [...menu.querySelectorAll<HTMLElement>('.cm-context-menu__item')].map(item => item.dataset.action),
-    ['context-rename-system-collection'],
-    'system collections can only be renamed',
+    ['context-rename-system-collection', 'context-delete-system-collection'],
+    'the Online folder keeps Delete visible but disabled',
   );
   menu.querySelector<HTMLButtonElement>('[data-action="context-rename-system-collection"]')!.click();
   await tick();
   const prompt = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
   assert.match(
     prompt.textContent ?? '',
-    /This collection contains online games, including games from Lichess and Chess.com\./,
+    /This folder contains online games, including games from Lichess and Chess.com\./,
   );
   prompt.querySelector<HTMLInputElement>('.cm-input')!.value = 'Web games';
   prompt.querySelector<HTMLButtonElement>('.cm-btn--primary')!.click();
@@ -638,11 +661,12 @@ test('gamesView: provider context menus show only permitted actions in order', a
     );
   };
 
-  assert.deepEqual(actionsFor('provider:system-lichess'), ['context-rename-provider']);
-  assert.deepEqual(actionsFor('provider:system-chesscom'), ['context-rename-provider']);
+  assert.deepEqual(actionsFor('provider:system-lichess'), ['context-rename-provider', 'context-move-games-provider', 'context-delete-provider']);
+  assert.deepEqual(actionsFor('provider:system-chesscom'), ['context-rename-provider', 'context-move-games-provider', 'context-delete-provider']);
   assert.deepEqual(actionsFor('provider:otb-club'), [
     'context-rename-provider',
     'context-move-games-provider',
+    'context-delete-provider',
   ]);
   assert.deepEqual(actionsFor('provider:otb-empty'), [
     'context-rename-provider',
@@ -664,7 +688,7 @@ test('gamesView: Lichess rename note explains that sync is unchanged', async () 
   const prompt = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
   assert.match(
     prompt.textContent ?? '',
-    /Renaming it does not change the connected platform or account synchronization\./,
+    /Games automatically synchronized from Lichess will continue to be stored in this folder, even after renaming it\. Renaming does not affect connected accounts or synchronization\./,
   );
   prompt.querySelector<HTMLButtonElement>('.cm-btn')!.click();
   h.shell.remove();
@@ -692,8 +716,8 @@ test('gamesView: move games modal restricts destinations and sends the command',
   overlay.querySelector<HTMLButtonElement>('[data-action="move-games"]')!.click();
   await tick();
   assert.deepEqual(h.backend.called('db_provider_move_games').at(-1), {
-    source_id: 'otb-club',
-    destination_id: 'provider-system-otb',
+    sourceId: 'otb-club',
+    destinationId: 'provider-system-otb',
   });
   h.shell.remove();
 });
@@ -707,20 +731,116 @@ test('gamesView: filtered PGN export asks the backend', async () => {
   h.shell.remove();
 });
 
-test('gamesView: bulk add uses selected games and the chosen collection', async () => {
+test('gamesView: rows select on click; opening is an explicit action', async () => {
+  const h = harness();
+  h.backend.games = [row('g1'), row('g2', { whiteName: 'Gamma', blackName: 'Delta' })];
+  await h.view.refresh();
+  const first = h.rowsEl.querySelector<HTMLElement>('.games__browse-row')!;
+  assert.equal(first.querySelector('.games__row-select'), null, 'tick boxes are removed');
+  assert.equal(first.dataset.selected, 'false');
+  first.click();
+  assert.equal(first.dataset.selected, 'true');
+  assert.equal(first.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(h.opens, [], 'clicking a row does not open the game');
+  assert.equal(h.selectedCountEl.textContent, '1');
+  assert.equal(h.bulkEl.hidden, false);
+  h.bulkOpenBtn.click();
+  assert.deepEqual(h.openedGroups, [['g1']], 'one game uses the same collection path');
+  assert.deepEqual(h.opens, []);
+  h.shell.remove();
+});
+
+test('gamesView: select all selects every matching game with a compact count', async () => {
+  const h = harness();
+  h.backend.games = Array.from({ length: 1200 }, (_, index) => row(`g${index}`));
+  await h.view.refresh();
+  assert.equal(h.bulkEl.hidden, true, 'actions hidden with no selection');
+  assert.equal(h.selectAllBtn.hidden, false, 'Select All is always present');
+
+  h.selectAllBtn.click();
+  await tick();
+  assert.equal(h.selectedCountEl.textContent, '1.2k');
+  assert.equal(h.bulkEl.hidden, false);
+  assert.equal(
+    h.rowsEl.querySelectorAll('.games__browse-row[data-selected="true"]').length,
+    50,
+    'only the loaded page is rendered as selected',
+  );
+
+  h.selectAllBtn.click();
+  await tick();
+  assert.equal(h.selectedCountEl.textContent, '0');
+  assert.equal(h.bulkEl.hidden, true);
+  h.shell.remove();
+});
+
+test('gamesView: selecting several games opens them as a group', async () => {
   const h = harness();
   h.backend.games = [row('g1'), row('g2')];
   await h.view.refresh();
-  const checkbox = h.shell.querySelector<HTMLInputElement>('.games__row-select')!;
-  checkbox.checked = true;
-  checkbox.dispatchEvent(new win.Event('change'));
-  h.shell.querySelector<HTMLSelectElement>('.games__bulk-collection')!.value = 'c1';
-  h.shell.querySelector<HTMLButtonElement>('.games__bulk-add')!.click();
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(h.backend.called('db_collection_add_games').at(-1), {
-    collectionId: 'c1',
-    gameIds: ['g1'],
+  const rows = [...h.rowsEl.querySelectorAll<HTMLElement>('.games__browse-row')];
+  rows[0].click();
+  rows[1].click();
+  assert.equal(h.selectedCountEl.textContent, '2');
+  h.bulkOpenBtn.click();
+  assert.deepEqual(h.opens, []);
+  assert.deepEqual(h.openedGroups, [['g1', 'g2']]);
+  h.shell.remove();
+});
+
+test('gamesView: delete asks for confirmation with the selected count', async () => {
+  const h = harness();
+  h.backend.games = [row('g1'), row('g2'), row('g3')];
+  await h.view.refresh();
+  const rows = [...h.rowsEl.querySelectorAll<HTMLElement>('.games__browse-row')];
+  rows[0].click();
+  rows[1].click();
+  h.bulkDeleteBtn.click();
+  await tick();
+  const dialog = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  assert.match(dialog.textContent ?? '', /Are you sure you want to delete 2 games\?/);
+  dialog.querySelector<HTMLButtonElement>('.cm-btn--danger')!.click();
+  await tick();
+  await tick();
+  assert.deepEqual(h.backend.called('db_game_delete_many').at(-1), { ids: ['g1', 'g2'] });
+  assert.equal(h.selectedCountEl.textContent, '0');
+  h.shell.remove();
+});
+
+test('gamesView: bulk edit only changes the provider for multiple games', async () => {
+  const h = harness();
+  h.backend.games = [row('g1'), row('g2')];
+  await h.view.refresh();
+  const rows = [...h.rowsEl.querySelectorAll<HTMLElement>('.games__browse-row')];
+  rows[0].click();
+  rows[1].click();
+  h.bulkEditBtn.click();
+  await tick();
+  const overlay = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  assert.equal(overlay.dataset.dialog, 'bulk-provider');
+  assert.match(overlay.textContent ?? '', /2 games selected/);
+  overlay.querySelector<HTMLElement>('[data-node-key="provider:system-lichess"]')!.click();
+  overlay.querySelector<HTMLButtonElement>('[data-action="apply-provider"]')!.click();
+  await tick();
+  await tick();
+  assert.deepEqual(h.backend.called('db_game_set_provider').at(-1), {
+    ids: ['g1', 'g2'],
+    providerId: 'provider-system-lichess',
   });
+  h.shell.remove();
+});
+
+test('gamesView: export selected sends the selected ids', async () => {
+  const h = harness();
+  h.backend.games = [row('g1'), row('g2'), row('g3')];
+  await h.view.refresh();
+  const rows = [...h.rowsEl.querySelectorAll<HTMLElement>('.games__browse-row')];
+  rows[0].click();
+  rows[2].click();
+  h.bulkExportBtn.click();
+  await tick();
+  const input = h.backend.called('db_game_export').at(-1)!.input as Record<string, unknown>;
+  assert.deepEqual(input.gameIds, ['g1', 'g3']);
   h.shell.remove();
 });
 
@@ -839,7 +959,28 @@ const statsPlayer = (id: string, name: string): PlayerWithStats => ({
   lastGameDate: null,
 });
 
-test('gamesView: browse renders rows, status, and opens a game on click or Enter', async () => {
+test('gamesView: exporting a large selection is chunked', async () => {
+  const h = harness();
+  h.backend.games = Array.from({ length: 1100 }, (_, index) => row(`g${index}`));
+  await h.view.refresh();
+  h.selectAllBtn.click();
+  await tick();
+  h.bulkExportBtn.click();
+  await tick();
+  const calls = h.backend.called('db_game_export');
+  assert.equal(calls.length, 3);
+  assert.equal(
+    ((calls[0].input as Record<string, unknown>).gameIds as string[]).length,
+    500,
+  );
+  assert.equal(
+    ((calls[2].input as Record<string, unknown>).gameIds as string[]).length,
+    100,
+  );
+  h.shell.remove();
+});
+
+test('gamesView: browse renders rows and status; Enter toggles selection', async () => {
   const h = harness();
   h.backend.games = [row('g1'), row('g2', { whiteName: 'Gamma', blackName: 'Delta', result: '0-1' })];
   await h.view.refresh();
@@ -852,17 +993,182 @@ test('gamesView: browse renders rows, status, and opens a game on click or Enter
   assert.equal(first.querySelector('.games__browse-event')?.textContent, 'Test');
   assert.equal(first.dataset.id, 'g1');
 
-  first.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
-  assert.deepEqual(h.opens, ['g1']);
+  first.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(first.dataset.selected, 'true');
+  assert.deepEqual(h.opens, [], 'keyboard selection does not open the game');
 
   const second = h.rowsEl.querySelectorAll<HTMLElement>('.games__browse-row')[1];
-  second.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  assert.deepEqual(h.opens, ['g1', 'g2']);
+  second.dispatchEvent(new win.KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  assert.equal(second.dataset.selected, 'true');
+  assert.equal(h.selectedCountEl.textContent, '2');
   h.shell.remove();
 });
 
 const lastQuery = (h: Harness): Record<string, unknown> =>
   (h.backend.called('db_game_query').at(-1)!.input ?? {}) as Record<string, unknown>;
+
+test('gamesView: protected folders keep Delete visible but disabled', async () => {
+  const h = harness();
+  await h.view.refresh();
+  treeButton(h, 'provider:system-lichess').dispatchEvent(
+    new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }),
+  );
+  const remove = dom.window.document.querySelector<HTMLButtonElement>(
+    '.provider-context-menu [data-action="context-delete-provider"]',
+  )!;
+  assert.equal(remove.disabled, true);
+  assert.match(remove.title, /required for automatically synchronized Lichess games/);
+  h.shell.remove();
+});
+
+test('gamesView: deleting a user folder uses its stable folder id', async () => {
+  const h = harness();
+  await h.view.refresh();
+  treeButton(h, 'collection:c1').dispatchEvent(
+    new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }),
+  );
+  dom.window.document
+    .querySelector<HTMLButtonElement>('.collection-context-menu [data-action="context-delete-collection"]')!
+    .click();
+  await tick();
+  const dialog = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  const option = dialog.querySelector<HTMLSelectElement>('[data-field="delete-option"]')!;
+  option.value = 'delete_games';
+  option.dispatchEvent(new win.Event('change'));
+  dialog.querySelector<HTMLButtonElement>('[data-action="delete"]')!.click();
+  await tick();
+  const finalDialog = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  finalDialog.querySelector<HTMLButtonElement>('.cm-btn--danger')!.click();
+  await tick();
+  assert.deepEqual(h.backend.called('db_game_folder_delete').at(-1), {
+    folderId: 'c1',
+    folderKind: 'collection',
+    mode: 'delete_games',
+    destinationId: null,
+  });
+  h.shell.remove();
+});
+
+test('gamesView: deleting a populated destination offers move or permanent delete', async () => {
+  const h = harness();
+  await h.view.refresh();
+  treeButton(h, 'provider:otb-club').dispatchEvent(
+    new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }),
+  );
+  dom.window.document
+    .querySelector<HTMLButtonElement>('.provider-context-menu [data-action="context-delete-provider"]')!
+    .click();
+  const dialog = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  assert.equal(dialog.dataset.dialog, 'delete-folder');
+  const options = [...dialog.querySelectorAll<HTMLOptionElement>('[data-field="delete-option"] option')];
+  assert.deepEqual(options.map(o => o.value), ['move', 'delete_games']);
+  assert.equal(options[0].selected, true, 'moving games is suggested by default');
+  dialog.querySelector<HTMLButtonElement>('[data-action="delete"]')!.click();
+  await tick();
+  const finalDialog = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  finalDialog.querySelector<HTMLButtonElement>('.cm-btn--danger')!.click();
+  await tick();
+  assert.deepEqual(h.backend.called('db_game_folder_delete').at(-1), {
+    folderId: 'otb-club',
+    folderKind: 'provider',
+    mode: 'move',
+    destinationId: 'provider-system-otb',
+  });
+  h.shell.remove();
+});
+
+test('gamesView: New folder dialog has a folder tree and no location mode selector', async () => {
+  const h = harness();
+  await h.view.refresh();
+  h.shell.querySelector<HTMLButtonElement>('.games__collection-new')!.click();
+  const overlay = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  assert.equal(overlay.querySelector('[data-field="collection-location"]'), null);
+  assert.match(overlay.textContent ?? '', /Not choosing a location creates another top-level folder\./);
+  const tree = overlay.querySelector<HTMLElement>('[data-field="folder-location"]')!;
+  const labels = [...tree.querySelectorAll<HTMLElement>('.hierarchy-picker__option')].map(o => o.textContent);
+  assert.deepEqual([...labels].sort(), [
+    'Attacking games',
+    'Chess.com',
+    'Club games',
+    'Club games',
+    'Empty OTB',
+    'Lichess',
+    'Lichess studies',
+    'OTB',
+    'OTB games',
+    'Online',
+    'Opening prep',
+  ]);
+  assert.ok(!labels.some(label => label?.includes('All games')));
+  overlay.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();
+  h.shell.remove();
+});
+
+test('gamesView: selecting a parent folder in the dialog creates a child', async () => {
+  const h = harness();
+  await h.view.refresh();
+  h.shell.querySelector<HTMLButtonElement>('.games__collection-new')!.click();
+  const overlay = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  overlay.querySelector<HTMLInputElement>('[data-field="collection-name"]')!.value = 'Child';
+  const parent = overlay.querySelector<HTMLElement>(
+    '[data-field="folder-location"] [data-parent-key="collection:c1"]',
+  )!;
+  parent.click();
+  const selected = overlay.querySelector<HTMLElement>(
+    '[data-field="folder-location"] [data-parent-key="collection:c1"]',
+  )!;
+  assert.equal(selected.dataset.selected, 'true');
+  overlay.querySelector<HTMLButtonElement>('[data-action="create-collection"]')!.click();
+  await tick();
+  assert.deepEqual(h.backend.called('db_game_folder_create').at(-1), {
+    name: 'Child',
+    parentId: 'c1',
+    classification: null,
+    providerId: null,
+  });
+  h.shell.remove();
+});
+
+test('gamesView: the OTB group is a classification parent, not a provider destination', async () => {
+  const h = harness();
+  await h.view.refresh();
+  h.shell.querySelector<HTMLButtonElement>('.games__collection-new')!.click();
+  const overlay = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  overlay.querySelector<HTMLInputElement>('[data-field="collection-name"]')!.value = 'Club night';
+  overlay
+    .querySelector<HTMLElement>('[data-field="folder-location"] [data-parent-key="otb"]')!
+    .click();
+  overlay.querySelector<HTMLButtonElement>('[data-action="create-collection"]')!.click();
+  await tick();
+  // Creating under the OTB heading must not be blocked by games already filed
+  // in the OTB provider, so it is scoped to the classification instead.
+  assert.deepEqual(h.backend.called('db_game_folder_create').at(-1), {
+    name: 'Club night',
+    parentId: null,
+    classification: 'otb',
+    providerId: null,
+  });
+  h.shell.remove();
+});
+
+test('gamesView: New folder creates a folder without creating a source', async () => {
+  const h = harness();
+  await h.view.refresh();
+  h.shell.querySelector<HTMLButtonElement>('.games__collection-new')!.click();
+  const overlay = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  assert.match(overlay.textContent ?? '', /New folder/);
+  overlay.querySelector<HTMLInputElement>('[data-field="collection-name"]')!.value = 'Favourites';
+  overlay.querySelector<HTMLButtonElement>('[data-action="create-collection"]')!.click();
+  await tick();
+  assert.deepEqual(h.backend.called('db_game_folder_create').at(-1), {
+    name: 'Favourites',
+    parentId: null,
+    classification: null,
+    providerId: null,
+  });
+  assert.equal(h.backend.called('db_provider_create').length, 0);
+  h.shell.remove();
+});
 
 test('gamesView: browse filters reach the backend with camelCase args', async () => {
   const h = harness();
@@ -870,8 +1176,11 @@ test('gamesView: browse filters reach the backend with camelCase args', async ()
   await h.view.refresh();
 
   assert.equal(h.colorEl.disabled, true, 'color requires a player');
-  h.playerEl.value = 'p1';
-  h.playerEl.dispatchEvent(new win.Event('change'));
+  h.searchEl.value = 'Ali';
+  h.searchEl.dispatchEvent(new win.Event('focus'));
+  [...h.suggestionsEl.querySelectorAll<HTMLElement>('.games__player-suggestion')]
+    .find(option => option.textContent === 'Alice')!
+    .click();
   assert.equal(h.colorEl.disabled, false);
   assert.equal(lastQuery(h).playerId, 'p1');
   assert.equal(lastQuery(h).color, null);
@@ -900,6 +1209,40 @@ test('gamesView: browse filters reach the backend with camelCase args', async ()
   h.shell.remove();
 });
 
+test('gamesView: one player field suggests names and offers Any player first', async () => {
+  const h = harness();
+  h.backend.players = [statsPlayer('p1', 'Alice'), statsPlayer('p2', 'Boris')];
+  await h.view.refresh();
+  assert.equal(h.shell.querySelectorAll('.games__browse-player').length, 0, 'no second player menu');
+
+  h.searchEl.dispatchEvent(new win.Event('focus'));
+  assert.deepEqual(
+    [...h.suggestionsEl.querySelectorAll<HTMLElement>('.games__player-suggestion')].map(o => o.textContent),
+    ['Any player', 'Alice', 'Boris'],
+  );
+
+  h.searchEl.value = 'any';
+  h.searchEl.dispatchEvent(new win.Event('input'));
+  assert.deepEqual(
+    [...h.suggestionsEl.querySelectorAll<HTMLElement>('.games__player-suggestion')].map(o => o.textContent),
+    ['Any player'],
+    'Any player is searchable',
+  );
+
+  h.searchEl.value = 'Bo';
+  h.searchEl.dispatchEvent(new win.Event('input'));
+  const suggestions = [...h.suggestionsEl.querySelectorAll<HTMLElement>('.games__player-suggestion')];
+  assert.deepEqual(suggestions.map(o => o.textContent), ['Boris']);
+  suggestions[0].click();
+  assert.equal(lastQuery(h).playerId, 'p2');
+
+  h.searchEl.value = '';
+  h.searchEl.dispatchEvent(new win.Event('focus'));
+  h.suggestionsEl.querySelector<HTMLElement>('[data-player-id=""]')!.click();
+  assert.equal(lastQuery(h).playerId, null);
+  h.shell.remove();
+});
+
 test('gamesView: collection picker and hierarchy share backend collections', async () => {
   const h = harness();
   h.backend.games = [row('g1')];
@@ -908,7 +1251,7 @@ test('gamesView: collection picker and hierarchy share backend collections', asy
   const before = { ...lastQuery(h) };
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
   const all = h.locationEl.querySelector<HTMLButtonElement>('[data-action="hierarchy-all"]')!;
-  assert.equal(all.textContent?.trim(), 'All collections');
+  assert.equal(all.textContent?.trim(), 'All folders');
   assert.equal(all.querySelector('.hierarchy-picker__bullet')?.getAttribute('data-state'), 'empty');
   const option = h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!;
   assert.equal(option.dataset.state, 'empty');

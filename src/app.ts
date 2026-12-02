@@ -284,7 +284,7 @@ export class App {
     );
     if (!pos) return;
     const move = parseUci(uci);
-    if (!move) return;
+    if (!move || !pos.isLegal(move)) return;
     let san: string;
     try {
       san = makeSanAndPlay(pos, move);

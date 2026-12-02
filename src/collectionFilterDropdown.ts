@@ -52,7 +52,7 @@ export function renderCollectionFilterDropdown(
 
   const updateButton = (): void => {
     button.replaceChildren();
-    button.append(document.createTextNode('Collections'));
+    button.append(document.createTextNode('Folders'));
     if (applied.length > 0) {
       const badge = document.createElement('span');
       badge.className = 'filter-dropdown__count';

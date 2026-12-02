@@ -461,11 +461,14 @@ mod tests {
       black_id: None,
       white_name: Some("White".into()),
       black_name: Some("Black".into()),
+      white_elo: None,
+      black_elo: None,
       result: Some(result.into()),
       date: None,
       event: None,
       site: None,
       round: None,
+      comments: None,
       pgn: format!(
         "[Event \"Test\"]\n[White \"White\"]\n[Black \"Black\"]\n[Result \"{result}\"]\n\n{moves} {result}\n"
       ),
@@ -518,6 +521,21 @@ mod tests {
             .iter()
             .find(|m| m.san == san)
             .unwrap_or_else(|| panic!("move {san} missing from {:?}", response.moves))
+    }
+
+    #[test]
+    fn game_ids_scope_the_explorer_to_explicit_games() {
+        let conn = open_test_db();
+        let selected = add(&conn, "1. e4 e5 2. Nf3 Nc6", "1-0");
+        add(&conn, "1. d4 d5 2. c4 e6", "0-1");
+        assert_eq!(query_at(&conn, INITIAL_FEN).total_games, 2);
+
+        let scoped = scoped(&conn, INITIAL_FEN, |input| {
+            input.game_ids = Some(vec![selected]);
+        });
+        assert_eq!(scoped.total_games, 1, "only the chosen game is replayed");
+        assert_eq!(find(&scoped, "e4").games, 1);
+        assert!(scoped.moves.iter().all(|move_| move_.san != "d4"));
     }
 
     #[test]
@@ -875,6 +893,7 @@ mod tests {
     fn game_query_scope_only_carries_explorer_filters() {
         let input = ExplorerQueryInput {
             fen: INITIAL_FEN.into(),
+            game_ids: Some(vec!["g-1".into(), "g-2".into()]),
             folder_id: Some("f".into()),
             unfiled: Some(true),
             source: Some("games.pgn".into()),
@@ -904,6 +923,7 @@ mod tests {
             top_level: Some(true),
         };
         let scope: GameQueryInput = input.game_query();
+        assert_eq!(scope.game_ids, Some(vec!["g-1".into(), "g-2".into()]));
         assert_eq!(scope.folder_id.as_deref(), Some("f"));
         assert_eq!(scope.unfiled, Some(true));
         assert_eq!(scope.player_id.as_deref(), Some("p"));

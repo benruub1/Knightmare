@@ -50,8 +50,8 @@ export function renderCollectionDestinationPicker(
     const search = document.createElement('input');
     search.type = 'search';
     search.className = 'cm-input collection-select__search';
-    search.placeholder = 'Search collections…';
-    search.setAttribute('aria-label', 'Search destination collections');
+    search.placeholder = 'Search folders…';
+    search.setAttribute('aria-label', 'Search destination folders');
     const options = document.createElement('div');
     options.className = 'collection-select__options hierarchy-picker';
     container.append(search, options);

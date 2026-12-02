@@ -61,7 +61,7 @@ export function pgnImportDialog(tree: LibraryTree): Promise<PgnImportValues | nu
     importButton.disabled = true;
     actions.append(cancel, importButton);
 
-    panel.append(heading, field('PGN file', fileRow), field('Provider', providerTree), actions);
+    panel.append(heading, field('PGN file', fileRow), field('Destination', providerTree), actions);
 
     let detach: () => void;
     const done = (value: PgnImportValues | null): void => {

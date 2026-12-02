@@ -46,6 +46,8 @@ export interface ExplorerView {
   refresh(): Promise<void>;
   /** Hide the Analyze transfer while an editable study is open. */
   setStudyMode(on: boolean): void;
+  /** Show a specific set of games (used when several library games are opened). */
+  showGames(gameIds: string[]): Promise<void>;
 }
 
 const GAME_LIMIT = 50;
@@ -518,6 +520,8 @@ export function initExplorerView(
   let anchorFen = '';
   let steps: ExplorerStep[] = [];
   let filters = freshFilters();
+  /** Games opened explicitly from the library; cleared on any filter change. */
+  let pinnedGameIds: string[] = [];
   let response: ExplorerResponse | null = null;
   let loading = false;
   let seq = 0;
@@ -553,6 +557,8 @@ export function initExplorerView(
   const currentFen = (): string =>
     steps.length ? steps[steps.length - 1].fenAfter : anchorFen;
 
+  const anyGamesFilter = (): boolean => hasAnyFilter(filters) || pinnedGameIds.length > 0;
+
   const scopeFilters = (): Omit<ExplorerQuery, 'fen'> => {
     const query: Omit<ExplorerQuery, 'fen'> = {
       includeUndated: filters.includeUndated,
@@ -577,6 +583,7 @@ export function initExplorerView(
     if (filters.dateTo) query.dateTo = filters.dateTo;
     if (filters.opening.trim()) query.opening = filters.opening.trim();
     if (filters.eco.trim()) query.eco = filters.eco.trim();
+    if (pinnedGameIds.length) query.gameIds = pinnedGameIds;
     return query;
   };
 
@@ -689,7 +696,7 @@ export function initExplorerView(
   };
 
   const renderGames = (): void => {
-    const filtered = hasAnyFilter(filters);
+    const filtered = anyGamesFilter();
     gameSectionEl.hidden = !filtered;
     gameListEl.innerHTML = '';
     gameEmptyEl.hidden = true;
@@ -731,7 +738,7 @@ export function initExplorerView(
   };
 
   const loadGames = async (append = false): Promise<void> => {
-    if (!hasAnyFilter(filters)) {
+    if (!anyGamesFilter()) {
       resetGames();
       return;
     }
@@ -769,8 +776,8 @@ export function initExplorerView(
     emptyEl.hidden = true;
     emptyEl.textContent = '';
     if (!response) {
-      if (!loading && !error && !hasAnyFilter(filters)) {
-        emptyEl.textContent = 'Choose a PGN collection or filter to explore games.';
+      if (!loading && !error && !anyGamesFilter()) {
+        emptyEl.textContent = 'Choose a PGN folder or filter to explore games.';
         emptyEl.hidden = false;
       }
       return;
@@ -876,9 +883,9 @@ export function initExplorerView(
       ? 'Loading…'
       : response
         ? ''
-        : hasAnyFilter(filters)
+        : anyGamesFilter()
           ? '—'
-          : 'Select a collection or filter';
+          : 'Select a folder or filter';
     errorEl.hidden = !error;
     errorEl.textContent = error ?? '';
     movesEl.innerHTML = '';
@@ -893,7 +900,7 @@ export function initExplorerView(
 
   const query = async (): Promise<void> => {
     if (!anchorFen) return;
-    if (!hasAnyFilter(filters)) {
+    if (!anyGamesFilter()) {
       seq += 1;
       response = null;
       loading = false;
@@ -939,6 +946,7 @@ export function initExplorerView(
   };
 
   const applyFilterChange = (): void => {
+    pinnedGameIds = [];
     renderFilters();
     steps = [];
     collapseFilters();
@@ -1008,12 +1016,17 @@ export function initExplorerView(
     },
     async refresh(): Promise<void> {
       await loadOptions();
-      await Promise.all([query(), hasAnyFilter(filters) ? loadGames() : Promise.resolve(resetGames())]);
+      await Promise.all([query(), anyGamesFilter() ? loadGames() : Promise.resolve(resetGames())]);
     },
     setStudyMode(on: boolean): void {
       if (studyMode === on) return;
       studyMode = on;
       render();
+    },
+    async showGames(gameIds: string[]): Promise<void> {
+      pinnedGameIds = [...gameIds];
+      setFiltersCollapsed(true);
+      await Promise.all([query(), loadGames()]);
     },
   };
 }

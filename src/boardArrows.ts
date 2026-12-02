@@ -1,11 +1,15 @@
 // Board arrow layers. Engine PV arrows, opening-explorer frequency arrows,
-// and (later) opening-theory arrows are independent layers that can all be
+// and opening-theory arrows are independent layers that can all be
 // visible at once. They share chessground's autoShapes channel, which stays
 // separate from the user's committed annotations (drawable.shapes).
 //
 // Explorer arrows use chessground's built-in paleGreen brush: green with the
-// same 0.4 opacity as the engine's paleBlue/paleGrey. Opening-theory arrows
-// use yellow and are a placeholder until study-backed theory exists.
+// same 0.4 opacity as the engine's paleBlue/paleGrey. Study-backed theory
+// arrows use yellow and are produced by analysis/studyTheory.ts.
+
+import { Chess } from 'chessops/chess';
+import { parseFen } from 'chessops/fen';
+import { parseUci } from 'chessops/util';
 
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import type { Key } from '@lichess-org/chessground/types';
@@ -29,11 +33,20 @@ export const DEFAULT_ARROW_LAYERS: ArrowLayerState = {
 };
 
 /** One green arrow per explorer continuation at the current position. */
-export function explorerArrows(moves: readonly Pick<ExplorerMove, 'uci'>[]): DrawShape[] {
+export function explorerArrows(
+  moves: readonly Pick<ExplorerMove, 'uci'>[],
+  fen?: string,
+): DrawShape[] {
+  const parsed = fen ? parseFen(fen).chain(setup => Chess.fromSetup(setup)) : undefined;
   const shapes: DrawShape[] = [];
   const seen = new Set<string>();
   for (const move of moves) {
     if (!UCI_MOVE_RE.test(move.uci)) continue;
+    if (parsed && parsed.isErr) return [];
+    if (parsed && parsed.value) {
+      const chessMove = parseUci(move.uci);
+      if (!chessMove || !parsed.value.isLegal(chessMove)) continue;
+    }
     const endpoints = move.uci.slice(0, 4);
     if (seen.has(endpoints)) continue;
     seen.add(endpoints);
@@ -46,8 +59,8 @@ export function explorerArrows(moves: readonly Pick<ExplorerMove, 'uci'>[]): Dra
   return shapes;
 }
 
-/** Placeholder for study-backed opening theory. The toggle already exists so
- *  the layer can be populated without changing the arrow plumbing later. */
+/** Empty theory layer kept for callers that only know the arrow-layer API.
+ *  The live layer is produced by StudyTheoryService.arrows(). */
 export function openingTheoryArrows(): DrawShape[] {
   return [];
 }

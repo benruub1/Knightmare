@@ -111,6 +111,50 @@ export interface SavePositionOptions {
 }
 
 /**
+ * Save an explicit FEN (the Board editor's Save Position action). It uses the
+ * same metadata dialog, folder scoping, and tag reconciliation as the
+ * analysis Save flow, but never stores a move tree.
+ */
+export async function saveFenPosition(
+  fen: string,
+  api: LibraryApi,
+  opts: SavePositionOptions = {},
+): Promise<Position | null> {
+  try {
+    let values = opts.formValues ?? null;
+    if (!values) {
+      const [folders, allTags] = await Promise.all([api.listFolders(), api.listTags()]);
+      values = await positionFormDialog({
+        title: 'Save position',
+        saveLabel: 'Save',
+        folders: scopedFolders(folders, POSITION_HIDDEN_FOLDERS),
+        allTags,
+        initial: { folderId: null },
+        showTree: false,
+        initialIncludeTree: false,
+      });
+      if (!values) return null;
+    }
+    const position = await api.createPosition({
+      fen,
+      name: values.name || null,
+      description: values.description || null,
+      folderId: values.folderId,
+      treePgn: null,
+    });
+    try {
+      await syncPositionTags(api, position.id, [], values.tagNames);
+    } catch (e) {
+      opts.onError?.(`Position saved, but tags failed: ${String(e)}`);
+    }
+    return position;
+  } catch (e) {
+    opts.onError?.(String(e));
+    return null;
+  }
+}
+
+/**
  * Run the Save Position flow for the given session: gather folders/tags,
  * show the metadata dialog, insert the position, and attach its tags.
  * Resolves to the created record, or null on cancel or error (errors go

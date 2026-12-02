@@ -9,11 +9,10 @@ import { App, type PromotionRequest } from './app';
 import {
   combineArrowLayers,
   explorerArrows,
-  openingTheoryArrows,
   DEFAULT_ARROW_LAYERS,
-  type ArrowLayer,
   type ArrowLayerState,
 } from './boardArrows';
+import { createArrowLayerSelector } from './arrowLayerSelector';
 import { engineArrows } from './engineArrows';
 import { EngineClient, type ClientState, type EngineSettings } from './engineClient';
 import {
@@ -48,6 +47,8 @@ import {
 } from './analysis/positionEvaluationRepository';
 import { mainlineFromTree } from './analysis/gameAnalysisSource';
 import { positionKeyFromFen } from './analysis/positionIdentity';
+import { studyTheory } from './analysis/studyTheory';
+import { openTheorySettings } from './analysis/theorySettingsDialog';
 import {
   liveCheckpoint,
   UnifiedEvaluationHistory,
@@ -58,6 +59,12 @@ import {
   sessionGameId,
   UnsavedSessionRegistry,
 } from './analysis/unsavedSession';
+import { AnalysisPagesController } from './analysisPages';
+import { renderAnalysisMenu } from './analysisMenu';
+import { initEditorPage, type EditorPageController } from './editor/editorPage';
+import { LayoutManager, type LayoutComponent, type LayoutContainer } from './layout/layoutManager';
+import type { ComponentType, LayoutItem } from './layout/layoutModel';
+import { LayoutEditor } from './layout/layoutEditor';
 import { initExplorerView, type ExplorerView } from './explorerView';
 import { initStudiesView, type StudiesView } from './studiesView';
 import { initStudyEditor, studyTreePgn, type StudyEditor } from './studyEditor';
@@ -66,11 +73,12 @@ import { library, openSavedPosition, type ExplorerMove, type Position } from './
 import { initGamesView } from './gamesView';
 import { initLibraryView } from './libraryView';
 import { renderMoveList } from './movelist';
-import { initNav } from './nav';
+import { bindBoardWheel } from './analysisBoardWheel';
+import { renderGamePlayers, type PgnHeaders } from './gameHeader';
+import { initNav, type NavController } from './nav';
 import { initPlayersView } from './playersView';
-import { openOnlineAccountsDialog } from './onlineAccountsView';
 import { listenSyncTasks } from './onlineDb';
-import { saveCurrentPosition } from './positionSave';
+import { saveCurrentPosition, saveFenPosition } from './positionSave';
 import { STUDY_HIDDEN_FOLDERS, scopedFolders } from './positionForm';
 import { chooseSaveTarget, gameFormDialog } from './saveTree';
 import { textExportDialog, textImportDialog } from './transferDialogs';
@@ -107,6 +115,7 @@ import { initSettingsView, type SettingsView } from './settingsView';
 import { showPromotionPicker } from './promotion';
 
 const boardEl = document.querySelector<HTMLElement>('.analyse__board')!;
+const boardFrameEl = document.querySelector<HTMLElement>('.analyse__board-frame')!;
 const movesEl = document.querySelector<HTMLElement>('.analyse__moves')!;
 const errorEl = document.querySelector<HTMLElement>('.error')!;
 let appMessageTimer: ReturnType<typeof setTimeout> | undefined;
@@ -162,6 +171,11 @@ gameAnalysisEl.addEventListener('toggle', () => {
 });
 
 let app: App;
+let editorPage: EditorPageController | undefined;
+let pagesController: AnalysisPagesController | undefined;
+let layoutManager: LayoutManager | undefined;
+let layoutEditor: LayoutEditor | undefined;
+let navController: NavController | undefined;
 let settingsView: SettingsView | undefined;
 let gameAnalysisView: GameAnalysisView | undefined;
 // Declared before redraw: the App constructor fires onJump before the
@@ -229,14 +243,26 @@ let explorerArrowMoves: readonly ExplorerMove[] = [];
 const syncArrows = (): void => {
   if (!app) return;
   const fen = app.node.fen;
+  let theoryKey: string | undefined;
+  try {
+    theoryKey = positionKeyFromFen(fen);
+  } catch {
+    theoryKey = undefined;
+  }
   app.setEngineArrows(
     combineArrowLayers(
       arrowLayers,
       engineArrows(engine.getState(), fen),
-      explorerArrowFen === fen ? explorerArrows(explorerArrowMoves) : [],
-      openingTheoryArrows(),
+      explorerArrowFen === fen ? explorerArrows(explorerArrowMoves, fen) : [],
+      arrowLayers.theory && theoryKey ? studyTheory.arrows(theoryKey) : [],
     ),
   );
+};
+
+/** Theory is indexed, not parsed per navigation; rebuild when library data
+ *  changes and repaint the current position when the index becomes ready. */
+const refreshTheory = (): void => {
+  void studyTheory.refresh().then(() => syncArrows());
 };
 
 const stored = loadEngineSettings(localStorage);
@@ -264,6 +290,35 @@ const builtinSessionProfile = (): EngineProfile => {
  * profile when one matches the normal engine selection, otherwise the
  * registry-backed engine itself. */
 const sessionProfile = (): EngineProfile => selectedProfile ?? builtinSessionProfile();
+
+/** Give the built-in engine a real database profile. Without this its analysis
+ *  would only exist in RAM (built-in ids are deliberately not DB ids), so
+ *  reopening a game could never restore its evaluations. The fingerprint is
+ *  computed by the backend from engine identity + options, so different
+ *  versions/configurations remain separate identities. */
+const ensurePersistentProfile = async (): Promise<EngineProfile | undefined> => {
+  const settings = engine.getState().settings;
+  const def = ENGINE_REGISTRY.find(item => item.id === settings.engineId) ?? ENGINE_REGISTRY[0];
+  if (!def) return undefined;
+  const builtin = builtinSessionProfile();
+  try {
+    const runtime = await new TauriEngineIdentityClient()
+      .get(builtin.executableRef ?? '')
+      .catch(() => undefined);
+    return await engineProfileRepository.register({
+      engineId: def.id,
+      engineName: def.label,
+      engineVersion: runtime?.name ?? builtin.engineVersion,
+      engineType: def.engineType,
+      executableRef: runtime?.path ?? builtin.executableRef,
+      options: builtin.options,
+      metadata: { builtin: true },
+    });
+  } catch (error) {
+    console.warn('Analysis evaluations for this engine will be session-only', error);
+    return undefined;
+  }
+};
 
 const unsavedContentKey = (): string =>
   JSON.stringify({
@@ -699,9 +754,22 @@ panel = new EvalPanel(cevalEl, gaugeEl, {
     if (engine.getState().settings[key] === value) return; // no-op re-submit
     saveEngineSetting(localStorage, key, value);
     engine.setSettings({ [key]: value } as Partial<EngineSettings>);
+    // Threads/hash are part of the engine configuration identity. A new
+    // fingerprint means a new profile, so evaluations cannot be mixed.
+    if (key === 'threads' || key === 'hashMb') {
+      void ensurePersistentProfile().then(profile => {
+        if (!profile) return;
+        selectedProfile = profile;
+        saveAnalysisProfileId(localStorage, profile.id);
+        resetAnalysisSession();
+      });
+    }
     if (!pipelineRunning) analyseCurrent(true);
   },
   onPvClick(ucis) {
+    // A PV belongs to the FEN it was computed for. Never replay it onto a
+    // position the user navigated to afterwards.
+    if (engine.getState().fen !== app.node.fen) return;
     // Like lila: play the clicked PV line onto the main board and into the
     // move tree; the jump at the end re-analyses the new position.
     app.playUciList(ucis);
@@ -711,11 +779,39 @@ panel = new EvalPanel(cevalEl, gaugeEl, {
     // expanded line stays expanded across engine re-renders and restarts.
     saveExpandedLines(localStorage, lines);
   },
+  onRetry() {
+    engine.retry();
+  },
 });
 
 // PV lines start collapsed to one ellipsised row; restore which lines the
 // user previously expanded (ceval.expanded-lines).
 panel.setExpandedLines(loadExpandedLines(localStorage));
+
+/**
+ * Show the tags of the game currently loaded in the analysis tree. Called from
+ * redraw and from every PGN/FEN load path so the header can never be skipped
+ * (redraw is a no-op during App construction, for example).
+ */
+function syncGameHeader(): void {
+  if (!app) return;
+  // While the layout editor is open the board uses its stable template; live
+  // redraws and component activation must not overwrite the sample players.
+  if (layoutManager?.isEditing) return;
+  // app.headers belongs to the active tree: a library game is opened as its
+  // own single-game PGN, and a multi-game file only loads its first game.
+  const changed = renderGamePlayers(boardFrameEl, app.headers, app.orientation);
+  // Player bars are part of the board frame, so a game load/unload changes the
+  // Content Area's natural height. Re-apply just the board, not the page.
+  if (changed) layoutManager?.refreshItem('analysisBoard');
+}
+
+/** Loading a new game also brings the board column back to the top. */
+function syncGameHeaderOnLoad(): void {
+  syncGameHeader();
+  const column = boardFrameEl.closest('.analyse__board-col');
+  if (column) column.scrollTop = 0;
+}
 
 const redraw = (): void => {
   // during the App constructor, onJump can fire before the assignment below
@@ -727,6 +823,7 @@ const redraw = (): void => {
     resetAnalysisSession();
   }
   const unified = unifiedAnalysis();
+  syncGameHeader();
   renderMoveList(movesEl, app, unified.derived.result);
   if (
     lastPath !== undefined &&
@@ -790,6 +887,14 @@ app = new App(boardEl, {
   onPromotion: handlePromotion,
 });
 
+// Wheel over the board steps the active move tree (mainline and variations),
+// using the same jump path as the arrow keys so all side effects stay in sync.
+bindBoardWheel(boardEl, {
+  next: () => app.next(),
+  prev: () => app.prev(),
+});
+syncGameHeaderOnLoad();
+
 const jumpToMainlinePly = (ply: number): void => {
   let path = '';
   for (const node of mainlineNodeList(app.tree.root)) {
@@ -833,6 +938,282 @@ gameAnalysisView = initGameAnalysisView(gameAnalysisEl, {
   onNavigateMistake: (judgement, color) => navigateToMistake(judgement, color),
 });
 renderUnified();
+
+// --------------------------------------------------------- analysis pages
+// Pages own their layouts; the layout manager re-parents the live components
+// (board, move tree, engine, editor panels) instead of recreating them, so
+// navigation never loses engine output, tree edits, or editor history.
+const pagesRoot = analysisEl.querySelector<HTMLElement>('.analyse__pages')!;
+const componentStore = analysisEl.querySelector<HTMLElement>('.analyse__component-store')!;
+const layoutColumns = {
+  left: analysisEl.querySelector<HTMLElement>('[data-layout-column="left"]')!,
+  middle: analysisEl.querySelector<HTMLElement>('[data-layout-column="middle"]')!,
+  right: analysisEl.querySelector<HTMLElement>('[data-layout-column="right"]')!,
+};
+
+editorPage = initEditorPage({
+  boardEl: analysisEl.querySelector<HTMLElement>('.editor-board__board')!,
+  positionInfoEl: analysisEl.querySelector<HTMLElement>('[data-component="positionInfo"]')!,
+  optionsEl: analysisEl.querySelector<HTMLElement>('[data-component="editorOptions"]')!,
+  whitePiecesEl: analysisEl.querySelector<HTMLElement>('[data-component="whitePieces"]')!,
+  blackPiecesEl: analysisEl.querySelector<HTMLElement>('[data-component="blackPieces"]')!,
+  fenIOEl: analysisEl.querySelector<HTMLElement>('[data-component="fenIO"]')!,
+  getAnalysisPages: () =>
+    pagesController?.pages.filter(page => page.kind === 'analysis') ?? [],
+  onAnalyze: (fen, pageId) => void analyzeEditorFen(fen, pageId),
+  onSavePosition: fen => saveEditorPosition(fen),
+  onOrientationChange: orientation => layoutManager?.setOrientation(orientation),
+  onError: message => {
+    errorEl.textContent = message;
+  },
+  storage: localStorage,
+});
+
+/**
+ * Keep square boards square and inside their component. The manager calls
+ * this whenever a component receives a new size, so resizing the layout
+ * really resizes the board, pieces and coordinates together.
+ */
+const fitBoard = (element: HTMLElement, item: LayoutItem): void => {
+  const frame = element.querySelector<HTMLElement>(
+    '.analyse__board-frame, .editor-board__frame',
+  );
+  if (!frame) return;
+  // The Content Area is the square board box. The board must follow it, not
+  // an oversized parent panel, so the red outline and the board stay equal.
+  const content = element.querySelector<HTMLElement>(':scope > .layout-item__inner');
+  const contentRect = content?.getBoundingClientRect();
+  const outerRect = element.getBoundingClientRect();
+  const rect =
+    contentRect && contentRect.width > 0
+      ? contentRect
+      : outerRect;
+  if (rect.width <= 0) return;
+  // The player strips are part of the frame now, so the square board must fit
+  // inside the Content Area minus their measured heights.
+  let strips = 0;
+  for (const selector of ['.analyse__player-strip--top', '.analyse__player-strip--bottom']) {
+    const strip = frame.querySelector<HTMLElement>(selector);
+    if (!strip || strip.hidden) continue;
+    strips += strip.getBoundingClientRect().height || strip.offsetHeight;
+  }
+  if (contentRect && contentRect.width > 0) {
+    const availableHeight =
+      contentRect.height > 0 ? Math.max(80, contentRect.height - strips) : contentRect.width;
+    const square = Math.max(80, Math.min(contentRect.width, availableHeight));
+    frame.style.width = `${Math.round(square)}px`;
+    return;
+  }
+  // The header is outside the container, so only padding and the strips need
+  // to be reserved from the fallback container rectangle.
+  const padding = (item.outer?.padding ?? 0) * 2;
+  const reserved = padding + strips;
+  // Until the board is explicitly resized, let CSS pick a board size that fits
+  // both the column width and the viewport height.
+  if (item.height === null && item.width >= 100) {
+    frame.style.width = '';
+    return;
+  }
+  const widthLimit = rect.width - 24;
+  const innerHeight = item.inner?.height ?? item.height;
+  const heightLimit =
+    innerHeight !== null && rect.height > 0
+      ? rect.height - reserved
+      : Number.POSITIVE_INFINITY;
+  const size = Math.max(120, Math.min(widthLimit, heightLimit));
+  frame.style.width = `${Math.round(size)}px`;
+};
+
+const layoutComponents = new Map<ComponentType, LayoutComponent>();
+const addLayoutComponent = (
+  type: ComponentType,
+  extra: Partial<LayoutComponent> = {},
+): void => {
+  const element = analysisEl.querySelector<HTMLElement>(`[data-component="${type}"]`);
+  if (!element) throw new Error(`Missing layout component: ${type}`);
+  layoutComponents.set(type, { element, ...extra });
+};
+
+// Stable layout-editor depiction: sample players and a finished result, so
+// the board's Content Area always includes both player bars.
+const TEMPLATE_BOARD_HEADERS: PgnHeaders = [
+  ['White', 'Player 1'],
+  ['Black', 'Player 2'],
+  ['WhiteElo', '1500'],
+  ['BlackElo', '1500'],
+  ['Result', '1-0'],
+];
+
+addLayoutComponent('library', { contentRoot: '.analysis-filter' });
+addLayoutComponent('moveTree', { contentRoot: '.analyse__moves-panel' });
+addLayoutComponent('analysisBoard', {
+  contentRoot: '.analyse__board-frame',
+  onActivate: () => {
+    app.cg.redrawAll();
+    syncGameHeader();
+  },
+  onResize: fitBoard,
+  setTemplate: active => {
+    if (active) {
+      renderGamePlayers(
+        boardFrameEl,
+        TEMPLATE_BOARD_HEADERS,
+        app?.orientation ?? 'white',
+      );
+    } else {
+      syncGameHeader();
+    }
+  },
+});
+addLayoutComponent('gameAnalysis', {
+  contentRoot: '.game-analysis',
+  onActivate: () => renderUnified(),
+});
+addLayoutComponent('engine', {
+  contentRoot: '.analyse__engine',
+  setTemplate: active => panel.setTemplate(active),
+});
+addLayoutComponent('explorer', { contentRoot: '.analyse__explorer' });
+addLayoutComponent('arrowLayers', { contentRoot: '.arrow-layer-selector' });
+
+// The selector is a self-contained component; it is mounted before the
+// layout manager starts so its host element is already populated when the
+// component is moved into a column.
+const arrowSelectorRoot = analysisEl.querySelector<HTMLElement>('[data-arrow-selector]');
+if (arrowSelectorRoot) {
+  createArrowLayerSelector(arrowSelectorRoot, {
+    initial: arrowLayers,
+    onChange: layers => {
+      Object.assign(arrowLayers, layers);
+      syncArrows();
+    },
+    onSettings: () => {
+      void openTheorySettings(studyTheory, library, refreshTheory);
+    },
+  });
+}
+
+addLayoutComponent('editorBoard', {
+  contentRoot: '.editor-board__frame',
+  onActivate: () => editorPage?.activate(),
+  applySettings: settings => editorPage?.applySettings(settings),
+  onResize: fitBoard,
+});
+for (const type of [
+  'positionInfo',
+  'editorOptions',
+  'whitePieces',
+  'blackPieces',
+  'fenIO',
+] as const) {
+  addLayoutComponent(type, {
+    contentRoot: '.editor-panel',
+    onActivate: () => editorPage?.refresh(),
+  });
+}
+
+layoutManager = new LayoutManager({
+  root: pagesRoot,
+  columns: layoutColumns,
+  store: componentStore,
+  components: layoutComponents,
+  onChange: layout => {
+    if (layoutEditor?.isOpen) layoutEditor.handleLayoutChange(layout);
+    else pagesController?.updateLayout(layout);
+  },
+  onSettings: type => layoutEditor?.openComponentSettings(type),
+  onRemove: type => layoutEditor?.remove(type),
+});
+
+pagesController = new AnalysisPagesController({
+  store: localStorage,
+  layout: layoutManager,
+  onActivate: page => {
+    analysisEl.classList.toggle('analyse--editor', page.kind === 'editor');
+    if (page.kind === 'editor') {
+      editorPage?.activate();
+      if (editorPage) layoutManager?.setOrientation(editorPage.orientation);
+    } else {
+      editorPage?.deactivate();
+      app.cg.redrawAll();
+      syncGameHeader();
+    }
+  },
+});
+
+pagesController.start();
+
+// The Analysis top-nav item opens a hover menu in the order configured in
+// Settings. Its anchor always lands on the permanent analysis page; the menu
+// marks that page with a star instead of forcing it to the top.
+const analysisMenu = document.querySelector<HTMLElement>('[data-analysis-menu]');
+const refreshAnalysisMenu = (): void => {
+  if (!analysisMenu || !pagesController) return;
+  renderAnalysisMenu(analysisMenu, {
+    pages: pagesController.pages,
+    defaultPageId: pagesController.defaultPageId,
+    currentPageId: pagesController.currentPageId,
+  });
+};
+refreshAnalysisMenu();
+pagesController.subscribe(() => {
+  refreshAnalysisMenu();
+  settingsView?.updateTemplates();
+});
+
+// ---------------------------------------------------------- layout editor
+// The editor lives inside Options → Analysis. Navigation is locked, and the
+// live analysis components are re-parented into its workspace; nothing is
+// written back until Save changes.
+const editorRoot = document.querySelector<HTMLElement>('.layout-editor')!;
+const analysisContainer: LayoutContainer = {
+  root: pagesRoot,
+  columns: layoutColumns,
+  mode: 'grid',
+};
+
+const hideAllViews = (): void => {
+  analysisEl.hidden = true;
+  libraryEl.hidden = true;
+  gamesEl.hidden = true;
+  playersEl.hidden = true;
+  studiesEl.hidden = true;
+  settingsEl.hidden = true;
+  libraryTabsEl.hidden = true;
+};
+
+const openLayoutEditor = (pageId: string): void => {
+  if (!pagesController || !layoutEditor) return;
+  if (layoutEditor.isOpen) return;
+  if (!pagesController.pageById(pageId)) return;
+  navController?.setLocked(true);
+  if (!layoutEditor.open(pageId)) {
+    navController?.setLocked(false);
+    return;
+  }
+  hideAllViews();
+  editorRoot.hidden = false;
+  document.body.dataset.view = 'settings';
+  document.title = 'Layout editor • Knightmare';
+};
+
+layoutEditor = new LayoutEditor({
+  root: editorRoot,
+  layout: layoutManager,
+  pages: pagesController,
+  analysisContainer,
+  store: localStorage,
+  onClose: () => {
+    editorRoot.hidden = true;
+    navController?.setLocked(false);
+    void showView('settings').then(() => {
+      settingsView?.openTemplates();
+      settingsView?.updateTemplates();
+      refreshAnalysisMenu();
+    });
+  },
+});
+
 
 const profileResolver = new EngineProfileResolver(
   engineProfileRepository,
@@ -927,6 +1308,7 @@ const loadProfiles = async (): Promise<void> => {
   if (profileLoading) return;
   profileLoading = true;
   try {
+    await ensurePersistentProfile();
     const listed = await engineProfileRepository.listSelectable();
     profiles = listed.sort(
       (a, b) =>
@@ -1027,17 +1409,6 @@ explorerView = initExplorerView(explorerEl, {
   onOpenGame: gameId => void openImportedGame(gameId),
 });
 
-for (const button of document.querySelectorAll<HTMLButtonElement>('[data-arrow-layer]')) {
-  const layer = button.dataset.arrowLayer as ArrowLayer | undefined;
-  if (!layer || !(layer in arrowLayers)) continue;
-  button.setAttribute('aria-pressed', String(arrowLayers[layer]));
-  button.addEventListener('click', () => {
-    arrowLayers[layer] = !arrowLayers[layer];
-    button.setAttribute('aria-pressed', String(arrowLayers[layer]));
-    syncArrows();
-  });
-}
-
 // Disable the browser's native file-picker path for PGN: the hidden input is
 // triggered explicitly from the nav menu, then the chosen file replaces the
 // analysis session exactly like an imported game would.
@@ -1058,6 +1429,30 @@ const setFen = (fen: string): boolean => {
   return app.setPgn(`[FEN "${escaped}"]\n[SetUp "1"]\n\n*`);
 };
 
+/** Board editor → Analyze: keep the editor session intact and load the FEN
+ *  into the chosen Analysis page. */
+async function analyzeEditorFen(fen: string, pageId: string): Promise<void> {
+  if (!(await leaveStudy(false))) return;
+  errorEl.textContent = '';
+  await showView('analysis');
+  pagesController?.select(pageId);
+  currentGameId = undefined;
+  if (!setFen(fen)) return;
+  redraw();
+  syncGameHeaderOnLoad();
+}
+
+/** Board editor → Save Position: the same Positions library used by the
+ *  analysis Save action, with no move tree attached. */
+async function saveEditorPosition(fen: string): Promise<void> {
+  const position = await saveFenPosition(fen, library, {
+    onError: message => {
+      errorEl.textContent = message;
+    },
+  });
+  if (position) showAppMessage('Position saved to the library.', 'ok');
+}
+
 document.querySelector('.nav-pgn-import')!.addEventListener('click', () => {
   closeNavMenus();
   pgnFileEl.value = '';
@@ -1072,7 +1467,10 @@ pgnFileEl.addEventListener('change', () => {
       const text = await file.text();
       if (!(await leaveForLoad())) return;
       currentGameId = undefined;
-      if (app.setPgn(text)) redraw();
+      if (app.setPgn(text)) {
+        redraw();
+        syncGameHeaderOnLoad();
+      }
     } catch (e) {
       errorEl.textContent = e instanceof Error ? e.message : String(e);
     } finally {
@@ -1097,7 +1495,10 @@ document.querySelector('.nav-fen-import')!.addEventListener('click', () => {
     );
     if (!fen || !(await leaveForLoad())) return;
     currentGameId = undefined;
-    if (setFen(fen)) redraw();
+    if (setFen(fen)) {
+      redraw();
+      syncGameHeaderOnLoad();
+    }
   })();
 });
 
@@ -1137,6 +1538,7 @@ const restorePreStudy = (): void => {
     app.orientation = saved.orientation;
     app.jump(saved.path);
     redraw();
+    syncGameHeaderOnLoad();
   }
 };
 
@@ -1161,6 +1563,8 @@ const openStudy = async (studyId: string): Promise<void> => {
   if (!(await leaveStudy(false))) return;
   errorEl.textContent = '';
   await showView('analysis', true);
+  const studyPage = pagesController?.pageByNameOrId('study');
+  if (studyPage) pagesController?.select(studyPage.id);
   if (!hadStudy) rememberPreStudy();
   const opened = await studyEditor!.open(studyId);
   if (!opened) {
@@ -1178,7 +1582,8 @@ const openStudy = async (studyId: string): Promise<void> => {
 // the library routes through the shared openSavedPosition helper so the
 // analysis session is restored exactly like a PGN load (engine included,
 // via redraw's position-change detection) and nothing else is touched.
-const showView = async (view: string, keepStudy = false): Promise<void> => {
+const showView = async (view: string, keepStudy = false, pageId?: string): Promise<void> => {
+  if (layoutEditor?.isOpen && view !== 'settings') return;
   const inLibrary = view === 'library';
   const inGames = view === 'games';
   const inPlayers = view === 'players';
@@ -1212,6 +1617,13 @@ const showView = async (view: string, keepStudy = false): Promise<void> => {
   if (inGames) void gamesView.refresh();
   if (inPlayers) void playersView.refresh();
   if (inStudies) void studiesView?.refresh();
+  if (inSettings) settingsView?.updateTemplates();
+  // Analysis always lands on the requested page, or the permanent analysis
+  // page. Opening a study selects the Study page immediately after.
+  if (inAnalysis && pagesController) {
+    const requested = pageId ? pagesController.pageByNameOrId(pageId) : undefined;
+    pagesController.select(requested?.id ?? pagesController.defaultPageId);
+  }
   // Returning to the board refreshes the aggregate so games imported or
   // edited while another view was open are visible without a navigation.
   if (inAnalysis) void explorerView?.refresh();
@@ -1231,7 +1643,10 @@ const openImportedGame = async (gameId: string): Promise<void> => {
     await showView('analysis');
     const previousGameId = currentGameId;
     currentGameId = gameId;
-    if (app.setPgn(game.pgn)) redraw();
+    if (app.setPgn(game.pgn)) {
+      redraw();
+      syncGameHeaderOnLoad();
+    }
     else currentGameId = previousGameId;
   } catch (e) {
     errorEl.textContent = e instanceof Error ? e.message : String(e);
@@ -1251,7 +1666,23 @@ const libraryView = initLibraryView(libraryEl, {
   onAddToStudy: position => void addSavedPositionToStudy(position),
 });
 
-const gamesView = initGamesView(gamesEl, { onOpen: gameId => void openImportedGame(gameId) });
+const gamesView = initGamesView(gamesEl, {
+  onOpen: gameId => void openImportedGame(gameId),
+  onOpenGames: gameIds =>
+    void (async () => {
+      if (!(await leaveStudy(false))) return;
+      if (gameIds.length === 1) {
+        await openImportedGame(gameIds[0]);
+      } else {
+        await showView('analysis');
+        currentGameId = undefined;
+        // Several games share the explorer; there is no single active game, so
+        // the header must not claim one from an earlier library game.
+        renderGamePlayers(boardFrameEl, [], app.orientation);
+      }
+      await explorerView?.showGames(gameIds);
+    })(),
+});
 
 const playersView = initPlayersView(playersEl, {
   onOpenGame: gameId => void openImportedGame(gameId),
@@ -1266,18 +1697,6 @@ const playersView = initPlayersView(playersEl, {
       void playersView.refresh();
       void gamesView.refresh();
     },
-  },
-  onOpenAccountManager: () => {
-    openOnlineAccountsDialog({
-      listPlayers: async () => {
-        const result = await library.queryPlayers({ limit: 500, offset: 0 });
-        return result.items.map(player => ({ id: player.id, name: player.name }));
-      },
-      onChange: () => {
-        void playersView.refresh();
-        void gamesView.refresh();
-      },
-    });
   },
 });
 
@@ -1294,7 +1713,20 @@ void listenSyncTasks(task => {
 });
 
 studyEditor = initStudyEditor(app, studyBarEl, {
-  api: library,
+  api: {
+    ...library,
+    updateStudyPosition: async input => {
+      const updated = await library.updateStudyPosition(input);
+      studyTheory.invalidate();
+      refreshTheory();
+      return updated;
+    },
+    deleteStudy: async id => {
+      await library.deleteStudy(id);
+      studyTheory.invalidate();
+      refreshTheory();
+    },
+  },
   onError: msg => {
     errorEl.textContent = msg;
   },
@@ -1327,6 +1759,8 @@ async function addSavedPositionToStudy(position: Position): Promise<void> {
         treePgn: position.treePgn,
       });
       await studiesView?.refresh();
+      studyTheory.invalidate();
+      refreshTheory();
       void openStudy(created.id);
       return;
     }
@@ -1343,6 +1777,8 @@ async function addSavedPositionToStudy(position: Position): Promise<void> {
       });
     }
     await studiesView?.refresh();
+    studyTheory.invalidate();
+    refreshTheory();
   } catch (e) {
     errorEl.textContent = e instanceof Error ? e.message : String(e);
   }
@@ -1424,6 +1860,20 @@ settingsView = initSettingsView(
       savePreferences(localStorage, preferences);
       syncPreferences();
     },
+    templates: {
+      getPages: () => pagesController?.pages ?? [],
+      getDefaultPageId: () => pagesController?.defaultPageId ?? '',
+      getCurrentPageId: () => pagesController?.currentPageId ?? '',
+      create: kind => {
+        void pagesController?.createTemplate(kind);
+      },
+      rename: id => pagesController?.renameTemplate(id) ?? Promise.resolve(),
+      remove: id => pagesController?.deleteTemplate(id) ?? Promise.resolve(),
+      move: (id, toIndex) => {
+        pagesController?.reorderTemplate(id, toIndex);
+      },
+      editLayout: id => openLayoutEditor(id),
+    },
   },
   preferences,
 );
@@ -1431,7 +1881,9 @@ settingsView = initSettingsView(
 app.setBoardOptions(boardOptions(preferences));
 if (hasTauriRuntime() && preferences.fullscreen) void setFullscreen(true);
 
-initNav(document, { onSelect: view => void showView(view) });
+navController = initNav(document, {
+  onSelect: (view, pageId) => void showView(view, false, pageId),
+});
 
 const flashSaveLabel = (): void => {
   saveBtn.textContent = 'Saved';
@@ -1461,11 +1913,17 @@ const saveGameFromTree = async (): Promise<void> => {
     return;
   }
   const header = (name: string): string => app.headers.find(([key]) => key === name)?.[1] ?? '';
+  const rating = (name: string): number | null => {
+    const value = Number.parseInt(header(name), 10);
+    return Number.isFinite(value) && value >= 1 && value <= 4000 ? value : null;
+  };
   const tree = await library.libraryTree();
   const values = await gameFormDialog(
     {
       whiteName: header('White') || '?',
       blackName: header('Black') || '?',
+      whiteElo: rating('WhiteElo'),
+      blackElo: rating('BlackElo'),
       result: header('Result') || '*',
       date: header('Date') || '',
       event: header('Event') || '',
@@ -1480,6 +1938,8 @@ const saveGameFromTree = async (): Promise<void> => {
     Result: values.result,
     Date: values.date,
     Event: values.event,
+    ...(values.whiteElo ? { WhiteElo: String(values.whiteElo) } : {}),
+    ...(values.blackElo ? { BlackElo: String(values.blackElo) } : {}),
   });
   const live = currentHistory.liveCheckpoints();
   const profile = selectedProfile;
@@ -1488,9 +1948,12 @@ const saveGameFromTree = async (): Promise<void> => {
     {
       whiteName: values.whiteName || null,
       blackName: values.blackName || null,
+      whiteElo: values.whiteElo,
+      blackElo: values.blackElo,
       result: values.result,
       date: values.date || null,
       event: values.event || null,
+      comments: values.comments || null,
       pgn,
     },
     null,
@@ -1554,6 +2017,8 @@ const saveStudyFromTree = async (): Promise<void> => {
     treePgn,
   });
   await studiesView?.refresh();
+  studyTheory.invalidate();
+  refreshTheory();
   void openStudy(created.id);
 };
 
@@ -1587,20 +2052,36 @@ saveBtn.addEventListener('click', () => {
 });
 
 window.addEventListener('keydown', e => {
-  // While the library, games, or players view is up the board is hidden —
-  // arrow keys belong to their inputs (covered below) or must not silently
-  // navigate/restart analysis of an invisible session.
-  if (!libraryEl.hidden || !gamesEl.hidden || !playersEl.hidden || !studiesEl.hidden) return;
-  // Never hijack keys while the user is typing in a form control — arrow
-  // keys must move the caret/slider, not the board. (Sliders also use
-  // arrows natively.)
-  const target = e.target;
+  // While the library, games, players, studies, or settings view is up the
+  // board is hidden — arrow keys belong to their inputs (covered below) or
+  // must not silently navigate/restart analysis of an invisible session.
   if (
-    target instanceof HTMLTextAreaElement ||
-    target instanceof HTMLInputElement ||
-    target instanceof HTMLSelectElement
+    !libraryEl.hidden ||
+    !gamesEl.hidden ||
+    !playersEl.hidden ||
+    !studiesEl.hidden ||
+    !settingsEl.hidden
   )
     return;
+  // Never hijack keys while the user is typing in a form control — arrow
+  // keys must move the caret/slider, not the board. (Sliders also use
+  // arrows natively.) Ctrl+Z/Ctrl+Y keep their native text behaviour because
+  // the editor shortcut hook is skipped for typing targets too.
+  const target = e.target;
+  const typing =
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLSelectElement ||
+    (target instanceof HTMLElement && target.isContentEditable);
+  // The Board editor owns the board shortcuts (pieces, undo/redo, flip,
+  // Escape) and suppresses analysis navigation while it is the active page.
+  if (pagesController?.isEditorPage) {
+    if (!typing && editorPage?.handleKeydown(e)) {
+      e.preventDefault();
+    }
+    return;
+  }
+  if (typing) return;
   switch (e.key) {
     case 'ArrowLeft':
       app.prev();
@@ -1617,6 +2098,7 @@ window.addEventListener('keydown', e => {
     case 'f':
       app.flip();
       panel.update(engine.getState(), app.orientation);
+      syncGameHeader();
       break;
   }
 });
@@ -1638,6 +2120,7 @@ redraw();
 // engine listener is attached before profiles load so no live events are lost.
 void engine.init().then(async () => {
   await loadProfiles();
+  refreshTheory();
   panel.update(engine.getState(), app.orientation);
   syncArrows();
 });

@@ -364,11 +364,14 @@ mod tests {
             black_id: black.map(str::to_string),
             white_name: Some(white_name.into()),
             black_name: Some(black_name.into()),
+            white_elo: None,
+            black_elo: None,
             result: Some(result.into()),
             date: date.map(str::to_string),
             event: None,
             site: None,
             round: None,
+            comments: None,
             pgn,
         };
         crate::db::collections::create_game(conn, None, &input).expect("game");

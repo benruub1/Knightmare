@@ -89,6 +89,9 @@ pub struct Game {
     pub black_id: Option<String>,
     pub white_name: Option<String>,
     pub black_name: Option<String>,
+    /// Optional Elo ratings. `None` means "not recorded", never zero.
+    pub white_elo: Option<i64>,
+    pub black_elo: Option<i64>,
     pub result: String,
     pub date: Option<String>,
     pub event: Option<String>,
@@ -96,6 +99,8 @@ pub struct Game {
     pub round: Option<String>,
     pub eco: Option<String>,
     pub opening: Option<String>,
+    /// Optional game-level comment (not a move annotation).
+    pub comments: Option<String>,
     pub pgn: String,
     pub content_hash: Option<String>,
     pub imported_at: Option<i64>,
@@ -128,6 +133,10 @@ pub struct GameInput {
     #[serde(default)]
     pub black_name: Option<String>,
     #[serde(default)]
+    pub white_elo: Option<i64>,
+    #[serde(default)]
+    pub black_elo: Option<i64>,
+    #[serde(default)]
     pub result: Option<String>,
     #[serde(default)]
     pub date: Option<String>,
@@ -137,6 +146,8 @@ pub struct GameInput {
     pub site: Option<String>,
     #[serde(default)]
     pub round: Option<String>,
+    #[serde(default)]
+    pub comments: Option<String>,
     pub pgn: String,
 }
 
@@ -155,6 +166,10 @@ pub struct GameUpdateInput {
     #[serde(default, deserialize_with = "double_option")]
     pub black_name: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
+    pub white_elo: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub black_elo: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "double_option")]
     pub result: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     pub date: Option<Option<String>>,
@@ -164,6 +179,8 @@ pub struct GameUpdateInput {
     pub site: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     pub round: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub comments: Option<Option<String>>,
     pub pgn: Option<String>,
     /// New first-class provider; classification is derived from it.
     #[serde(default)]
@@ -989,6 +1006,9 @@ pub struct GameQueryInput {
 #[serde(rename_all = "camelCase", default)]
 pub struct ExplorerQueryInput {
     pub fen: String,
+    /// Explicit game ids, used when opening a selection from the library.
+    #[serde(default)]
+    pub game_ids: Option<Vec<String>>,
     pub collection_id: Option<String>,
     /// Multiple explicit collections; a game matches any of them.
     #[serde(default)]
@@ -1025,6 +1045,7 @@ impl ExplorerQueryInput {
     /// stay at their defaults because the explorer replays every match.
     pub fn game_query(&self) -> GameQueryInput {
         GameQueryInput {
+            game_ids: self.game_ids.clone(),
             player_id: self.player_id.clone(),
             color: self.color.clone(),
             opponent_player_id: self.opponent_player_id.clone(),

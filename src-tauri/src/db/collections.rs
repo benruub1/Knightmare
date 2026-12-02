@@ -19,7 +19,8 @@ const COLLECTION_COLS: &str =
     "c.id, c.name, c.description, c.folder_id, c.created_at, c.modified_at, c.parent_id,
      c.classification, c.provider, c.provider_id";
 const GAME_COLS: &str = "id, collection_id, white_id, black_id, white_name, black_name,
-  result, date, event, site, round, eco, opening, pgn, content_hash, imported_at, source,
+  white_elo, black_elo, result, date, event, site, round, eco, opening, comments, pgn,
+  content_hash, imported_at, source,
   source_platform, external_game_id, imported_via_account_id, created_at, modified_at,
   classification, provider_id";
 
@@ -47,24 +48,27 @@ fn row_to_game(row: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
         black_id: row.get(3)?,
         white_name: row.get(4)?,
         black_name: row.get(5)?,
-        result: row.get(6)?,
-        date: row.get(7)?,
-        event: row.get(8)?,
-        site: row.get(9)?,
-        round: row.get(10)?,
-        eco: row.get(11)?,
-        opening: row.get(12)?,
-        pgn: row.get(13)?,
-        content_hash: row.get(14)?,
-        imported_at: row.get(15)?,
-        source: row.get(16)?,
-        source_platform: row.get(17)?,
-        external_game_id: row.get(18)?,
-        imported_via_account_id: row.get(19)?,
-        created_at: row.get(20)?,
-        modified_at: row.get(21)?,
-        classification: row.get(22)?,
-        provider_id: row.get(23)?,
+        white_elo: row.get(6)?,
+        black_elo: row.get(7)?,
+        result: row.get(8)?,
+        date: row.get(9)?,
+        event: row.get(10)?,
+        site: row.get(11)?,
+        round: row.get(12)?,
+        eco: row.get(13)?,
+        opening: row.get(14)?,
+        comments: row.get(15)?,
+        pgn: row.get(16)?,
+        content_hash: row.get(17)?,
+        imported_at: row.get(18)?,
+        source: row.get(19)?,
+        source_platform: row.get(20)?,
+        external_game_id: row.get(21)?,
+        imported_via_account_id: row.get(22)?,
+        created_at: row.get(23)?,
+        modified_at: row.get(24)?,
+        classification: row.get(25)?,
+        provider_id: row.get(26)?,
         collection_ids: Vec::new(),
     })
 }
@@ -150,6 +154,46 @@ pub fn create_collection_with_parent(
     )
 }
 
+/// Games directly assigned to a folder (legacy link or membership). Used for
+/// the visible folder state; descendant games do not make a folder a destination.
+pub fn folder_direct_game_count(conn: &Connection, id: &str) -> i64 {
+    conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM games WHERE collection_id = ?1)
+              + (SELECT COUNT(*) FROM game_collection_games WHERE collection_id = ?1)",
+        params![id],
+        |row| row.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// Visible child folders. Hidden account storage is not modelled as folders.
+pub fn folder_child_count(conn: &Connection, id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM game_collections WHERE parent_id = ?1",
+        params![id],
+        |row| row.get(0),
+    )
+    .unwrap_or(0)
+}
+
+pub fn provider_game_count(conn: &Connection, id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM games WHERE provider_id = ?1",
+        params![id],
+        |row| row.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// A folder holding visible subfolders is a container and cannot receive games
+/// directly; a folder must never hold both games and visible subfolders.
+pub fn assert_folder_can_receive_games(conn: &Connection, id: &str) -> Result<(), String> {
+    if folder_child_count(conn, id) > 0 {
+        return Err("this folder contains subfolders and cannot receive games directly".into());
+    }
+    Ok(())
+}
+
 /// Create a collection in a virtual system scope or Custom.
 pub fn create_collection_scoped(
     conn: &Connection,
@@ -180,12 +224,24 @@ pub fn create_collection_scoped(
     } else {
         classification.map(str::to_string)
     };
+    // Destination → Container requires relocating games first. Silent moves
+    // are never performed here; the caller must offer that choice to the user.
+    if let Some(id) = provider_id {
+        if provider_game_count(conn, id) > 0 {
+            return Err(
+                "this destination contains games; move them before creating a subfolder".into(),
+            );
+        }
+    }
     if let Some(parent) = parent_id {
         let parent = get_collection(conn, parent)?;
         if parent.classification != resolved_classification
             || parent.provider_id.as_deref() != provider_id
         {
             return Err("a child collection must use its parent's location".into());
+        }
+        if folder_direct_game_count(conn, &parent.id) > 0 {
+            return Err("this folder contains games; move them before creating a subfolder".into());
         }
     }
     let id: String = conn
@@ -365,6 +421,14 @@ pub fn get_game(conn: &Connection, id: &str) -> Result<Game, String> {
         .map_err(|e| e.to_string())?;
     for row in rows {
         game.collection_ids.push(row.map_err(|e| e.to_string())?);
+    }
+    // Legacy rows store the folder in `games.collection_id`; surface it as a
+    // membership so the Save Game dialog restores the game's current folder
+    // instead of silently falling back to the provider.
+    if let Some(legacy) = &game.collection_id {
+        if !game.collection_ids.contains(legacy) {
+            game.collection_ids.push(legacy.clone());
+        }
     }
     Ok(game)
 }
@@ -958,6 +1022,27 @@ pub fn query(conn: &Connection, input: &GameQueryInput) -> Result<GameQueryResul
     })
 }
 
+/// Ids of every game matching the same filters as `query`, ignoring pagination.
+/// Used by "Select All" so very large selections do not require loading pages.
+pub fn query_ids(conn: &Connection, input: &GameQueryInput) -> Result<Vec<String>, String> {
+    let (prefix, where_sql, params) = query_where(conn, input)?;
+    let sql = format!(
+        "{prefix}SELECT g.id FROM games g
+        LEFT JOIN game_collections c ON c.id = g.collection_id
+        LEFT JOIN folders f ON f.id = c.folder_id
+       WHERE {where_sql} ORDER BY g.id"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(
+            params_from_iter(params.iter().map(|b| b.as_ref() as &dyn rusqlite::ToSql)),
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
 /// PGN text plus the stored result for every game matching the same
 /// filters as the browser. The opening explorer needs movetext rather than
 /// a metadata page, but filter semantics must stay identical, so this
@@ -983,11 +1068,36 @@ pub(crate) fn pgns_matching(
 }
 
 /// Export the games matching a library filter as one multi-game PGN document.
-/// The stored PGN is already lossless; only the document separator is added.
+///
+/// The stored PGN is already lossless, so export only adds the document
+/// separator plus the game metadata that lives in dedicated columns: Elo
+/// headers and the game-level comment. `pgns_matching` keeps its three-column
+/// shape because the explorer also consumes it.
 pub fn export_pgns(conn: &Connection, input: &GameQueryInput) -> Result<String, String> {
-    let games = pgns_matching(conn, input)?;
+    let (prefix, where_sql, params) = query_where(conn, input)?;
+    let sql = format!(
+        "{prefix}SELECT g.id, g.pgn, g.result, g.white_elo, g.black_elo, g.comments
+         FROM games g WHERE {where_sql} ORDER BY g.id"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let games = stmt
+        .query_map(
+            params_from_iter(params.iter().map(|b| b.as_ref() as &dyn rusqlite::ToSql)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            },
+        )
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     let mut out = String::new();
-    for (_, pgn, _) in games {
+    for (_id, pgn, white_elo, black_elo, comments) in games {
         let trimmed = pgn.trim();
         if trimmed.is_empty() {
             continue;
@@ -995,9 +1105,78 @@ pub fn export_pgns(conn: &Connection, input: &GameQueryInput) -> Result<String, 
         if !out.is_empty() {
             out.push_str("\n\n");
         }
-        out.push_str(trimmed);
+        out.push_str(&with_game_metadata(trimmed, white_elo, black_elo, comments.as_deref()));
     }
     Ok(out)
+}
+
+/// Write Elo headers and a game-level comment into a stored PGN.
+///
+/// Header edits are limited to the header block; the movetext is untouched
+/// apart from the comment, which is inserted before the first move exactly
+/// once. A missing rating never removes an existing header, so a raw imported
+/// PGN that the parser could not interpret stays intact.
+fn with_game_metadata(
+    pgn: &str,
+    white_elo: Option<i64>,
+    black_elo: Option<i64>,
+    comments: Option<&str>,
+) -> String {
+    let mut text = pgn.to_string();
+    for (key, value) in [("WhiteElo", white_elo), ("BlackElo", black_elo)] {
+        let Some(value) = value else { continue };
+        text = set_header(&text, key, &value.to_string());
+    }
+    let comment = comments.map(str::trim).filter(|text| !text.is_empty());
+    if let Some(comment) = comment {
+        if !text.contains(comment) {
+            text = insert_comment(&text, comment);
+        }
+    }
+    text
+}
+
+/// Replace `[Key "..."]` in the header block, or append it at the end of the
+/// headers when absent. The value is escaped for PGN.
+fn set_header(pgn: &str, key: &str, value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    let line = format!("[{key} \"{escaped}\"]");
+    let mut lines: Vec<String> = pgn.lines().map(str::to_string).collect();
+    let header_end = lines
+        .iter()
+        .position(|line| !line.trim_start().starts_with('['))
+        .unwrap_or(lines.len());
+    if let Some(existing) = lines[..header_end]
+        .iter()
+        .position(|line| line.trim_start().starts_with(&format!("[{key} ")))
+    {
+        lines[existing] = line;
+    } else {
+        lines.insert(header_end, line);
+    }
+    lines.join("\n")
+}
+
+/// Insert a `{comment}` before the first move of the movetext. Comments
+/// containing `}` are emitted as a sequence of comment blocks so the PGN stays
+/// parseable.
+fn insert_comment(pgn: &str, comment: &str) -> String {
+    let block: String = comment
+        .split('}')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| format!("{{{part}}} "))
+        .collect();
+    if block.is_empty() {
+        return pgn.to_string();
+    }
+    match pgn.find("\n\n") {
+        Some(split) => {
+            let (headers, movetext) = pgn.split_at(split + 2);
+            format!("{headers}{block}{movetext}")
+        }
+        None => format!("{block}{pgn}"),
+    }
 }
 
 /// Pull a quoted tag value (`[Key "Value"]`) out of a PGN. Keys must be
@@ -1031,7 +1210,23 @@ fn extract_fen_tag(pgn: &str) -> Option<String> {
     extract_header(pgn, "FEN")
 }
 
+/// Parse an Elo rating header. Empty, non-numeric and out-of-range values are
+/// "not recorded" rather than errors: imported PGNs commonly carry `?` or `-`.
+fn parse_elo(value: &str) -> Option<i64> {
+    let rating: i64 = value.trim().parse().ok()?;
+    (1..=4000).contains(&rating).then_some(rating)
+}
+
 fn validate_game(conn: &Connection, input: &GameInput) -> Result<(), String> {
+    for (label, elo) in [("white", input.white_elo), ("black", input.black_elo)] {
+        if let Some(elo) = elo {
+            if !(1..=4000).contains(&elo) {
+                return Err(format!(
+                    "invalid {label} rating {elo} (expected 1 to 4000)"
+                ));
+            }
+        }
+    }
     if let Some(result) = &input.result {
         if !RESULT_VALUES.contains(&result.as_str()) {
             return Err(format!(
@@ -1149,6 +1344,9 @@ fn insert_game(
     classification: &str,
 ) -> Result<Game, String> {
     validate_game(conn, input)?;
+    if let Some(id) = collection_id {
+        assert_folder_can_receive_games(conn, id)?;
+    }
     if classification != "otb" && classification != "online" {
         return Err(format!("unknown game classification '{classification}'"));
     }
@@ -1163,6 +1361,8 @@ fn insert_game(
     let round_header = extract_header(&input.pgn, "Round");
     let eco_header = extract_header(&input.pgn, "ECO");
     let opening_header = extract_header(&input.pgn, "Opening");
+    let white_elo_header = extract_header(&input.pgn, "WhiteElo");
+    let black_elo_header = extract_header(&input.pgn, "BlackElo");
     let white_name = input
         .white_name
         .as_deref()
@@ -1190,6 +1390,19 @@ fn insert_game(
     let event = input.event.as_deref().or(event_header.as_deref());
     let site = input.site.as_deref().or(site_header.as_deref());
     let round = input.round.as_deref().or(round_header.as_deref());
+    // An empty rating field is "not recorded", never zero. Explicit input wins
+    // over the PGN header, so a user edit is not overwritten by the raw game.
+    let white_elo = input
+        .white_elo
+        .or_else(|| white_elo_header.as_deref().and_then(parse_elo));
+    let black_elo = input
+        .black_elo
+        .or_else(|| black_elo_header.as_deref().and_then(parse_elo));
+    let comments = input
+        .comments
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
     let (
         imported_at,
         source,
@@ -1222,12 +1435,13 @@ fn insert_game(
         .query_row(
             &format!(
                 "INSERT INTO games (collection_id, white_id, black_id, white_name, black_name,
-                            result, date, event, site, round, eco, opening, pgn,
+                            white_elo, black_elo, result, date, event, site, round, eco,
+                            opening, comments, pgn,
                             content_hash, imported_at, source, source_platform,
                             external_game_id, imported_via_account_id,
                             created_at, modified_at, classification, provider_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19, ?20, ?20, ?21, ?22)
+                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?23, ?24, ?25)
          RETURNING id"
             ),
             params![
@@ -1236,6 +1450,8 @@ fn insert_game(
                 black_id,
                 white_name,
                 black_name,
+                white_elo,
+                black_elo,
                 result,
                 date,
                 event,
@@ -1243,6 +1459,7 @@ fn insert_game(
                 round,
                 eco_header,
                 opening_header,
+                comments,
                 input.pgn,
                 content_hash,
                 imported_at,
@@ -1356,6 +1573,25 @@ pub fn update_game(conn: &Connection, input: &GameUpdateInput) -> Result<Game, S
         Some(patch) => patch.clone(),
         None => game.round.clone(),
     };
+    // A missing field preserves the stored rating/comment; an explicit null
+    // clears it. The distinction matters: clearing is a user action, whereas a
+    // dialog that does not touch ratings must not erase them.
+    let white_elo = match &input.white_elo {
+        Some(patch) => *patch,
+        None => game.white_elo,
+    };
+    let black_elo = match &input.black_elo {
+        Some(patch) => *patch,
+        None => game.black_elo,
+    };
+    let comments = match &input.comments {
+        Some(patch) => patch
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
+        None => game.comments.clone(),
+    };
     let pgn = input.pgn.clone().unwrap_or_else(|| game.pgn.clone());
     let write = GameWriteOptions {
         provider_id: input.provider_id.clone().or_else(|| {
@@ -1383,11 +1619,14 @@ pub fn update_game(conn: &Connection, input: &GameUpdateInput) -> Result<Game, S
             black_id: black.0.clone(),
             white_name: white.1.clone(),
             black_name: black.1.clone(),
+            white_elo,
+            black_elo,
             result: Some(result.clone()),
             date: date.clone(),
             event: event.clone(),
             site: site.clone(),
             round: round.clone(),
+            comments: comments.clone(),
             pgn: pgn.clone(),
         },
     )?;
@@ -1396,20 +1635,25 @@ pub fn update_game(conn: &Connection, input: &GameUpdateInput) -> Result<Game, S
         .map_err(|e| format!("cannot start game update: {e}"))?;
     tx.execute(
         "UPDATE games SET white_id = ?1, black_id = ?2, white_name = ?3, black_name = ?4,
-                        result = ?5, date = ?6, event = ?7, site = ?8, round = ?9, pgn = ?10,
-                        modified_at = ?11, classification = ?12, source_platform = ?13,
-                        provider_id = ?14
-       WHERE id = ?15",
+                        white_elo = ?5, black_elo = ?6,
+                        result = ?7, date = ?8, event = ?9, site = ?10, round = ?11,
+                        comments = ?12, pgn = ?13,
+                        modified_at = ?14, classification = ?15, source_platform = ?16,
+                        provider_id = ?17
+       WHERE id = ?18",
         params![
             white.0,
             black.0,
             white.1,
             black.1,
+            white_elo,
+            black_elo,
             result,
             date,
             event,
             site,
             round,
+            comments,
             pgn,
             now_ms(),
             classification,
@@ -1421,6 +1665,13 @@ pub fn update_game(conn: &Connection, input: &GameUpdateInput) -> Result<Game, S
     .map_err(|e| e.to_string())?;
     if let Some(ids) = &input.collection_ids {
         set_game_collections(&tx, &input.id, ids)?;
+        // Memberships are authoritative once replaced; clear the legacy
+        // single-folder pointer so the game does not linger in both places.
+        tx.execute(
+            "UPDATE games SET collection_id = NULL WHERE id = ?1",
+            params![input.id],
+        )
+        .map_err(|e| e.to_string())?;
     }
     tx.commit()
         .map_err(|e| format!("cannot commit game update: {e}"))?;
@@ -1432,6 +1683,47 @@ pub fn delete_game(conn: &Connection, id: &str) -> Result<(), String> {
     conn.execute("DELETE FROM games WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Delete a set of games in one transaction. Membership/provenance rows
+/// cascade with the game; nothing else is touched. Returns the number removed.
+pub fn delete_games(conn: &Connection, ids: &[String]) -> Result<i64, String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start game delete: {e}"))?;
+    let mut deleted = 0i64;
+    for id in ids {
+        deleted += tx
+            .execute("DELETE FROM games WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())? as i64;
+    }
+    tx.commit()
+        .map_err(|e| format!("cannot commit game delete: {e}"))?;
+    Ok(deleted)
+}
+
+/// Move a set of games to one provider, deriving classification from it.
+pub fn set_games_provider(
+    conn: &Connection,
+    ids: &[String],
+    provider_id: &str,
+) -> Result<i64, String> {
+    let provider = providers::get(conn, provider_id)?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start provider change: {e}"))?;
+    let mut changed = 0i64;
+    for id in ids {
+        changed += tx
+            .execute(
+                "UPDATE games SET provider_id = ?2, classification = ?3 WHERE id = ?1",
+                params![id, provider_id, provider.classification],
+            )
+            .map_err(|e| e.to_string())? as i64;
+    }
+    tx.commit()
+        .map_err(|e| format!("cannot commit provider change: {e}"))?;
+    Ok(changed)
 }
 
 /// Options for a PGN import batch. `skip_duplicates` (default true) drops
@@ -1508,6 +1800,7 @@ pub(crate) fn set_game_collections(
 ) -> Result<(), String> {
     for id in collection_ids {
         get_collection(conn, id)?;
+        assert_folder_can_receive_games(conn, id)?;
     }
     conn.execute(
         "DELETE FROM game_collection_games WHERE game_id = ?1",
@@ -1534,6 +1827,7 @@ fn insert_game_collections(
     let now = now_ms();
     for id in collection_ids {
         get_collection(conn, id)?;
+        assert_folder_can_receive_games(conn, id)?;
         conn.execute(
             "INSERT OR IGNORE INTO game_collection_games (game_id, collection_id, added_at)
              VALUES (?1, ?2, ?3)",
@@ -1551,6 +1845,7 @@ pub fn add_games_to_collection(
     game_ids: &[String],
 ) -> Result<(), String> {
     get_collection(conn, collection_id)?;
+    assert_folder_can_receive_games(conn, collection_id)?;
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("cannot start collection add: {e}"))?;
@@ -1876,13 +2171,151 @@ mod tests {
             black_id: None,
             white_name: None,
             black_name: None,
+            white_elo: None,
+            black_elo: None,
             result: None,
             date: None,
             event: None,
             site: None,
             round: None,
+            comments: None,
             pgn: pgn.to_string(),
         }
+    }
+
+    #[test]
+    fn ratings_and_comments_round_trip_and_reach_the_exported_pgn() {
+        let conn = open_test_db();
+        let mut data = input(GAME);
+        data.white_elo = Some(2810);
+        data.black_elo = Some(2750);
+        data.comments = Some("Prepared line".into());
+        let created = create_game_with_options(
+            &conn,
+            &data,
+            &GameWriteOptions::default(),
+        )
+        .expect("create rated game");
+        assert_eq!(created.white_elo, Some(2810));
+        assert_eq!(created.black_elo, Some(2750));
+        assert_eq!(created.comments.as_deref(), Some("Prepared line"));
+
+        // A missing patch preserves; an explicit null clears only that field.
+        let updated = update_game(
+            &conn,
+            &GameUpdateInput {
+                id: created.id.clone(),
+                white_elo: Some(None),
+                black_elo: Some(Some(2800)),
+                comments: Some(Some("Updated note".into())),
+                pgn: None,
+                white_id: None,
+                black_id: None,
+                white_name: None,
+                black_name: None,
+                result: None,
+                date: None,
+                event: None,
+                site: None,
+                round: None,
+                provider_id: None,
+                classification: None,
+                provider: None,
+                collection_ids: None,
+            },
+        )
+        .expect("update metadata");
+        assert_eq!(updated.white_elo, None);
+        assert_eq!(updated.black_elo, Some(2800));
+        assert_eq!(updated.comments.as_deref(), Some("Updated note"));
+
+        let exported = export_pgns(&conn, &GameQueryInput::default()).expect("export");
+        assert!(!exported.contains("[WhiteElo"), "cleared rating stays out");
+        assert!(exported.contains("[BlackElo \"2800\"]"));
+        assert!(exported.contains("{Updated note}"));
+
+        // Ratings are validated rather than stored as zero or garbage.
+        let mut bad = input(GAME);
+        bad.white_elo = Some(0);
+        assert!(create_game_with_options(&conn, &bad, &GameWriteOptions::default()).is_err());
+    }
+
+    #[test]
+    fn a_legacy_game_folder_is_surfaced_and_replaced_by_memberships() {
+        let conn = open_test_db();
+        let club =
+            create_collection_with_parent(&conn, "Club", None, None, None).expect("folder");
+        let created = create_game(&conn, Some(&club.id), &input(GAME)).expect("legacy game");
+        // The Save Game dialog must restore the current folder even when the
+        // row predates membership tables.
+        assert_eq!(get_game(&conn, &created.id).unwrap().collection_ids, vec![club.id.clone()]);
+
+        let updated = update_game(
+            &conn,
+            &GameUpdateInput {
+                id: created.id.clone(),
+                collection_ids: Some(Vec::new()),
+                pgn: None,
+                white_id: None,
+                black_id: None,
+                white_name: None,
+                black_name: None,
+                white_elo: None,
+                black_elo: None,
+                result: None,
+                date: None,
+                event: None,
+                site: None,
+                round: None,
+                comments: None,
+                provider_id: None,
+                classification: None,
+                provider: None,
+            },
+        )
+        .expect("clear folder");
+        assert!(updated.collection_ids.is_empty());
+        assert_eq!(updated.collection_id, None, "the legacy pointer is cleared");
+    }
+
+    #[test]
+    fn default_folder_hierarchy_is_seeded_without_duplicates() {
+        let conn = open_test_db();
+        crate::db::migrate::ensure_default_game_hierarchy(&conn).expect("seed once");
+        crate::db::migrate::ensure_default_game_hierarchy(&conn).expect("seed twice");
+        let providers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM providers WHERE id IN
+                   ('provider-system-otb', 'provider-system-lichess', 'provider-system-chesscom')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(providers, 3, "idempotent seeding never duplicates providers");
+        let collections: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM system_collections WHERE id IN
+                   ('system-collection-otb', 'system-collection-online')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(collections, 2);
+        // A user rename survives a reseed: only missing ids are inserted.
+        conn.execute(
+            "UPDATE providers SET name = 'My Lichess' WHERE id = 'provider-system-lichess'",
+            [],
+        )
+        .unwrap();
+        crate::db::migrate::ensure_default_game_hierarchy(&conn).expect("seed again");
+        let name: String = conn
+            .query_row(
+                "SELECT name FROM providers WHERE id = 'provider-system-lichess'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(name, "My Lichess");
     }
 
     #[test]
@@ -1932,6 +2365,9 @@ mod tests {
                 event: None,
                 site: None,
                 round: None,
+                white_elo: None,
+                black_elo: None,
+                comments: None,
                 pgn: None,
                 classification: None,
                 provider: None,
@@ -1959,8 +2395,7 @@ mod tests {
     fn pgn_import_records_classification_provider_and_memberships() {
         let conn = open_test_db();
         let club = create_collection_with_parent(&conn, "Club", None, None, None).unwrap();
-        let team =
-            create_collection_with_parent(&conn, "Team", None, None, Some(&club.id)).unwrap();
+        let team = create_collection_with_parent(&conn, "Team", None, None, None).unwrap();
         let write = GameWriteOptions {
             provider_id: Some(providers::PROVIDER_OTB.into()),
             classification: Some("otb".into()),
@@ -2015,6 +2450,31 @@ mod tests {
     }
 
     #[test]
+    fn bulk_query_provider_change_and_delete_keep_games_consistent() {
+        let conn = open_test_db();
+        let first = create_game(&conn, None, &input(GAME)).unwrap();
+        let second = create_game(&conn, None, &input(GAME)).unwrap();
+        let ids = vec![first.id.clone(), second.id.clone()];
+
+        let found = super::query_ids(&conn, &GameQueryInput::default()).unwrap();
+        assert!(found.contains(&first.id) && found.contains(&second.id));
+
+        let provider = providers::create(&conn, "Online personal", "online").unwrap();
+        assert_eq!(set_games_provider(&conn, &ids, &provider.id).unwrap(), 2);
+        for id in &ids {
+            let game = get_game(&conn, id).unwrap();
+            assert_eq!(game.provider_id, provider.id);
+            assert_eq!(game.classification, "online");
+        }
+
+        assert_eq!(delete_games(&conn, &ids).unwrap(), 2);
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM games", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
     fn nested_collection_filters_and_export_use_distinct_games() {
         let conn = open_test_db();
         let parent = create_collection_with_parent(&conn, "Club", None, None, None).unwrap();
@@ -2059,24 +2519,26 @@ mod tests {
     }
 
     #[test]
-    fn a_parent_collection_can_hold_games_and_children() {
+    fn a_folder_with_children_cannot_receive_games_directly() {
         let conn = open_test_db();
         let parent = create_collection_with_parent(&conn, "Tal's games", None, None, None).unwrap();
         let child =
             create_collection_with_parent(&conn, "Attacking games", None, None, Some(&parent.id))
                 .unwrap();
-        let direct = create_game_with_options(
-            &conn,
-            &input(GAME),
-            &GameWriteOptions {
-                provider_id: Some(providers::PROVIDER_OTB.into()),
-                classification: Some("otb".into()),
-                provider: None,
-                collection_ids: vec![parent.id.clone()],
-            },
-        )
-        .unwrap()
-        .id;
+        assert!(
+            create_game_with_options(
+                &conn,
+                &input(GAME),
+                &GameWriteOptions {
+                    provider_id: Some(providers::PROVIDER_OTB.into()),
+                    classification: Some("otb".into()),
+                    provider: None,
+                    collection_ids: vec![parent.id.clone()],
+                },
+            )
+            .is_err(),
+            "a container cannot receive games directly"
+        );
         let mut child_pgn = input(GAME);
         child_pgn.pgn = GAME.replace("e4 e5", "d4 d5");
         let nested = create_game_with_options(
@@ -2101,15 +2563,54 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            found.total, 2,
-            "parent filter includes parent and child games"
+            found.total, 1,
+            "the parent filter includes descendant games"
         );
         let ids: Vec<&str> = found.items.iter().map(|row| row.id.as_str()).collect();
-        assert!(ids.contains(&direct.as_str()));
         assert!(ids.contains(&nested.as_str()));
         assert_eq!(
-            get_game(&conn, &direct).unwrap().collection_ids,
-            vec![parent.id]
+            get_game(&conn, &nested).unwrap().collection_ids,
+            vec![child.id]
+        );
+    }
+
+    #[test]
+    fn a_destination_with_games_cannot_gain_visible_subfolders() {
+        let conn = open_test_db();
+        let destination = providers::create(&conn, "Club matches", "otb").unwrap();
+        create_collection_scoped(
+            &conn,
+            "Club matches",
+            None,
+            None,
+            None,
+            Some("otb"),
+            None,
+            Some(&destination.id),
+        )
+        .unwrap();
+        create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(destination.id.clone()),
+                ..GameWriteOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            create_collection_scoped(
+                &conn,
+                "Subfolder",
+                None,
+                None,
+                None,
+                Some("otb"),
+                None,
+                Some(&destination.id),
+            )
+            .is_err(),
+            "games must be relocated before a destination becomes a container"
         );
     }
 
@@ -2126,14 +2627,12 @@ mod tests {
                 provider_id: Some(providers::PROVIDER_OTB.into()),
                 classification: Some("otb".into()),
                 provider: None,
-                collection_ids: vec![parent.id.clone(), child.id.clone()],
+                collection_ids: vec![child.id.clone()],
             },
         )
         .unwrap()
         .id;
-        // A directly assigned game blocks deletion; children do not.
-        assert!(delete_collection(&conn, &parent.id).is_err());
-        remove_games_from_collection(&conn, &parent.id, &[game_id.clone()]).unwrap();
+        // Children alone do not block deletion of an empty parent.
         delete_collection(&conn, &parent.id).unwrap();
         assert!(get_collection(&conn, &child.id)
             .unwrap()
@@ -2217,6 +2716,9 @@ mod tests {
                 event: None,
                 site: None,
                 round: None,
+                white_elo: None,
+                black_elo: None,
+                comments: None,
                 pgn: None,
                 classification: Some("online".into()),
                 provider: Some(Some(PROVIDER_CHESSCOM.into())),
@@ -2364,6 +2866,9 @@ mod tests {
                 event: None,
                 site: None,
                 round: None,
+                white_elo: None,
+                black_elo: None,
+                comments: None,
                 pgn: None,
                 classification: Some("otb".into()),
                 provider: None,

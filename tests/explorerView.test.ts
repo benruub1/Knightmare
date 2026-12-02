@@ -594,7 +594,7 @@ test('explorer: basic filters are sent and reset the line', async () => {
 
   await h.view.refresh();
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
-  assert.ok(h.locationEl.textContent?.includes('All collections'));
+  assert.ok(h.locationEl.textContent?.includes('All folders'));
   const toggle = h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!;
   assert.ok(toggle.textContent?.includes('Club games'));
   assert.equal(toggle.dataset.state, 'empty');
@@ -647,7 +647,7 @@ test('explorer: basic filters are sent and reset the line', async () => {
   await flush();
   assert.equal(h.backend.called('db_explorer_query').length, beforeClear, 'no unfiltered query');
   assert.equal(h.clearFiltersEl.disabled, true);
-  assert.ok(h.emptyEl.textContent?.includes('Choose a PGN collection'));
+  assert.ok(h.emptyEl.textContent?.includes('Choose a PGN folder'));
   h.shell.remove();
   h.filterShell.remove();
 });
@@ -699,6 +699,24 @@ test('explorer: library lists filtered games and opens the chosen PGN', async ()
   h.filterShell.remove();
 });
 
+test('explorer: showGames loads a specific set of library games', async () => {
+  const h = harness();
+  h.backend.games = [
+    gameRow(),
+    gameRow({ id: 'g2', whiteName: 'Carol', blackName: 'Dave', result: '0-1', date: '2023.05.05' }),
+  ];
+  await h.view.refresh();
+  await h.view.onAnalysisMoved(INITIAL_FEN);
+  await h.view.showGames(['g1', 'g2']);
+  await flush();
+  assert.equal(h.gameSectionEl.hidden, false, 'the games section opens without filters');
+  assert.deepEqual(h.backend.lastGameInput?.gameIds, ['g1', 'g2']);
+  assert.deepEqual(h.backend.lastInput?.gameIds, ['g1', 'g2'], 'explorer statistics use the same games');
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
+  h.shell.remove();
+  h.filterShell.remove();
+});
+
 test('explorer: filters collapse after a change and the summary reopens them', async () => {
   const h = harness();
   h.backend.players = [player('p1', 'Alice')];
@@ -721,7 +739,7 @@ test('explorer: filters collapse after a change and the summary reopens them', a
   await flush();
   assert.equal(h.filterShell.classList.contains('is-collapsed'), false);
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
-  assert.ok(h.emptyEl.textContent?.includes('Choose a PGN collection'));
+  assert.ok(h.emptyEl.textContent?.includes('Choose a PGN folder'));
   h.shell.remove();
   h.filterShell.remove();
 });

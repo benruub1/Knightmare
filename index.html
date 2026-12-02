@@ -13,13 +13,17 @@
         <span class="site-title__name">Knightmare</span>
       </a>
       <nav class="topnav" aria-label="Sections">
-        <a class="active" data-view="analysis" href="#" aria-current="page">
-          <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="1.2" />
-            <path d="M2.2 6.07h11.6M2.2 9.93h11.6M6.07 2.2v11.6M9.93 2.2v11.6" />
-          </svg>
-          <span>Analysis</span>
-        </a>
+        <div class="topnav__group">
+          <a class="active" data-view="analysis" data-nav-group="analysis" href="#" aria-current="page" title="Analysis" aria-haspopup="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+              <circle cx="12" cy="6.7" r="3.5" />
+              <path d="M8.7 10.1h6.6c1.35 2.2 2.15 4.9 2.4 7.6H6.3c.25-2.7 1.05-5.4 2.4-7.6Z" />
+              <rect x="4.6" y="17.6" width="14.8" height="2.7" rx="1.1" />
+            </svg>
+            <span>Analysis</span>
+          </a>
+          <div class="topnav__dropdown" role="menu" aria-label="Analysis pages" data-analysis-menu></div>
+        </div>
         <div class="topnav__group">
           <a data-view="games" data-nav-group="library" href="#" title="Library" aria-haspopup="true">
             <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -81,8 +85,7 @@
       <a data-view="library" href="#">Positions</a>
     </nav>
     <main class="analyse">
-      <aside class="analyse__left" aria-label="Library filters and moves">
-        <section class="study-bar" hidden aria-label="Study editor">
+      <section class="study-bar" hidden aria-label="Study editor">
           <div class="study-bar__head">
             <button type="button" class="study-bar__back">← Studies</button>
             <span class="study-bar__title"></span>
@@ -108,9 +111,12 @@
               <button type="button" class="study-bar__clear-marks">Clear marks</button>
             </div>
           </details>
-        </section>
+      </section>
 
-        <section class="analysis-filter" aria-label="Explorer filters">
+      <div class="analyse__pages">
+        <aside class="analyse__left" data-layout-column="left" aria-label="Library filters and moves">
+          <section class="analyse__component" data-component="library" aria-label="Library">
+            <section class="analysis-filter" aria-label="Explorer filters">
           <div class="analysis-filter__head">
             <button
               type="button"
@@ -162,7 +168,7 @@
           </div>
 
           <label class="analysis-filter__field" for="explorer-location">Games from
-            <div id="explorer-location" class="explorer__location filter-dropdown" aria-label="Filter by collection"></div>
+            <div id="explorer-location" class="explorer__location filter-dropdown" aria-label="Filter by folder"></div>
           </label>
 
           <div class="analysis-filter__row">
@@ -198,23 +204,33 @@
             <div class="analysis-filter__games-empty" hidden></div>
             <button type="button" class="analysis-filter__games-more" hidden>Load more</button>
           </div>
-        </section>
+            </section>
+          </section>
 
-        <section class="analyse__moves-panel" aria-label="Move tree">
+          <section class="analyse__component" data-component="moveTree" aria-label="Move tree">
+            <section class="analyse__moves-panel" aria-label="Move tree">
           <div class="analyse__moves"></div>
           <div class="analyse__actions">
             <button type="button" class="save-position">Save</button>
           </div>
           <div class="error" role="status"></div>
-        </section>
-      </aside>
+            </section>
+          </section>
+        </aside>
 
-      <div class="analyse__board-col">
-        <div class="analyse__board-row">
-          <div class="analyse__board main-board"></div>
-          <div class="eval-gauge" aria-hidden="true"></div>
-        </div>
-        <details class="game-analysis">
+        <div class="analyse__board-col" data-layout-column="middle">
+          <section class="analyse__component" data-component="analysisBoard" aria-label="Analysis board">
+            <div class="analyse__board-row">
+          <div class="analyse__board-frame">
+            <div class="analyse__player-strip analyse__player-strip--top" hidden></div>
+            <div class="analyse__board main-board"></div>
+            <div class="analyse__player-strip analyse__player-strip--bottom" hidden></div>
+          </div>
+            <div class="eval-gauge" aria-hidden="true"></div>
+            </div>
+          </section>
+          <section class="analyse__component" data-component="gameAnalysis" aria-label="Game analysis">
+            <details class="game-analysis">
           <summary class="game-analysis__head">
             <span class="game-analysis__title">Game Analysis</span>
             <span class="game-analysis__badge" data-source="none">No evals</span>
@@ -261,42 +277,22 @@
             <div class="game-analysis__empty"></div>
             <div class="game-analysis__summary"></div>
           </div>
-        </details>
-      </div>
+            </details>
+          </section>
+        </div>
 
-      <aside class="analyse__right" aria-label="Engine and explorer">
-        <section class="analyse__engine" aria-label="Engine analysis">
-          <div class="analyse__ceval"></div>
-        </section>
+        <aside class="analyse__right" data-layout-column="right" aria-label="Engine and explorer">
+          <section class="analyse__component" data-component="engine" aria-label="Engine analysis">
+            <section class="analyse__engine" aria-label="Engine analysis">
+              <div class="analyse__ceval"></div>
+            </section>
+          </section>
 
-        <aside class="analyse__explorer explorer" aria-label="Opening explorer">
+          <section class="analyse__component" data-component="explorer" aria-label="Opening explorer">
+            <aside class="analyse__explorer explorer" aria-label="Opening explorer">
           <div class="explorer__head">
             <h2>Explorer</h2>
             <button type="button" class="explorer__reset" title="Return to the analysis position">Reset</button>
-          </div>
-          <div class="explorer__arrow-layers" role="group" aria-label="Board arrow layers">
-            <span class="explorer__arrow-label">Arrows</span>
-            <button
-              type="button"
-              class="explorer__arrow-toggle"
-              data-arrow-layer="engine"
-              aria-pressed="true"
-              title="Show engine arrows"
-            >Engine</button>
-            <button
-              type="button"
-              class="explorer__arrow-toggle"
-              data-arrow-layer="explorer"
-              aria-pressed="true"
-              title="Show explorer arrows"
-            >Explorer</button>
-            <button
-              type="button"
-              class="explorer__arrow-toggle"
-              data-arrow-layer="theory"
-              aria-pressed="false"
-              title="Show opening-theory arrows from studies (coming later)"
-            >Theory</button>
           </div>
           <div class="explorer__crumbs">
             <button type="button" class="explorer__back" title="Back one move" aria-label="Back one move" hidden>←</button>
@@ -308,8 +304,62 @@
           <ol class="explorer__moves"></ol>
           <div class="explorer__empty" hidden></div>
           <div class="explorer__error" role="alert" hidden></div>
+            </aside>
+          </section>
         </aside>
-      </aside>
+      </div>
+
+      <div class="analyse__component-store" hidden aria-hidden="true">
+        <section class="analyse__component" data-component="arrowLayers" aria-label="Arrow layers">
+          <div class="arrow-layer-selector" data-arrow-selector role="group" aria-label="Board arrow layers"></div>
+        </section>
+        <section class="analyse__component" data-component="editorBoard" aria-label="Editor board">
+          <div class="editor-board">
+            <div class="editor-board__frame">
+              <div class="editor-board__board main-board"></div>
+            </div>
+          </div>
+        </section>
+        <section class="analyse__component" data-component="positionInfo" aria-label="Position information"></section>
+        <section class="analyse__component" data-component="editorOptions" aria-label="Editor options"></section>
+        <section class="analyse__component" data-component="whitePieces" aria-label="White piece selection"></section>
+        <section class="analyse__component" data-component="blackPieces" aria-label="Black piece selection"></section>
+        <section class="analyse__component" data-component="fenIO" aria-label="FEN import and export"></section>
+      </div>
+    </main>
+    <main class="layout-editor" hidden aria-label="Analysis layout editor">
+      <div class="layout-editor__bar">
+        <div class="layout-editor__identity">
+          <span class="layout-editor__eyebrow">Layout editor</span>
+          <span class="layout-editor__page-name"></span>
+          <span class="layout-editor__dirty" hidden></span>
+        </div>
+        <div class="layout-editor__history">
+          <button type="button" data-editor-action="undo" title="Undo (Ctrl+Z)">Undo</button>
+          <button type="button" data-editor-action="redo" title="Redo (Ctrl+Y)">Redo</button>
+        </div>
+        <div class="layout-editor__actions">
+          <button type="button" data-editor-action="preview">Preview</button>
+          <button type="button" data-editor-action="reset">Reset</button>
+          <button type="button" data-editor-action="clear">Clear page</button>
+          <button type="button" data-editor-action="cancel">Cancel</button>
+          <button type="button" data-editor-action="save" class="layout-editor__save">Save changes</button>
+        </div>
+      </div>
+      <div class="layout-editor__body">
+        <aside class="layout-editor__library" aria-label="Component library">
+          <div class="layout-editor__library-head">
+            <span>Components</span>
+            <button type="button" class="layout-editor__library-toggle" title="Collapse component library" aria-label="Collapse component library">‹</button>
+          </div>
+          <div class="layout-editor__library-body"></div>
+        </aside>
+        <button type="button" class="layout-editor__library-reopen" hidden title="Show component library" aria-label="Show component library">›</button>
+        <div class="layout-editor__workspace">
+          <div class="layout-editor__grid"></div>
+        </div>
+      </div>
+      <button type="button" class="layout-editor__preview-exit" hidden>Exit preview (Esc)</button>
     </main>
     <main class="library" hidden aria-label="Position library">
       <aside class="library__side">
@@ -384,8 +434,8 @@
       </section>
       <section class="games__collections">
         <div class="games__collections-head">
-          <h2>Collections</h2>
-          <button type="button" class="games__collection-new" title="Add collection" aria-label="Add collection">+</button>
+          <h2>Folders</h2>
+          <button type="button" class="games__collection-new" title="New folder" aria-label="New folder">+</button>
         </div>
         <ul class="games__collection-list"></ul>
       </section>
@@ -393,8 +443,10 @@
         <h2>Game library</h2>
         <div class="games__browse-filters">
           <div id="games-browse-toolbar" class="games__browse-toolbar">
-            <input class="games__browse-search" type="search" placeholder="Search player names…" aria-label="Search games" />
-            <select class="games__browse-player" aria-label="Filter by player"></select>
+            <div class="games__browse-player-field">
+              <input class="games__browse-search" type="search" placeholder="Any player" aria-label="Filter by player" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" />
+              <ul class="games__player-suggestions" role="listbox" aria-label="Player suggestions" hidden></ul>
+            </div>
             <select class="games__browse-color" aria-label="Filter by color" disabled>
               <option value="">Any color</option>
               <option value="white">As White</option>
@@ -418,7 +470,8 @@
               <input class="games__browse-include-undated" type="checkbox" checked />
               Include undated
             </label>
-            <div class="games__browse-location filter-dropdown" aria-label="Filter by collection"></div>
+            <div class="games__browse-break" aria-hidden="true"></div>
+            <div class="games__browse-location filter-dropdown" aria-label="Filter by folder"></div>
             <select class="games__browse-sort" aria-label="Sort games">
               <option value="date:desc">Newest first</option>
               <option value="date:asc">Oldest first</option>
@@ -436,17 +489,19 @@
         <div class="games__browse-error" role="status"></div>
         <div class="games__browse-loading" role="status" hidden>Loading…</div>
         <div class="games__browse-status" aria-live="polite"></div>
-        <div class="games__bulk" hidden>
-          <span class="games__bulk-count"></span>
-          <select class="games__bulk-collection" aria-label="Add selected games to collection"></select>
-          <button type="button" class="games__bulk-add">Add to collection</button>
-          <button type="button" class="games__bulk-remove">Remove from collection</button>
-          <button type="button" class="games__bulk-edit">Edit selected</button>
-          <button type="button" class="games__bulk-export">Export selected</button>
+        <div class="games__selection-bar">
+          <button type="button" class="games__select-all" aria-label="Select all games">
+            Select All <span class="games__selected-count">0</span>
+          </button>
+          <div class="games__bulk" hidden>
+            <button type="button" class="games__bulk-open">Open</button>
+            <button type="button" class="games__bulk-delete">Delete</button>
+            <button type="button" class="games__bulk-edit">Edit</button>
+            <button type="button" class="games__bulk-export">Export</button>
+          </div>
         </div>
         <table class="games__browse-table">
           <colgroup>
-            <col class="games__col-select" />
             <col class="games__col-date" />
             <col class="games__col-player" />
             <col class="games__col-player" />
@@ -458,7 +513,6 @@
           </colgroup>
           <thead>
             <tr>
-              <th scope="col"><input type="checkbox" class="games__select-all" aria-label="Select all visible games" /></th>
               <th scope="col">Date</th>
               <th scope="col">White</th>
               <th scope="col">Black</th>
@@ -466,7 +520,7 @@
               <th scope="col">Event</th>
               <th scope="col">ECO</th>
               <th scope="col">Opening</th>
-              <th scope="col">Collection</th>
+              <th scope="col">Folder</th>
             </tr>
           </thead>
           <tbody class="games__browse-rows" aria-label="Games"></tbody>
@@ -480,7 +534,6 @@
         <div class="players__toolbar">
           <input class="players__search" type="search" placeholder="Search players…" aria-label="Search players" />
           <button type="button" class="players__add">Add player</button>
-          <button type="button" class="players__accounts-btn">Online accounts</button>
         </div>
         <div class="players__error" role="status"></div>
         <div class="players__loading" role="status" hidden>Loading…</div>
@@ -521,6 +574,7 @@
         <nav class="settings__nav" role="tablist" aria-orientation="vertical" aria-label="Settings sections">
           <button type="button" class="settings__tab active" id="settings-tab-board" role="tab" aria-selected="true" aria-controls="settings-panel-board" data-settings-tab="board">Board</button>
           <button type="button" class="settings__tab" id="settings-tab-display" role="tab" aria-selected="false" aria-controls="settings-panel-display" data-settings-tab="display" tabindex="-1">Display</button>
+          <button type="button" class="settings__tab" id="settings-tab-analysis" role="tab" aria-selected="false" aria-controls="settings-panel-analysis" data-settings-tab="analysis" tabindex="-1">Analysis</button>
           <button type="button" class="settings__tab" id="settings-tab-gameplay" role="tab" aria-selected="false" aria-controls="settings-panel-gameplay" data-settings-tab="gameplay" tabindex="-1">Gameplay</button>
           <button type="button" class="settings__tab" id="settings-tab-sound" role="tab" aria-selected="false" aria-controls="settings-panel-sound" data-settings-tab="sound" tabindex="-1">Sound</button>
           <button type="button" class="settings__tab" id="settings-tab-other" role="tab" aria-selected="false" aria-controls="settings-panel-other" data-settings-tab="other" tabindex="-1">Other settings</button>
@@ -601,6 +655,32 @@
               Turns off panel and control transitions. Piece animation has its own
               switch under Gameplay.
             </p>
+          </section>
+        </section>
+
+        <section class="settings__panel" id="settings-panel-analysis" role="tabpanel" aria-labelledby="settings-tab-analysis" data-settings-panel="analysis" hidden>
+          <h2 class="settings__panel-title">Analysis pages</h2>
+          <p class="settings__panel-hint">
+            Pages are the layouts available under Analysis. Add, rename or delete pages here,
+            then use Edit layout to arrange their components in the workspace editor.
+          </p>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">New page</h3>
+            <div class="analysis-template__new">
+              <button type="button" class="settings__button" data-template-new="analysis">New analysis page</button>
+              <button type="button" class="settings__button" data-template-new="editor">New board editor page</button>
+            </div>
+            <p class="settings__group-hint">
+              The permanent analysis page always keeps an analysis board. New analysis pages
+              use the analysis board; board editor pages use the free-placement editor and its
+              piece selectors.
+            </p>
+          </section>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">Your pages</h3>
+            <div class="analysis-templates" data-analysis-templates></div>
           </section>
         </section>
 

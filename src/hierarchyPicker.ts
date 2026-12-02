@@ -173,7 +173,7 @@ export function renderHierarchyPicker(
     allButton.dataset.action = 'hierarchy-all';
     const allFull = allSelected || selected.size === flattenLeaves(tree.roots).length;
     allButton.dataset.state = allFull ? 'full' : 'empty';
-    allButton.append(selectionBullet(allFull ? 'full' : 'empty'), document.createTextNode('All collections'));
+    allButton.append(selectionBullet(allFull ? 'full' : 'empty'), document.createTextNode('All folders'));
     allButton.addEventListener('click', () => {
       allSelected = !allFull;
       selected = new Set();

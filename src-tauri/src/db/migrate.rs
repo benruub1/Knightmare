@@ -651,8 +651,36 @@ UPDATE game_collections
 DELETE FROM providers WHERE id = 'provider-system-online-other';
 "#;
 
+/// Milestone 16: optional game metadata entered in the Save Game dialog.
+///
+/// Additive only. Ratings and game-level comments are nullable, so every
+/// existing game stays valid and a missing rating is distinct from a rating of
+/// zero. No existing column or association is touched.
+const V14: &str = r#"
+ALTER TABLE games ADD COLUMN white_elo INTEGER;
+ALTER TABLE games ADD COLUMN black_elo INTEGER;
+ALTER TABLE games ADD COLUMN comments TEXT;
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
-pub const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+pub const MIGRATIONS: &[&str] = &[
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14,
+];
+
+/// The fixed game-folder hierarchy. OTB and Online are the persistent
+/// classification roots; Lichess and Chess.com are the system providers nested
+/// under Online. Ids are stable, so restoring a missing row never breaks an
+/// existing game/provider association.
+pub const DEFAULT_SYSTEM_COLLECTIONS: &[(&str, &str, &str)] = &[
+    ("system-collection-otb", "OTB", "otb"),
+    ("system-collection-online", "Online", "online"),
+];
+
+pub const DEFAULT_PROVIDERS: &[(&str, &str, &str)] = &[
+    ("provider-system-otb", "OTB games", "otb"),
+    ("provider-system-lichess", "Lichess", "online"),
+    ("provider-system-chesscom", "Chess.com", "online"),
+];
 
 /// Deterministic default folders, re-inserted on every open (INSERT OR
 /// IGNORE keeps the operation idempotent and preserves user renames only if
@@ -734,6 +762,51 @@ pub fn seed_defaults(conn: &Connection) -> Result<(), String> {
             rusqlite::params![id, name, sort_order, now],
         )
         .map_err(|e| format!("cannot seed default folders: {e}"))?;
+    }
+    ensure_default_game_hierarchy(conn)?;
+    Ok(())
+}
+
+/// Ensure the default OTB / Online > Lichess, Chess.com hierarchy exists.
+///
+/// `INSERT OR IGNORE` keeps this safe to run on every open: an existing row
+/// (including one the user renamed) is never overwritten or duplicated, while a
+/// row missing because of an older database or a data repair is restored under
+/// its stable id. Existing games and folder associations therefore keep
+/// pointing at the same provider ids.
+pub fn ensure_default_game_hierarchy(conn: &Connection) -> Result<(), String> {
+    // Older intermediate schema versions do not have these tables yet (some
+    // migration tests seed at v3). There is nothing to repair there; the
+    // migrations themselves create the defaults when they run.
+    let has_table = |name: &str| -> Result<bool, String> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            rusqlite::params![name],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .map_err(|e| e.to_string())
+    };
+    if !has_table("system_collections")? || !has_table("providers")? {
+        return Ok(());
+    }
+    for (id, name, classification) in DEFAULT_SYSTEM_COLLECTIONS {
+        conn.execute(
+            "INSERT OR IGNORE INTO system_collections
+               (id, name, classification, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 1)",
+            rusqlite::params![id, name, classification],
+        )
+        .map_err(|e| format!("cannot seed default system collections: {e}"))?;
+    }
+    for (id, name, classification) in DEFAULT_PROVIDERS {
+        conn.execute(
+            "INSERT OR IGNORE INTO providers
+               (id, name, classification, is_system, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 1, 1)",
+            rusqlite::params![id, name, classification],
+        )
+        .map_err(|e| format!("cannot seed default providers: {e}"))?;
     }
     Ok(())
 }
