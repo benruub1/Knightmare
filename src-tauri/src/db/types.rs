@@ -1411,6 +1411,58 @@ impl AvailabilityStatus {
     }
 }
 
+// --------------------------------------------- user-managed engines (M17)
+
+/// Input for adding a user-managed external engine. The executable is only
+/// referenced by path; it is never copied into Knightmare's data directory.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineConfigInput {
+    pub display_name: String,
+    pub executable_path: String,
+}
+
+/// Input for editing an engine configuration. The id is required so the
+/// duplicate check can exclude the record being edited.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineConfigUpdate {
+    pub id: String,
+    pub display_name: String,
+    pub executable_path: String,
+}
+
+/// Filesystem-level availability of a configured engine. A successful path
+/// check does not prove the UCI handshake works; that is what the explicit
+/// Test action reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EngineAvailabilityStatus {
+    Available,
+    MissingFile,
+    NotExecutable,
+    NotAFile,
+    InvalidPath,
+}
+
+/// A user-managed engine record. `detected_*` values come from the executable's
+/// UCI `id` lines and are optional: an engine that reports no version is still
+/// configurable, with `version_key` = `unknown` for uniqueness.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineConfig {
+    pub id: String,
+    pub display_name: String,
+    pub executable_path: String,
+    pub detected_name: Option<String>,
+    pub detected_version: Option<String>,
+    pub detected_author: Option<String>,
+    pub availability_status: EngineAvailabilityStatus,
+    pub availability_detail: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 /// A configured engine identity. Profiles are created explicitly; nothing in
 /// this model scans for or auto-registers discovered executables.
 #[derive(Clone, Debug, Deserialize)]

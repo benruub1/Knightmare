@@ -575,6 +575,7 @@
           <button type="button" class="settings__tab active" id="settings-tab-board" role="tab" aria-selected="true" aria-controls="settings-panel-board" data-settings-tab="board">Board</button>
           <button type="button" class="settings__tab" id="settings-tab-display" role="tab" aria-selected="false" aria-controls="settings-panel-display" data-settings-tab="display" tabindex="-1">Display</button>
           <button type="button" class="settings__tab" id="settings-tab-analysis" role="tab" aria-selected="false" aria-controls="settings-panel-analysis" data-settings-tab="analysis" tabindex="-1">Analysis</button>
+          <button type="button" class="settings__tab" id="settings-tab-engines" role="tab" aria-selected="false" aria-controls="settings-panel-engines" data-settings-tab="engines" tabindex="-1">Engines</button>
           <button type="button" class="settings__tab" id="settings-tab-gameplay" role="tab" aria-selected="false" aria-controls="settings-panel-gameplay" data-settings-tab="gameplay" tabindex="-1">Gameplay</button>
           <button type="button" class="settings__tab" id="settings-tab-sound" role="tab" aria-selected="false" aria-controls="settings-panel-sound" data-settings-tab="sound" tabindex="-1">Sound</button>
           <button type="button" class="settings__tab" id="settings-tab-other" role="tab" aria-selected="false" aria-controls="settings-panel-other" data-settings-tab="other" tabindex="-1">Other settings</button>
@@ -681,6 +682,58 @@
           <section class="settings__group">
             <h3 class="settings__group-title">Your pages</h3>
             <div class="analysis-templates" data-analysis-templates></div>
+          </section>
+        </section>
+
+        <section class="settings__panel" id="settings-panel-engines" role="tabpanel" aria-labelledby="settings-tab-engines" data-settings-panel="engines" hidden>
+          <h2 class="settings__panel-title">Engines</h2>
+          <p class="settings__panel-hint">
+            Add external UCI engines and choose which one live and game analysis use.
+            Executables are referenced where they already live; Knightmare never copies,
+            bundles or downloads them.
+          </p>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">Configured engines</h3>
+            <p class="settings__group-hint">
+              A name and version identify an engine. The same name with a different
+              version, or a different name for the same executable, is allowed.
+            </p>
+            <div class="engine-list" data-engine-list></div>
+          </section>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title" data-engine-form-title>Add an engine</h3>
+            <form class="engine-form" data-engine-form autocomplete="off">
+              <input type="hidden" data-engine-id />
+              <label class="engine-form__field">
+                <span>Display name</span>
+                <input type="text" data-engine-name maxlength="120" placeholder="e.g. Stockfish 19" required />
+              </label>
+              <label class="engine-form__field">
+                <span>Executable</span>
+                <span class="engine-form__path">
+                  <input type="text" data-engine-path placeholder="Complete path to the UCI engine executable" spellcheck="false" required />
+                  <button type="button" class="settings__button" data-engine-browse>Browse…</button>
+                </span>
+                <span class="engine-form__hint">
+                  Choose the file with Browse…, or type its complete absolute path. Paths are
+                  used as-is: <code>/home/user/engines/stockfish/stockfish</code>,
+                  <code>/Users/user/engines/stockfish/stockfish</code> or
+                  <code>C:\Engines\Stockfish\stockfish.exe</code>.
+                </span>
+              </label>
+              <div class="engine-form__actions">
+                <button type="submit" class="settings__button" data-engine-save>Add engine</button>
+                <button type="button" class="settings__button" data-engine-test>Test executable</button>
+                <button type="button" class="settings__button" data-engine-cancel hidden>Cancel</button>
+              </div>
+              <p class="settings__group-hint engine-form__status" data-engine-form-status aria-live="polite"></p>
+            </form>
+            <p class="settings__group-hint">
+              Test performs a UCI handshake and reports the engine's own identification.
+              A missing or non-executable file is rejected before any process starts.
+            </p>
           </section>
         </section>
 

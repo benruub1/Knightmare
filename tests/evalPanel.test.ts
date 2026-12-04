@@ -21,6 +21,7 @@ import {
   scoreText,
   winningChances,
 } from '../src/evalPanel';
+import { setConfiguredEngines } from '../src/settings';
 
 // --- jsdom environment (must be in place before chessground touches it) ---
 // The PV hover preview board creates a real chessground instance; mirror the
@@ -746,4 +747,33 @@ test('layout-editor template shows five expanded lines and restores live state',
   rows = [...host.querySelectorAll('.pv')];
   assert.equal(rows.length, 1, 'the live snapshot is restored on exit');
   assert.equal(rows[0]!.classList.contains('pv--nowrap'), true);
+});
+
+test('refreshEngines rebuilds the engine select after configured engines change', () => {
+  const { host, panel } = makePanel();
+  const select = host.querySelector<HTMLSelectElement>('select[data-setting="engineId"]')!;
+  assert.ok(select);
+  try {
+    setConfiguredEngines([
+      {
+        id: 'engine-1',
+        label: 'TestFish 19',
+        executablePath: '/opt/testfish',
+        detectedVersion: '19',
+      },
+    ]);
+    panel.refreshEngines();
+    assert.deepEqual(
+      [...select.options].map(option => option.value),
+      ['stockfish-19', 'configured:engine-1'],
+    );
+    assert.equal(select.options[1]!.textContent, 'TestFish 19');
+  } finally {
+    setConfiguredEngines([]);
+    panel.refreshEngines();
+  }
+  assert.deepEqual(
+    [...select.options].map(option => option.value),
+    ['stockfish-19'],
+  );
 });

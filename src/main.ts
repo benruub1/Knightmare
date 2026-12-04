@@ -85,6 +85,7 @@ import { textExportDialog, textImportDialog } from './transferDialogs';
 import {
   ENGINE_REGISTRY,
   LS_KEYS,
+  DEFAULT_ENGINE_ID,
   DEFAULT_GAME_ANALYSIS_TIME_MS,
   loadAnalysisProfileId,
   loadAnalysisPanelOpen,
@@ -92,6 +93,7 @@ import {
   saveAnalysisPanelOpen,
   saveAnalysisProfileId,
   saveEngineSetting,
+  setConfiguredEngines,
   hashCapMb,
   hashSliderValues,
   loadExpandedLines,
@@ -99,6 +101,10 @@ import {
   threadsMax,
   type SystemLimits,
 } from './settings';
+import {
+  engineConfigRepository,
+  type EngineConfig,
+} from './engineConfigRepository';
 import { playMoveSound, setSoundPreferences } from './sound';
 import { mainlineNodeList } from './tree/ops';
 import type { TreeNode } from './tree/types';
@@ -930,6 +936,7 @@ gameAnalysisView = initGameAnalysisView(gameAnalysisEl, {
   onJumpPly: jumpToMainlinePly,
   onAnalyze: startGameAnalysis,
   onCancel: cancelGameAnalysis,
+  onEngineChange: engineId => void selectEngine(engineId),
   onTimeChange: movetimeMs => {
     currentPolicy = policyForTime(movetimeMs);
     renderUnified();
@@ -1240,6 +1247,21 @@ const selectEngine = async (engineId: string): Promise<void> => {
   let settingsChanged = false;
   errorEl.textContent = '';
 
+  // The configured executable is selected in the backend before any search
+  // can start. Static engines clear the override so the environment/bundled
+  // fallback remains authoritative.
+  try {
+    await engineConfigRepository.selectPath(def.executablePath ?? null);
+  } catch (error) {
+    errorEl.textContent = `Could not select ${def.label}: ${
+      error instanceof Error ? error.message : String(error)
+    }`;
+    gameAnalysisView?.setEngineId(initialSettings.engineId);
+    panel.update(engine.getState(), app?.orientation ?? 'white');
+    return;
+  }
+  if (request !== engineSelectionSeq) return;
+
   if (initialSettings.engineId !== def.id) {
     saveEngineSetting(localStorage, 'engineId', def.id);
     engine.setSettings({ engineId: def.id });
@@ -1335,6 +1357,43 @@ const loadProfiles = async (): Promise<void> => {
   }
   gameAnalysisView?.setEngineId(selectedId);
   await selectEngine(selectedId);
+};
+
+let configuredEngines: EngineConfig[] = [];
+
+const configuredEngineLabel = (engine: EngineConfig): string =>
+  engine.detectedVersion
+    ? `${engine.displayName} ${engine.detectedVersion}`
+    : `${engine.displayName} (version unknown)`;
+
+/** Load the user-managed engine list and splice it into the shared registry.
+ *  A persisted configured selection that no longer exists falls back to the
+ *  built-in default rather than leaving analysis pointed at nothing. */
+const refreshConfiguredEngines = async (): Promise<void> => {
+  try {
+    configuredEngines = await engineConfigRepository.list();
+  } catch (error) {
+    console.error('Could not load configured engines', error);
+    return;
+  }
+  setConfiguredEngines(
+    configuredEngines.map(engine => ({
+      id: engine.id,
+      label: configuredEngineLabel(engine),
+      executablePath: engine.executablePath,
+      detectedVersion: engine.detectedVersion,
+    })),
+  );
+  panel.refreshEngines();
+  gameAnalysisView?.refreshEngines();
+  void settingsView?.refreshEngines();
+
+  const current = engine.getState().settings.engineId;
+  if (ENGINE_REGISTRY.some(def => def.id === current)) {
+    gameAnalysisView?.setEngineId(current);
+    return;
+  }
+  await selectEngine(DEFAULT_ENGINE_ID);
 };
 
 void onAnalysisEvent(event => {
@@ -1849,6 +1908,14 @@ document.addEventListener('fullscreenchange', () => {
   if (preferences.fullscreen !== actual) updatePreference({ fullscreen: actual });
 });
 
+/** Open the native executable picker through the backend.
+ *
+ * Both transports expose `engine_browse`: the Tauri IPC handler and the web
+ * bridge call the same Rust command, which owns the dialog plugin. A null
+ * result means the user cancelled; a rejected promise means the picker could
+ * not be opened, so callers can tell the two apart. */
+const pickEngineExecutable = (): Promise<string | null> => engineConfigRepository.browse();
+
 settingsView = initSettingsView(
   settingsEl,
   {
@@ -1873,6 +1940,17 @@ settingsView = initSettingsView(
         pagesController?.reorderTemplate(id, toIndex);
       },
       editLayout: id => openLayoutEditor(id),
+    },
+    engines: {
+      list: () => engineConfigRepository.list(),
+      create: input => engineConfigRepository.create(input),
+      update: input => engineConfigRepository.update(input),
+      remove: id => engineConfigRepository.remove(id),
+      test: path => engineConfigRepository.probe(path),
+      browse: pickEngineExecutable,
+      select: engineId => selectEngine(engineId),
+      selectedEngineId: () => engine.getState().settings.engineId,
+      onChanged: refreshConfiguredEngines,
     },
   },
   preferences,
@@ -2119,6 +2197,7 @@ redraw();
 // Live analysis is an explicit opt-in and starts OFF on every launch. The
 // engine listener is attached before profiles load so no live events are lost.
 void engine.init().then(async () => {
+  await refreshConfiguredEngines();
   await loadProfiles();
   refreshTheory();
   panel.update(engine.getState(), app.orientation);

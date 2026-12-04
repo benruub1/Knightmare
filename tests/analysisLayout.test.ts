@@ -211,7 +211,15 @@ test('notation contrast follows the square it sits on, in both orientations', ()
 
 test('the settings view offers the required sections, Board first', () => {
   const order = [...html.matchAll(/data-settings-tab="([a-z]+)"/g)].map(match => match[1]);
-  assert.deepEqual(order, ['board', 'display', 'analysis', 'gameplay', 'sound', 'other']);
+  assert.deepEqual(order, [
+    'board',
+    'display',
+    'analysis',
+    'engines',
+    'gameplay',
+    'sound',
+    'other',
+  ]);
   assert.match(html, /<main class="settings" hidden aria-label="Settings">/);
   assert.match(html, /data-view="settings"/, 'reachable from the main navigation bar');
   for (const pref of [

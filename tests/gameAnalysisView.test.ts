@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 
 import { buildGameAnalysis, type EvalPoint } from '../src/gameAnalysis';
 import { initGameAnalysisView } from '../src/gameAnalysisView';
-import { ENGINE_REGISTRY } from '../src/settings';
+import { ENGINE_REGISTRY, setConfiguredEngines } from '../src/settings';
 
 const dom = new JSDOM('<!doctype html><body></body>', { pretendToBeVisual: true, url: 'http://localhost/' });
 const doc = dom.window.document;
@@ -668,4 +668,42 @@ test('variation selection keeps the graph marker on the mainline branch point', 
   assert.equal(mainline.classList.contains('game-analysis__current--variation'), false);
   const mainlinePoint = el.querySelector<SVGCircleElement>('.game-analysis__point[data-ply="2"]')!;
   assert.equal(mainline.getAttribute('x1'), mainlinePoint.getAttribute('cx'));
+});
+
+test('refreshEngines exposes configured engines and preserves the selection', () => {
+  const el = host();
+  const changes: string[] = [];
+  const view = initGameAnalysisView(el, {
+    onJumpPly: () => {},
+    onEngineChange: id => changes.push(id),
+  });
+  const select = el.querySelector<HTMLSelectElement>('.game-analysis__profile')!;
+  try {
+    setConfiguredEngines([
+      {
+        id: 'engine-1',
+        label: 'TestFish 19',
+        executablePath: '/opt/testfish',
+        detectedVersion: '19',
+      },
+    ]);
+    view.refreshEngines();
+    assert.deepEqual(
+      [...select.options].map(option => option.value),
+      ['stockfish-19', 'configured:engine-1'],
+    );
+    select.value = 'configured:engine-1';
+    select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    assert.deepEqual(changes, ['configured:engine-1']);
+    view.setEngineId('stockfish-19');
+    view.refreshEngines();
+    assert.equal(select.value, 'stockfish-19', 'a still-present selection survives a refresh');
+  } finally {
+    setConfiguredEngines([]);
+    view.refreshEngines();
+  }
+  assert.deepEqual(
+    [...select.options].map(option => option.value),
+    ['stockfish-19'],
+  );
 });

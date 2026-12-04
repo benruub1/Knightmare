@@ -15,16 +15,55 @@ export interface EngineDef {
   label: string;
   /** Engine family used by game analysis to reuse compatible profiles. */
   engineType: 'stockfish' | 'lc0' | 'custom';
+  /** Configured engines only: the executable this selection must spawn. */
+  executablePath?: string;
+  /** Configured engines only: detected version, or null when unknown. */
+  detectedVersion?: string | null;
 }
 
-/** Central registry. Register future engines here; the UI renders from it. */
-export const ENGINE_REGISTRY: readonly EngineDef[] = [
+/** User-managed engines are stored in the database; their ids are namespaced
+ *  so they can never collide with the built-in registry. */
+export const CONFIGURED_ENGINE_PREFIX = 'configured:';
+
+export const isConfiguredEngineId = (id: string): boolean =>
+  id.startsWith(CONFIGURED_ENGINE_PREFIX);
+
+/** Central registry. Built-ins live here permanently; configured engines are
+ *  spliced in after the database list loads. */
+const registry: EngineDef[] = [
   { id: 'stockfish-19', label: 'Stockfish 19', engineType: 'stockfish' },
 ];
 
+export const ENGINE_REGISTRY: readonly EngineDef[] = registry;
+
 export const DEFAULT_ENGINE_ID = 'stockfish-19';
 
-export const isEngineId = (id: string): boolean => ENGINE_REGISTRY.some(e => e.id === id);
+export const isEngineId = (id: string): boolean =>
+  isConfiguredEngineId(id) || registry.some(e => e.id === id);
+
+export interface ConfiguredEngineDef {
+  id: string;
+  label: string;
+  executablePath: string;
+  detectedVersion?: string | null;
+}
+
+/** Replace every configured entry while leaving built-ins untouched. */
+export function setConfiguredEngines(engines: readonly ConfiguredEngineDef[]): void {
+  const builtins = registry.filter(engine => !isConfiguredEngineId(engine.id));
+  registry.splice(
+    0,
+    registry.length,
+    ...builtins,
+    ...engines.map(engine => ({
+      id: `${CONFIGURED_ENGINE_PREFIX}${engine.id}`,
+      label: engine.label,
+      engineType: 'custom' as const,
+      executablePath: engine.executablePath,
+      detectedVersion: engine.detectedVersion ?? null,
+    })),
+  );
+}
 
 // ------------------------------------------------------------- search time
 

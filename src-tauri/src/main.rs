@@ -39,6 +39,7 @@ fn main() {
         eprintln!("[knightmare] audio: PULSE_SERVER already set ({existing}); leaving unchanged");
     }
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(engine::EngineState::default()))
         .setup(|app| {
             // Open (or create) the library database in the app data
@@ -84,6 +85,9 @@ fn main() {
             engine::engine_restart,
             engine::engine_quit,
             engine::engine_identity,
+            engine::engine_select_path,
+            engine::engine_browse,
+            engine::engine_probe,
             engine::system_info,
             db::db_info,
             db::db_folder_create,
@@ -159,6 +163,12 @@ fn main() {
             db::db_engine_profile_update_metadata,
             db::db_engine_profile_check,
             db::db_engine_profile_observe,
+            db::db_engine_list,
+            db::db_engine_get,
+            db::db_engine_create,
+            db::db_engine_update,
+            db::db_engine_delete,
+            db::db_engine_check,
             db::db_analysis_dataset_create,
             db::db_analysis_dataset_get,
             db::db_analysis_dataset_list,

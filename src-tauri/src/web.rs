@@ -760,6 +760,28 @@ fn dispatch_command(
             observation: db::EngineObservation,
         }),
 
+        // ----------------------------------------------- user engines
+        "db_engine_list" => to_value(db::db_engine_list(db.clone())),
+        "db_engine_get" => {
+            call!(args, db::db_engine_get, (db.clone(),), { id: String })
+        }
+        "db_engine_create" => {
+            call!(args, db::db_engine_create, (db.clone(),), {
+                input: db::EngineConfigInput,
+            })
+        }
+        "db_engine_update" => {
+            call!(args, db::db_engine_update, (db.clone(),), {
+                input: db::EngineConfigUpdate,
+            })
+        }
+        "db_engine_delete" => {
+            call!(args, db::db_engine_delete, (db.clone(),), { id: String })
+        }
+        "db_engine_check" => {
+            call!(args, db::db_engine_check, (db.clone(),), { id: String })
+        }
+
         // ----------------------------------------------- analysis datasets
         "db_analysis_dataset_create" => {
             call!(args, db::db_analysis_dataset_create, (db.clone(),), {
@@ -980,6 +1002,24 @@ fn dispatch_command(
                 #[serde(default)] expected_path: Option<String>,
             })
         }
+        "engine_select_path" => call!(args, engine::engine_select_path, (engine.clone(),), {
+            #[serde(default)] path: Option<String>,
+        }),
+        "engine_browse" => {
+            let app = app
+                .cloned()
+                .ok_or_else(|| "engine commands need a running app".to_string())?;
+            to_value(engine::browse_engine_executable(&app))
+        }
+        "engine_probe" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                path: String,
+            }
+            let parsed: Args = serde_json::from_value(args).map_err(|error| error.to_string())?;
+            to_value(engine::engine_probe(parsed.path))
+        }
 
         other => Err(format!("unknown command: {other}")),
     }
@@ -1131,6 +1171,10 @@ mod tests {
         let engine = EngineHandle::new(Arc::new(EngineState::default()));
         let error = dispatch_command(None, &db, &engine, "engine_analyse", json!({}))
             .expect_err("engine commands need the app");
+        assert!(error.contains("running app"), "unexpected error: {error}");
+
+        let error = dispatch_command(None, &db, &engine, "engine_browse", json!({}))
+            .expect_err("the picker needs the app");
         assert!(error.contains("running app"), "unexpected error: {error}");
     }
 

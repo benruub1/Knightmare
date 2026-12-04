@@ -13,6 +13,14 @@ import {
 } from './prefs';
 import { canDeletePage, type AnalysisPage, type PageKind } from './layout/layoutModel';
 import { previewSound } from './sound';
+import { confirmDialog } from './dialogs';
+import { CONFIGURED_ENGINE_PREFIX } from './settings';
+import type {
+  EngineConfig,
+  EngineConfigInput,
+  EngineConfigUpdate,
+  EngineProbe,
+} from './engineConfigRepository';
 
 /**
  * Template management is owned by AnalysisPagesController. Settings renders
@@ -31,6 +39,22 @@ export interface AnalysisTemplateHandlers {
   editLayout: (id: string) => void;
 }
 
+export interface EngineSettingsHandlers {
+  list: () => Promise<EngineConfig[]>;
+  create: (input: EngineConfigInput) => Promise<EngineConfig>;
+  update: (input: EngineConfigUpdate) => Promise<EngineConfig>;
+  remove: (id: string) => Promise<void>;
+  test: (path: string) => Promise<EngineProbe>;
+  /** Native file picker; null when the user cancels or it is unavailable. */
+  browse: () => Promise<string | null>;
+  /** Select a configured engine for analysis, or the default built-in. */
+  select: (engineId: string) => Promise<void> | void;
+  /** The engine id currently stored in engine settings. */
+  selectedEngineId: () => string;
+  /** Called after create/update/remove so the registry and selectors refresh. */
+  onChanged: () => Promise<void> | void;
+}
+
 export interface SettingsHandlers {
   /** A preference changed in the UI. */
   onChange: (patch: Partial<AppPreferences>) => void;
@@ -40,6 +64,8 @@ export interface SettingsHandlers {
   onReset: () => void;
   /** Analysis template management (Settings → Analysis). */
   templates?: AnalysisTemplateHandlers;
+  /** External UCI engine management (Settings → Engines). */
+  engines?: EngineSettingsHandlers;
 }
 
 export interface SettingsView {
@@ -47,11 +73,13 @@ export interface SettingsView {
   update: (prefs: AppPreferences) => void;
   /** Re-render the template list after an external page change. */
   updateTemplates: () => void;
+  /** Re-read the configured engine list after an external change. */
+  refreshEngines: () => Promise<void>;
   /** Return to Options → Analysis (used after closing the layout editor). */
   openTemplates: () => void;
 }
 
-const TAB_ORDER = ['board', 'display', 'analysis', 'gameplay', 'sound', 'other'] as const;
+const TAB_ORDER = ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other'] as const;
 type TabId = (typeof TAB_ORDER)[number];
 
 /** Board and piece tiles are buttons with aria-pressed, so the selected one
@@ -453,6 +481,318 @@ export const initSettingsView = (
     });
   }
 
+  // --- external engines -----------------------------------------------
+  const engineList = root.querySelector<HTMLElement>('[data-engine-list]');
+  const engineForm = root.querySelector<HTMLFormElement>('[data-engine-form]');
+  const engineIdInput = root.querySelector<HTMLInputElement>('[data-engine-id]');
+  const engineNameInput = root.querySelector<HTMLInputElement>('[data-engine-name]');
+  const enginePathInput = root.querySelector<HTMLInputElement>('[data-engine-path]');
+  const engineBrowse = root.querySelector<HTMLButtonElement>('[data-engine-browse]');
+  const engineTest = root.querySelector<HTMLButtonElement>('[data-engine-test]');
+  const engineSave = root.querySelector<HTMLButtonElement>('[data-engine-save]');
+  const engineCancel = root.querySelector<HTMLButtonElement>('[data-engine-cancel]');
+  const engineFormTitle = root.querySelector<HTMLElement>('[data-engine-form-title]');
+  const engineFormStatus = root.querySelector<HTMLElement>('[data-engine-form-status]');
+  const engineHandlers = handlers.engines;
+
+  const availabilityLabel = (engine: EngineConfig): string => {
+    switch (engine.availabilityStatus) {
+      case 'available':
+        return 'Executable found';
+      case 'missing-file':
+        return 'Executable missing';
+      case 'not-executable':
+        return 'File is not executable';
+      case 'not-a-file':
+        return 'Path is not a file';
+      case 'invalid-path':
+        return 'Path is not absolute';
+    }
+  };
+
+  const setFormStatus = (text: string, state: 'info' | 'error' | 'ok' = 'info'): void => {
+    if (!engineFormStatus) return;
+    engineFormStatus.textContent = text;
+    engineFormStatus.dataset.state = state;
+  };
+
+  const resetEngineForm = (): void => {
+    if (engineIdInput) engineIdInput.value = '';
+    if (engineNameInput) engineNameInput.value = '';
+    if (enginePathInput) enginePathInput.value = '';
+    if (engineFormTitle) engineFormTitle.textContent = 'Add an engine';
+    if (engineSave) engineSave.textContent = 'Add engine';
+    if (engineCancel) engineCancel.hidden = true;
+    setFormStatus('');
+  };
+
+  let engineCache: readonly EngineConfig[] = [];
+
+  const renderEngineList = (engines: readonly EngineConfig[]): void => {
+    if (!engineList) return;
+    engineCache = engines;
+    const doc = root.ownerDocument;
+    const selectedId = engineHandlers?.selectedEngineId() ?? '';
+    engineList.replaceChildren();
+    if (engines.length === 0) {
+      const empty = doc.createElement('p');
+      empty.className = 'settings__group-hint';
+      empty.textContent = 'No external engines configured yet.';
+      engineList.append(empty);
+      return;
+    }
+    for (const engine of engines) {
+      const row = doc.createElement('div');
+      row.className = 'engine-row';
+      row.dataset.engineId = engine.id;
+      const configuredId = `${CONFIGURED_ENGINE_PREFIX}${engine.id}`;
+      row.classList.toggle('is-selected', configuredId === selectedId);
+
+      const main = doc.createElement('div');
+      main.className = 'engine-row__main';
+      const head = doc.createElement('div');
+      head.className = 'engine-row__head';
+      const name = doc.createElement('span');
+      name.className = 'engine-row__name';
+      name.textContent = engine.displayName;
+      const version = doc.createElement('span');
+      version.className = 'engine-row__version';
+      version.textContent = engine.detectedVersion ?? 'version unknown';
+      head.append(name, version);
+      if (configuredId === selectedId) {
+        const badge = doc.createElement('span');
+        badge.className = 'engine-row__selected';
+        badge.textContent = 'Selected';
+        head.append(badge);
+      }
+
+      const meta = doc.createElement('div');
+      meta.className = 'engine-row__meta';
+      const author = engine.detectedAuthor ?? 'author unknown';
+      const detected = engine.detectedName ?? 'identification unavailable';
+      meta.textContent = `${detected} · ${author}`;
+
+      const path = doc.createElement('code');
+      path.className = 'engine-row__path';
+      path.textContent = engine.executablePath;
+      path.title = engine.executablePath;
+
+      const availability = doc.createElement('div');
+      availability.className = `engine-row__availability engine-row__availability--${engine.availabilityStatus}`;
+      availability.textContent = availabilityLabel(engine);
+      if (engine.availabilityDetail) availability.title = engine.availabilityDetail;
+
+      const status = doc.createElement('div');
+      status.className = 'engine-row__status';
+      status.dataset.engineStatus = '';
+      status.setAttribute('aria-live', 'polite');
+
+      main.append(head, meta, path, availability, status);
+
+      const actions = doc.createElement('div');
+      actions.className = 'engine-row__actions';
+      const action = (name: string, label: string, kind = ''): HTMLButtonElement => {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.className = `settings__button engine-row__action${kind ? ` settings__button--${kind}` : ''}`;
+        button.dataset.engineAction = name;
+        button.textContent = label;
+        return button;
+      };
+      actions.append(
+        action('test', 'Test'),
+        action('select', 'Use for analysis'),
+        action('edit', 'Edit'),
+        action('remove', 'Remove', 'danger'),
+      );
+
+      row.append(main, actions);
+      engineList.append(row);
+    }
+  };
+
+  const loadEngines = async (): Promise<void> => {
+    if (!engineHandlers) return;
+    try {
+      renderEngineList(await engineHandlers.list());
+    } catch (error) {
+      if (engineList) {
+        engineList.replaceChildren();
+        const message = root.ownerDocument.createElement('p');
+        message.className = 'settings__group-hint settings__group-hint--error';
+        message.textContent = `Could not load engines: ${String(error)}`;
+        engineList.append(message);
+      }
+    }
+  };
+
+  if (engineHandlers) {
+    resetEngineForm();
+    void loadEngines();
+
+    engineBrowse?.addEventListener('click', () => {
+      if (!engineBrowse) return;
+      void (async () => {
+        const label = engineBrowse.textContent || 'Browse…';
+        engineBrowse.disabled = true;
+        engineBrowse.textContent = 'Opening…';
+        setFormStatus('Opening the file picker…', 'info');
+        try {
+          const picked = await engineHandlers.browse();
+          if (picked) {
+            // The picker result is passed on exactly as returned; never rewrite
+            // path separators for a different platform.
+            if (enginePathInput) enginePathInput.value = picked;
+            setFormStatus(`Selected ${picked}`, 'info');
+          } else {
+            setFormStatus(
+              'No file selected. You can still type a complete absolute path.',
+              'info',
+            );
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          setFormStatus(`Could not open the file browser: ${message}`, 'error');
+        } finally {
+          engineBrowse.disabled = false;
+          engineBrowse.textContent = label;
+        }
+      })();
+    });
+
+    const testPath = async (rawPath: string, statusEl: HTMLElement | null): Promise<void> => {
+      const path = rawPath.trim();
+      const report = (text: string, state: 'info' | 'error' | 'ok'): void => {
+        if (statusEl) {
+          statusEl.textContent = text;
+          statusEl.dataset.state = state;
+        } else {
+          setFormStatus(text, state);
+        }
+      };
+      if (!path) {
+        report('Choose an engine executable first.', 'error');
+        return;
+      }
+      report('Testing engine…', 'info');
+      try {
+        const probe = await engineHandlers.test(path);
+        const version = probe.version ?? 'version unknown';
+        const name = probe.name ?? 'name unknown';
+        const author = probe.author ? ` by ${probe.author}` : '';
+        report(`UCI handshake OK — ${name} (${version})${author}`, 'ok');
+      } catch (error) {
+        report(`Engine test failed: ${String(error)}`, 'error');
+      }
+    };
+
+    engineTest?.addEventListener('click', () => {
+      void testPath(enginePathInput?.value ?? '', null);
+    });
+
+    engineCancel?.addEventListener('click', resetEngineForm);
+
+    engineForm?.addEventListener('submit', event => {
+      event.preventDefault();
+      const displayName = engineNameInput?.value.trim() ?? '';
+      const executablePath = enginePathInput?.value.trim() ?? '';
+      if (!displayName) {
+        setFormStatus('Enter a display name for the engine.', 'error');
+        engineNameInput?.focus();
+        return;
+      }
+      if (!executablePath) {
+        setFormStatus('Choose the engine executable.', 'error');
+        enginePathInput?.focus();
+        return;
+      }
+      const id = engineIdInput?.value ?? '';
+      if (engineSave) engineSave.disabled = true;
+      setFormStatus(id ? 'Saving changes…' : 'Adding engine…', 'info');
+      void (async () => {
+        try {
+          if (id) {
+            await engineHandlers.update({ id, displayName, executablePath });
+          } else {
+            await engineHandlers.create({ displayName, executablePath });
+          }
+          resetEngineForm();
+          setFormStatus(id ? 'Engine updated.' : 'Engine added.', 'ok');
+          await loadEngines();
+          await engineHandlers.onChanged();
+        } catch (error) {
+          setFormStatus(String(error), 'error');
+        } finally {
+          if (engineSave) engineSave.disabled = false;
+        }
+      })();
+    });
+
+    engineList?.addEventListener('click', event => {
+      const button = (event.target as Element | null)?.closest<HTMLButtonElement>(
+        '[data-engine-action]',
+      );
+      const row = button?.closest<HTMLElement>('[data-engine-id]');
+      const id = row?.dataset.engineId;
+      if (!button || !row || !id) return;
+      const status = row.querySelector<HTMLElement>('[data-engine-status]');
+      const engine = engineCache.find(item => item.id === id);
+      const action = button.dataset.engineAction;
+      if (action === 'test') {
+        const path = engine?.executablePath ?? '';
+        void testPath(path, status);
+        return;
+      }
+      if (action === 'select') {
+        void (async () => {
+          try {
+            await engineHandlers.select(`${CONFIGURED_ENGINE_PREFIX}${id}`);
+            await loadEngines();
+          } catch (error) {
+            if (status) {
+              status.textContent = String(error);
+              status.dataset.state = 'error';
+            }
+          }
+        })();
+        return;
+      }
+      if (action === 'edit' && engine) {
+        if (engineIdInput) engineIdInput.value = engine.id;
+        if (engineNameInput) engineNameInput.value = engine.displayName;
+        if (enginePathInput) enginePathInput.value = engine.executablePath;
+        if (engineFormTitle) engineFormTitle.textContent = 'Edit engine';
+        if (engineSave) engineSave.textContent = 'Save changes';
+        if (engineCancel) engineCancel.hidden = false;
+        setFormStatus('Changing the executable reruns identification.', 'info');
+        if (typeof engineForm?.scrollIntoView === 'function') {
+          engineForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        engineNameInput?.focus();
+        return;
+      }
+      if (action === 'remove' && engine) {
+        void (async () => {
+          const confirmed = await confirmDialog(
+            `Remove “${engine.displayName}” from Knightmare? The executable file is not deleted.`,
+            'Remove engine',
+          );
+          if (!confirmed) return;
+          try {
+            await engineHandlers.remove(engine.id);
+            await loadEngines();
+            await engineHandlers.onChanged();
+          } catch (error) {
+            if (status) {
+              status.textContent = String(error);
+              status.dataset.state = 'error';
+            }
+          }
+        })();
+      }
+    });
+  }
+
   // --- state reflection ----------------------------------------------
   const update = (prefs: AppPreferences): void => {
     for (const button of themeGrid.querySelectorAll<HTMLButtonElement>('[data-theme]')) {
@@ -483,6 +823,7 @@ export const initSettingsView = (
   return {
     update,
     updateTemplates: renderTemplatesView,
+    refreshEngines: loadEngines,
     openTemplates: () => selectTab('analysis'),
   };
 };

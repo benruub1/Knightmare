@@ -42,6 +42,7 @@
 mod analysis_datasets;
 mod collections;
 mod engine_profiles;
+mod engines;
 mod explorer;
 pub(crate) mod folder_ops;
 mod folders;
@@ -1584,6 +1585,41 @@ pub fn db_engine_profile_observe(
     state.with(|conn| engine_profiles::observe(conn, &id, &observation))
 }
 
+// --------------------------------------------------- user-managed engines
+
+#[tauri::command]
+pub fn db_engine_list(state: DbHandle) -> Result<Vec<EngineConfig>, String> {
+    state.with(engines::list)
+}
+
+#[tauri::command]
+pub fn db_engine_get(state: DbHandle, id: String) -> Result<EngineConfig, String> {
+    state.with(|conn| engines::get(conn, &id))
+}
+
+#[tauri::command]
+pub fn db_engine_create(state: DbHandle, input: EngineConfigInput) -> Result<EngineConfig, String> {
+    state.with(|conn| engines::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn db_engine_update(
+    state: DbHandle,
+    input: EngineConfigUpdate,
+) -> Result<EngineConfig, String> {
+    state.with(|conn| engines::update(conn, &input))
+}
+
+#[tauri::command]
+pub fn db_engine_delete(state: DbHandle, id: String) -> Result<(), String> {
+    state.with(|conn| engines::delete(conn, &id))
+}
+
+#[tauri::command]
+pub fn db_engine_check(state: DbHandle, id: String) -> Result<EngineConfig, String> {
+    state.with(|conn| engines::check(conn, &id))
+}
+
 // ------------------------------------------------------ analysis datasets
 
 #[tauri::command]
@@ -1979,6 +2015,9 @@ mod tests {
             ".backup-v10",
             ".backup-v11",
             ".backup-v12",
+            ".backup-v13",
+            ".backup-v14",
+            ".backup-v15",
         ] {
             let mut os = path.as_os_str().to_owned();
             os.push(suffix);
@@ -2881,8 +2920,8 @@ mod tests {
             conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
             conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
             migrate::run_migrations(&conn, &path, migrate::MIGRATIONS).expect("v14");
-            let (white_elo, black_elo, comments): (Option<i64>, Option<i64>, Option<String>) =
-                conn.query_row(
+            let (white_elo, black_elo, comments): (Option<i64>, Option<i64>, Option<String>) = conn
+                .query_row(
                     "SELECT white_elo, black_elo, comments FROM games WHERE id = 'g-legacy'",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -2899,13 +2938,70 @@ mod tests {
             )
             .expect("write metadata");
             let pgn: String = conn
-                .query_row("SELECT pgn FROM games WHERE id = 'g-legacy'", [], |row| row.get(0))
+                .query_row("SELECT pgn FROM games WHERE id = 'g-legacy'", [], |row| {
+                    row.get(0)
+                })
                 .unwrap();
             assert_eq!(pgn, "1. e4 1-0");
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                14
+                15
+            );
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn v14_database_migrates_to_v15_with_the_engine_registry() {
+        let path = temp_path("v14-to-v15");
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, &migrate::MIGRATIONS[..14]).expect("v14");
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification, created_at, modified_at)
+                 VALUES ('g-legacy', '1. e4 1-0', 'provider-system-otb', 'otb', 1, 1)",
+                [],
+            )
+            .expect("legacy game");
+        }
+        {
+            let conn = Connection::open(&path).expect("reopen");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_app_migrations(&conn, &path).expect("v15");
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                15
+            );
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM engines", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(count, 0, "the new registry starts empty");
+            let pgn: String = conn
+                .query_row("SELECT pgn FROM games WHERE id = 'g-legacy'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(pgn, "1. e4 1-0", "existing library data is untouched");
+
+            let insert = |id: &str| {
+                conn.execute(
+                    "INSERT INTO engines
+                       (id, display_name, name_norm, executable_path, version_key, created_at, updated_at)
+                     VALUES (?1, 'TestFish', 'testfish', '/opt/testfish', '19', 1, 1)",
+                    rusqlite::params![id],
+                )
+            };
+            insert("e1").expect("first engine");
+            let duplicate = insert("e2").expect_err("name+version must be unique");
+            assert!(
+                duplicate.to_string().contains("UNIQUE constraint failed"),
+                "{duplicate}"
             );
         }
         cleanup(&path);

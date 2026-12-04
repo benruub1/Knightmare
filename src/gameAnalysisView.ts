@@ -61,6 +61,8 @@ export interface GameAnalysisView {
   setGraphVisible: (visible: boolean) => void;
   setAnalyzeAvailability: (available: boolean, reason?: string) => void;
   setEngineId: (engineId: string) => void;
+  /** Rebuild the engine select after configured engines change. */
+  refreshEngines: () => void;
   setLiveEnabled: (enabled: boolean) => void;
 }
 
@@ -245,15 +247,22 @@ export const initGameAnalysisView = (
   let hoveredMarker: Element | undefined;
   let seq = 0;
 
-  engineEl.replaceChildren();
-  for (const def of ENGINE_REGISTRY) {
-    const option = document.createElement('option');
-    option.value = def.id;
-    option.textContent = def.label;
-    engineEl.append(option);
-  }
-  engineEl.value = ENGINE_REGISTRY[0]?.id ?? '';
-  engineEl.disabled = ENGINE_REGISTRY.length === 0;
+  const renderEngineOptions = (): void => {
+    const current = engineEl.value;
+    engineEl.replaceChildren();
+    for (const def of ENGINE_REGISTRY) {
+      const option = document.createElement('option');
+      option.value = def.id;
+      option.textContent = def.label;
+      engineEl.append(option);
+    }
+    const wanted = ENGINE_REGISTRY.some(def => def.id === current)
+      ? current
+      : (ENGINE_REGISTRY[0]?.id ?? '');
+    if (wanted) engineEl.value = wanted;
+    engineEl.disabled = ENGINE_REGISTRY.length === 0;
+  };
+  renderEngineOptions();
   engineEl.addEventListener('change', () => {
     options.onEngineChange?.(engineEl.value);
   });
@@ -628,6 +637,9 @@ export const initGameAnalysisView = (
       if ([...engineEl.options].some(option => option.value === engineId)) {
         engineEl.value = engineId;
       }
+    },
+    refreshEngines() {
+      renderEngineOptions();
     },
     setLiveEnabled(enabled) {
       liveEnabled = enabled;

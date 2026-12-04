@@ -662,9 +662,33 @@ ALTER TABLE games ADD COLUMN black_elo INTEGER;
 ALTER TABLE games ADD COLUMN comments TEXT;
 "#;
 
+/// Milestone 17: user-managed external UCI engines.
+///
+/// A configuration is a display name plus an absolute executable path. The
+/// executable is never copied into the database or the installation. The
+/// detected identification is cached for display and for the name+version
+/// uniqueness rule; `version_key` is the normalized comparison value and is
+/// `unknown` when no reliable version could be detected. The unique index is
+/// the backend enforcement behind the explicit duplicate check.
+const V15: &str = r#"
+CREATE TABLE engines (
+  id              TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  display_name    TEXT NOT NULL CHECK (length(trim(display_name)) > 0),
+  name_norm       TEXT NOT NULL CHECK (length(trim(name_norm)) > 0),
+  executable_path TEXT NOT NULL CHECK (length(trim(executable_path)) > 0),
+  detected_name   TEXT,
+  detected_version TEXT,
+  detected_author TEXT,
+  version_key     TEXT NOT NULL CHECK (length(trim(version_key)) > 0),
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX engines_name_version_idx ON engines(name_norm, version_key);
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

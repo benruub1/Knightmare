@@ -11,11 +11,13 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::handle::EngineHandle;
 
@@ -31,6 +33,13 @@ const QUIT_WAIT: Duration = Duration::from_millis(1000);
 /// closed, before sending SIGKILL. A healthy engine exits almost immediately;
 /// a hung one must not hold the UI hostage.
 const RESTART_WAIT: Duration = Duration::from_millis(400);
+/// How long a standalone identification probe waits for `uciok` before it
+/// gives up. An engine that cannot complete the handshake is reported as an
+/// error; it is never left running.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the probe lets a cooperative engine exit after `quit` before it
+/// sends a hard kill.
+const PROBE_EXIT_WAIT: Duration = Duration::from_millis(500);
 
 /// Stockfish binaries, relative to the repository root, for the host
 /// platform. The upstream release assets are named
@@ -304,6 +313,242 @@ pub fn resolve_engine_path_from(app: Option<&AppHandle>) -> PathBuf {
     fallback.unwrap_or_else(|| PathBuf::from("stockfish"))
 }
 
+/// Identification reported by a standalone UCI probe.
+///
+/// `version` is extracted from the trailing version-like token of `id name`
+/// (for example `Stockfish 19`, `Lc0 v0.31.1`, `Komodo Dragon 3.3`). When the
+/// name carries no such token the version is `None`; callers must represent
+/// that as explicitly unknown rather than inventing a number.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineProbe {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub author: Option<String>,
+}
+
+/// An example of a complete absolute executable path for this platform.
+///
+/// The picker returns paths in the host platform's native form. These examples
+/// make the error messages concrete without ever rewriting a user's input.
+pub(crate) fn absolute_path_example() -> &'static str {
+    if cfg!(windows) {
+        r"C:\Engines\Stockfish\stockfish.exe"
+    } else if cfg!(target_os = "macos") {
+        "/Users/user/engines/stockfish/stockfish"
+    } else {
+        "/home/user/engines/stockfish/stockfish"
+    }
+}
+
+/// Does this look like a Windows absolute path (drive letter or UNC)?
+///
+/// Only used to explain an error on a non-Windows host; it never changes the
+/// path or makes a foreign path valid.
+fn looks_like_windows_absolute(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    drive || raw.starts_with(r"\\")
+}
+
+/// Explain why a path is not a complete absolute path on this host.
+pub(crate) fn absolute_path_error(raw: &str) -> String {
+    if !cfg!(windows) && looks_like_windows_absolute(raw) {
+        format!(
+            "'{raw}' looks like a Windows path, but this build runs on {}. Enter the complete path as seen by this system, for example {}.",
+            std::env::consts::OS,
+            absolute_path_example()
+        )
+    } else {
+        format!(
+            "engine executable path must be a complete absolute path. Enter the full path as seen by this system, for example {}. Received '{raw}'.",
+            absolute_path_example()
+        )
+    }
+}
+
+/// Validate an engine executable path before it is spawned.
+///
+/// The path is treated as untrusted input: it must be absolute, free of
+/// control characters, an existing regular file, and executable on Unix.
+/// Nothing here builds a shell command; the path is passed directly as the
+/// process program argument. The text is used exactly as given: path
+/// separators are never rewritten.
+pub fn validate_engine_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("engine executable path is required".into());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("engine executable path must not contain control characters".into());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err(absolute_path_error(trimmed));
+    }
+    let metadata = std::fs::metadata(&path)
+        .map_err(|_| format!("engine executable not found: {}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("engine path is not a file: {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(format!("engine file is not executable: {}", path.display()));
+        }
+    }
+    Ok(path)
+}
+
+/// Extract a version from a UCI `id name` value.
+///
+/// Only a trailing token made solely of digits and dots is considered a
+/// version. A single leading `v`/`V` before a digit is accepted (`v0.31.1`).
+/// This deliberately avoids treating digits embedded in a name (`Lc0`) as a
+/// version.
+pub fn detect_version(name: &str) -> Option<String> {
+    for raw in name.split_whitespace().rev() {
+        let token = raw
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != 'v' && c != 'V');
+        let candidate = match token.strip_prefix(['v', 'V']) {
+            Some(rest) if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) => rest,
+            _ => token,
+        };
+        if candidate.is_empty()
+            || candidate.starts_with('.')
+            || candidate.ends_with('.')
+            || candidate.contains("..")
+            || !candidate.chars().any(|c| c.is_ascii_digit())
+            || !candidate.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
+            continue;
+        }
+        return Some(candidate.to_string());
+    }
+    None
+}
+
+/// Start a short-lived process, complete the UCI handshake, and report the
+/// identity lines. The process is always stopped before returning: a timeout
+/// or malformed engine cannot leave an orphan behind.
+pub fn probe_engine(raw_path: &str) -> Result<EngineProbe, String> {
+    probe_engine_with_timeout(raw_path, PROBE_TIMEOUT)
+}
+
+fn probe_engine_with_timeout(raw_path: &str, timeout: Duration) -> Result<EngineProbe, String> {
+    let path = validate_engine_path(raw_path)?;
+    let mut child = Command::new(&path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("failed to start engine at {} ({error})", path.display()))?;
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("engine stdout is unavailable".into());
+        }
+    };
+    let mut stdin = match child.stdin.take() {
+        Some(stdin) => stdin,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("engine stdin is unavailable".into());
+        }
+    };
+
+    // A process that exits immediately can make even the first write fail.
+    // That is a handshake failure, not a reason to leave cleanup behind.
+    let write_error = writeln!(stdin, "uci").and_then(|_| stdin.flush()).err();
+
+    let (tx, rx) = mpsc::channel::<String>();
+    let reader = std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut probe = EngineProbe::default();
+    let mut saw_uciok = false;
+    if write_error.is_none() {
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(line) => match parse_line(&line) {
+                    Some(ParsedLine::Id { kind, value }) => match kind.as_str() {
+                        "name" => {
+                            probe.version = detect_version(&value);
+                            probe.name = Some(value);
+                        }
+                        "author" => probe.author = Some(value),
+                        _ => {}
+                    },
+                    Some(ParsedLine::UciOk) => {
+                        saw_uciok = true;
+                        break;
+                    }
+                    _ => {}
+                },
+                Err(_) => break,
+            }
+        }
+    }
+
+    // Always stop the probe process, whether the handshake succeeded, timed
+    // out, or the reader hit an error. `quit` is the graceful path; a bounded
+    // wait plus `kill` guarantees no orphan survives a wedged engine.
+    let _ = writeln!(stdin, "quit");
+    let _ = stdin.flush();
+    drop(stdin);
+    let exit_deadline = Instant::now() + PROBE_EXIT_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < exit_deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    // The reader owns stdout; after the process exits it reaches EOF. Detach
+    // rather than joining so a misbehaving engine that leaked the pipe cannot
+    // block the caller indefinitely.
+    drop(reader);
+
+    if !saw_uciok {
+        return match write_error {
+            Some(error) => Err(format!(
+                "engine at {} did not complete the UCI handshake (write failed: {error})",
+                path.display()
+            )),
+            None => Err(format!(
+                "engine at {} did not complete the UCI handshake",
+                path.display()
+            )),
+        };
+    }
+    Ok(probe)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineRuntimeIdentity {
@@ -355,6 +600,9 @@ pub struct EngineShared {
     /// Bumped on every respawn so a previous child's reader can tell that its
     /// EOF must not touch the newer process.
     spawn_epoch: AtomicU64,
+    /// Selected configured-engine executable. `None` keeps the legacy
+    /// `KNIGHTMARE_STOCKFISH` / bundled lookup order intact.
+    selected_path: Mutex<Option<PathBuf>>,
 }
 
 impl EngineShared {
@@ -471,7 +719,8 @@ impl EngineShared {
             inner.child = None;
             inner.stdin = None;
         }
-        let path = resolve_engine_path_from(Some(app));
+        let selected = shared.selected_path.lock().unwrap().clone();
+        let path = selected.unwrap_or_else(|| resolve_engine_path_from(Some(app)));
         let mut child = Command::new(&path)
       .stdin(Stdio::piped())
       .stdout(Stdio::piped())
@@ -741,7 +990,10 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
                 }
                 last_emit = Instant::now();
                 let token = shared.active_token();
-                let gen = token.as_ref().map(|t| t.gen).unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
+                let gen = token
+                    .as_ref()
+                    .map(|t| t.gen)
+                    .unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
                 EngineShared::debug(&format!(
                     "<< bestmove gen={gen} move={:?} epoch={:?}",
                     bestmove,
@@ -760,7 +1012,10 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
             }
             Some(ParsedLine::Info(info)) => {
                 let token = shared.active_token();
-                let gen = token.as_ref().map(|t| t.gen).unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
+                let gen = token
+                    .as_ref()
+                    .map(|t| t.gen)
+                    .unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
                 let ev = EngineEvent::Info {
                     gen,
                     fen: token.map(|t| t.fen),
@@ -811,7 +1066,10 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
             Some(ParsedLine::InfoString(text)) => {
                 if text.to_lowercase().contains("error") {
                     let token = shared.active_token();
-                    let gen = token.as_ref().map(|t| t.gen).unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
+                    let gen = token
+                        .as_ref()
+                        .map(|t| t.gen)
+                        .unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
                     EngineShared::debug(&format!("<< error gen={gen}: {text}"));
                     let _ = app.emit(
                         ENGINE_EVENT,
@@ -845,7 +1103,10 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
     };
     if died {
         let token = shared.active_token();
-        let gen = token.as_ref().map(|t| t.gen).unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
+        let gen = token
+            .as_ref()
+            .map(|t| t.gen)
+            .unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
         EngineShared::debug(&format!("engine process exited, gen={gen}, epoch={epoch}"));
         let _ = app.emit(
             ENGINE_EVENT,
@@ -868,17 +1129,22 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
 #[derive(Default)]
 pub struct EngineState {
     pub shared: Mutex<Option<Arc<EngineShared>>>,
+    /// The user-selected configured engine, if any. Static (built-in)
+    /// selections clear this so the environment/bundled lookup still applies.
+    selected_path: Mutex<Option<PathBuf>>,
 }
 
 impl EngineState {
     fn get_or_create(&self, app: &AppHandle) -> Result<Arc<EngineShared>, String> {
         let mut slot = self.shared.lock().unwrap();
+        let selected = self.selected_path.lock().unwrap().clone();
         if let Some(existing) = slot.as_ref() {
             // The slot outlives the process: a page-teardown quit (or a crash the
             // reader reaped) leaves it child-less. Every caller wants a live engine,
             // so re-ensure while still holding the slot — which serializes us
             // against a concurrent `quit_now`.
             let shared = Arc::clone(existing);
+            *shared.selected_path.lock().unwrap() = selected;
             EngineShared::ensure_spawned(app, &shared)?;
             return Ok(shared);
         }
@@ -901,6 +1167,7 @@ impl EngineState {
             handshake_ready: Mutex::new(false),
             handshake_cv: Condvar::new(),
             spawn_epoch: AtomicU64::new(0),
+            selected_path: Mutex::new(selected),
         });
         EngineShared::ensure_spawned(app, &shared)?;
         *slot = Some(Arc::clone(&shared));
@@ -911,6 +1178,17 @@ impl EngineState {
         let slot = self.shared.lock().unwrap();
         if let Some(shared) = slot.as_ref() {
             shared.quit_now();
+        }
+    }
+
+    /// Switch the configured engine path. Any running process is shut down so
+    /// the next search cannot silently keep using the previous executable.
+    pub fn set_selected_path(&self, path: Option<PathBuf>) {
+        let slot = self.shared.lock().unwrap();
+        *self.selected_path.lock().unwrap() = path.clone();
+        if let Some(shared) = slot.as_ref() {
+            *shared.selected_path.lock().unwrap() = path;
+            shared.shutdown_process(RESTART_WAIT);
         }
     }
 }
@@ -1017,7 +1295,9 @@ pub fn engine_analyse(
     // of the sequence so it can never be behind live analysis.
     let latest = shared.gen.load(Ordering::SeqCst);
     if gen < latest {
-        EngineShared::debug(&format!("<< reject stale analyse gen={gen} latest={latest}"));
+        EngineShared::debug(&format!(
+            "<< reject stale analyse gen={gen} latest={latest}"
+        ));
         return Err(format!(
             "stale engine command: analyse gen={gen} is older than {latest}"
         ));
@@ -1100,7 +1380,9 @@ pub fn engine_restart(
     let _command = shared.command_lock.lock().unwrap();
     let latest = shared.gen.load(Ordering::SeqCst);
     if gen < latest {
-        EngineShared::debug(&format!("<< reject stale restart gen={gen} latest={latest}"));
+        EngineShared::debug(&format!(
+            "<< reject stale restart gen={gen} latest={latest}"
+        ));
         return Err(format!(
             "stale engine command: restart gen={gen} is older than {latest}"
         ));
@@ -1108,7 +1390,16 @@ pub fn engine_restart(
     shared.gen.store(gen, Ordering::SeqCst);
     restart_engine(&app, &shared)?;
     shared
-        .start_search(gen, &fen, multipv, movetime_ms, depth, nodes, threads, hash_mb)
+        .start_search(
+            gen,
+            &fen,
+            multipv,
+            movetime_ms,
+            depth,
+            nodes,
+            threads,
+            hash_mb,
+        )
         .map_err(|error| format!("restart stage=search: {error}"))
 }
 
@@ -1133,6 +1424,67 @@ pub fn engine_quit(state: EngineHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Select a configured engine executable for subsequent searches. Passing
+/// `None` clears the selection and restores the environment/bundled lookup.
+/// A path is validated before it is stored; the running process is shut down
+/// so the next search respawns against the new executable.
+#[tauri::command]
+pub fn engine_select_path(state: EngineHandle, path: Option<String>) -> Result<(), String> {
+    let selected = match path {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_engine_path(&raw)?),
+        _ => None,
+    };
+    state.set_selected_path(selected);
+    Ok(())
+}
+
+/// Open the native executable picker and return the selected path unchanged.
+///
+/// This is shared by the Tauri command and the browser bridge. The dialog
+/// plugin's blocking API hops to the main thread and waits, so it must be
+/// called from a worker thread (the async command runtime or a web connection
+/// thread), never from the Tauri main thread.
+pub fn browse_engine_executable(app: &AppHandle) -> Result<Option<String>, String> {
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title("Select a UCI engine executable");
+    // Windows executables carry extensions; Linux and macOS engines usually
+    // have none, so filtering there would hide the files users need to pick.
+    #[cfg(windows)]
+    let dialog = dialog
+        .add_filter("Executables", &["exe", "com", "bat", "cmd"])
+        .add_filter("All files", &["*"]);
+    let Some(file) = dialog.blocking_pick_file() else {
+        return Ok(None);
+    };
+    let path = file
+        .into_path()
+        .map_err(|error| format!("could not read the selected file path: {error}"))?;
+    let text = path
+        .to_str()
+        .ok_or_else(|| "the selected path is not valid UTF-8".to_string())?;
+    Ok(Some(text.to_string()))
+}
+
+/// Open the system file picker for a UCI engine executable.
+///
+/// Both the desktop IPC transport and the browser HTTP bridge call this, so
+/// Browse behaves the same in either front end. `None` means the user
+/// cancelled; an error means the picker could not be opened.
+#[tauri::command]
+pub async fn engine_browse(app: AppHandle) -> Result<Option<String>, String> {
+    browse_engine_executable(&app)
+}
+
+/// Probe an executable without touching the shared analysis process. This is
+/// the explicit Test action: it validates the path, performs the UCI
+/// handshake, and reports the engine's own identification.
+#[tauri::command]
+pub fn engine_probe(path: String) -> Result<EngineProbe, String> {
+    probe_engine(&path)
+}
+
 /// Facts reported by the currently configured UCI engine. The engine process
 /// is shared with live analysis; this command only waits for the existing
 /// `uci` handshake and never starts a replacement engine.
@@ -1144,7 +1496,8 @@ pub fn engine_identity(
 ) -> Result<EngineRuntimeIdentity, String> {
     let shared = state.get_or_create(&app)?;
     shared.wait_identity(Duration::from_secs(3))?;
-    let path = resolve_engine_path_from(Some(&app));
+    let selected = shared.selected_path.lock().unwrap().clone();
+    let path = selected.unwrap_or_else(|| resolve_engine_path_from(Some(&app)));
     let path_matches = match expected_path.as_deref() {
         Some(expected) if !expected.trim().is_empty() => paths_match(Path::new(expected), &path),
         _ => true,
@@ -1264,6 +1617,190 @@ mod tests {
                 value: "the Stockfish developers".into(),
             })
         );
+    }
+
+    #[test]
+    fn detects_trailing_version_tokens_without_inventing_one() {
+        assert_eq!(detect_version("Stockfish 19"), Some("19".into()));
+        assert_eq!(detect_version("Stockfish 16.1"), Some("16.1".into()));
+        assert_eq!(detect_version("Lc0 v0.31.1"), Some("0.31.1".into()));
+        assert_eq!(detect_version("Komodo Dragon 3.3"), Some("3.3".into()));
+        assert_eq!(detect_version("Stockfish dev"), None);
+        assert_eq!(detect_version("Lc0"), None);
+        assert_eq!(detect_version("Engine vNext"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validates_absolute_existing_executable_paths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "knightmare-engine-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("plain.txt");
+        std::fs::write(&plain, "not executable").unwrap();
+        let missing = dir.join("missing-engine");
+
+        assert!(validate_engine_path("relative/engine")
+            .unwrap_err()
+            .contains("absolute"));
+        assert!(validate_engine_path(&missing.display().to_string())
+            .unwrap_err()
+            .contains("not found"));
+        assert!(validate_engine_path(&plain.display().to_string())
+            .unwrap_err()
+            .contains("not executable"));
+        assert!(validate_engine_path(&dir.display().to_string())
+            .unwrap_err()
+            .contains("not a file"));
+
+        let executable = dir.join("engine");
+        std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            validate_engine_path(&executable.display().to_string()).unwrap(),
+            executable
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_path_errors_name_a_complete_absolute_example() {
+        let error = validate_engine_path("stockfish").unwrap_err();
+        assert!(
+            error.contains("complete absolute path"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            error.contains(absolute_path_example()),
+            "unexpected error: {error}"
+        );
+        assert!(error.contains("stockfish"), "unexpected error: {error}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_paths_are_explained_on_other_hosts() {
+        let raw = r"C:\Engines\Stockfish\stockfish.exe";
+        let error = validate_engine_path(raw).unwrap_err();
+        assert!(error.contains("Windows path"), "unexpected error: {error}");
+        assert!(
+            error.contains(std::env::consts::OS),
+            "unexpected error: {error}"
+        );
+        assert!(
+            error.contains(absolute_path_example()),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn recognises_windows_absolute_path_forms() {
+        assert!(looks_like_windows_absolute(
+            r"C:\Engines\Stockfish\stockfish.exe"
+        ));
+        assert!(looks_like_windows_absolute(
+            r"D:/Engines/Stockfish/stockfish.exe"
+        ));
+        assert!(looks_like_windows_absolute(r"\\server\share\stockfish.exe"));
+        assert!(!looks_like_windows_absolute("stockfish.exe"));
+        assert!(!looks_like_windows_absolute(
+            "/home/user/engines/stockfish/stockfish"
+        ));
+        assert!(!looks_like_windows_absolute(r"C:stockfish.exe"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_reads_identification_and_cleans_up() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "knightmare-engine-probe-id-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = dir.join("engine");
+        std::fs::write(
+            &engine,
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$line\" in\n    uci) echo 'id name TestFish 2.4'; echo 'id author Test Author'; echo uciok ;;\n    quit) exit 0 ;;\n  esac\ndone\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let probe = probe_engine(&engine.display().to_string()).unwrap();
+        assert_eq!(probe.name.as_deref(), Some("TestFish 2.4"));
+        assert_eq!(probe.version.as_deref(), Some("2.4"));
+        assert_eq!(probe.author.as_deref(), Some("Test Author"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_reports_a_process_that_cannot_handshake() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "knightmare-engine-probe-fail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = dir.join("engine");
+        std::fs::write(&engine, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let error = probe_engine(&engine.display().to_string()).unwrap_err();
+        assert!(error.contains("UCI handshake"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_times_out_and_stops_an_unresponsive_engine() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "knightmare-engine-probe-timeout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = dir.join("engine");
+        std::fs::write(
+            &engine,
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$line\" in\n    uci) sleep 5 ;;\n    quit) exit 0 ;;\n  esac\ndone\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let started = Instant::now();
+        let error =
+            probe_engine_with_timeout(&engine.display().to_string(), Duration::from_millis(100))
+                .unwrap_err();
+        assert!(error.contains("UCI handshake"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the probe must not wait for the engine's own sleep"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

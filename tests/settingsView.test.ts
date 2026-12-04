@@ -8,6 +8,11 @@ import { JSDOM } from 'jsdom';
 import { DEFAULT_PREFERENCES, type AppPreferences } from '../src/prefs';
 import { initSettingsView } from '../src/settingsView';
 import { createDefaultPages } from '../src/layout/layoutModel';
+import type {
+  EngineConfig,
+  EngineConfigInput,
+  EngineConfigUpdate,
+} from '../src/engineConfigRepository';
 
 const html = readFileSync(`${process.cwd()}/index.html`, 'utf8');
 
@@ -50,7 +55,7 @@ test('the section menu offers Board first and Board is selected', () => {
   const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')];
   assert.deepEqual(
     tabs.map(tab => tab.dataset.settingsTab),
-    ['board', 'display', 'analysis', 'gameplay', 'sound', 'other'],
+    ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other'],
   );
   assert.equal(tabs[0]!.getAttribute('aria-selected'), 'true');
   assert.ok(tabs[0]!.classList.contains('active'));
@@ -358,4 +363,235 @@ test('analysis pages expose a grip for drag and keyboard reordering', () => {
   assert.deepEqual(moved[1], ['analysis', 2]);
   assert.equal(dom.window.document.querySelector('.analysis-template--drag-ghost'), null);
   assert.ok(rows.length >= 3);
+});
+
+// ------------------------------------------------ external UCI engines
+
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 6; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
+};
+
+const engineConfig = (patch: Partial<EngineConfig> = {}): EngineConfig => ({
+  id: 'e1',
+  displayName: 'TestFish',
+  executablePath: '/opt/chess/testfish',
+  detectedName: 'TestFish 19',
+  detectedVersion: '19',
+  detectedAuthor: 'Test Author',
+  availabilityStatus: 'available',
+  availabilityDetail: null,
+  createdAt: 0,
+  updatedAt: 0,
+  ...patch,
+});
+
+const setupEngines = (
+  initial: EngineConfig[] = [engineConfig()],
+  testError?: string,
+  browse: () => Promise<string | null> = async () => '/picked/engine',
+) => {
+  const dom = new JSDOM(html, { url: 'http://localhost/' });
+  const document = dom.window.document;
+  // confirmDialog() renders through the global document, as it does in the app.
+  (globalThis as Record<string, unknown>).document = document;
+  const root = document.querySelector<HTMLElement>('.settings')!;
+  const list = [...initial];
+  const calls: string[] = [];
+  const selected = { id: 'stockfish-19' };
+  const view = initSettingsView(
+    root,
+    {
+      onChange: () => undefined,
+      onFullscreen: () => undefined,
+      onReset: () => undefined,
+      engines: {
+        list: async () => [...list],
+        create: async (input: EngineConfigInput) => {
+          calls.push(`create:${input.displayName}:${input.executablePath}`);
+          const created = engineConfig({
+            id: `e${list.length + 1}`,
+            displayName: input.displayName,
+            executablePath: input.executablePath,
+          });
+          list.push(created);
+          return created;
+        },
+        update: async (input: EngineConfigUpdate) => {
+          calls.push(`update:${input.id}:${input.displayName}:${input.executablePath}`);
+          const index = list.findIndex(item => item.id === input.id);
+          list[index] = { ...list[index]!, ...input };
+          return list[index]!;
+        },
+        remove: async id => {
+          calls.push(`remove:${id}`);
+          const index = list.findIndex(item => item.id === id);
+          if (index >= 0) list.splice(index, 1);
+        },
+        test: async path => {
+          calls.push(`test:${path}`);
+          if (testError) throw new Error(testError);
+          return { name: 'TestFish 19', version: '19', author: 'Test Author' };
+        },
+        browse,
+        select: async id => {
+          calls.push(`select:${id}`);
+          selected.id = id;
+        },
+        selectedEngineId: () => selected.id,
+        onChanged: async () => {
+          calls.push('changed');
+        },
+      },
+    },
+    DEFAULT_PREFERENCES,
+  );
+  return { dom, document, root, view, list, calls, selected };
+};
+
+test('Engines settings lists configured engines and can test/select them', async () => {
+  const { root, calls, selected } = setupEngines();
+  await flush();
+  root.querySelector<HTMLButtonElement>('[data-settings-tab="engines"]')!.click();
+  assert.equal(root.querySelector<HTMLElement>('[data-settings-panel="engines"]')!.hidden, false);
+
+  const row = root.querySelector<HTMLElement>('.engine-row')!;
+  assert.equal(row.dataset.engineId, 'e1');
+  assert.match(row.textContent ?? '', /TestFish/);
+  assert.match(row.textContent ?? '', /19/);
+  assert.match(row.textContent ?? '', /Test Author/);
+  assert.match(row.textContent ?? '', /\/opt\/chess\/testfish/);
+
+  row.querySelector<HTMLButtonElement>('[data-engine-action="test"]')!.click();
+  await flush();
+  assert.deepEqual(calls.filter(call => call.startsWith('test:')), [
+    'test:/opt/chess/testfish',
+  ]);
+  assert.match(
+    row.querySelector<HTMLElement>('[data-engine-status]')!.textContent ?? '',
+    /UCI handshake OK.*TestFish 19.*19.*Test Author/,
+  );
+
+  row.querySelector<HTMLButtonElement>('[data-engine-action="select"]')!.click();
+  await flush();
+  assert.equal(selected.id, 'configured:e1');
+  assert.ok(calls.includes('select:configured:e1'));
+});
+
+test('Engines settings creates, edits and removes without deleting the file', async () => {
+  const { root, calls, list } = setupEngines([]);
+  await flush();
+  const form = root.querySelector<HTMLFormElement>('[data-engine-form]')!;
+  const name = root.querySelector<HTMLInputElement>('[data-engine-name]')!;
+  const path = root.querySelector<HTMLInputElement>('[data-engine-path]')!;
+
+  name.value = 'NewFish';
+  path.value = '/opt/newfish';
+  form.dispatchEvent(new root.ownerDocument.defaultView!.Event('submit', { bubbles: true, cancelable: true }));
+  await flush();
+  assert.ok(calls.includes('create:NewFish:/opt/newfish'));
+  assert.equal(list.length, 1);
+  assert.equal(name.value, '', 'the form resets after a successful add');
+
+  const row = root.querySelector<HTMLElement>('.engine-row')!;
+  row.querySelector<HTMLButtonElement>('[data-engine-action="edit"]')!.click();
+  assert.equal(name.value, 'NewFish');
+  assert.equal(path.value, '/opt/newfish');
+  name.value = 'RenamedFish';
+  path.value = '/opt/renamed';
+  form.dispatchEvent(new root.ownerDocument.defaultView!.Event('submit', { bubbles: true, cancelable: true }));
+  await flush();
+  assert.ok(calls.includes('update:e1:RenamedFish:/opt/renamed'));
+
+  root.querySelector<HTMLButtonElement>('[data-engine-action="remove"]')!.click();
+  await flush();
+  const confirm = root.ownerDocument.querySelector<HTMLButtonElement>('.cm-btn--danger');
+  assert.ok(confirm, 'removal asks for confirmation');
+  confirm.click();
+  await flush();
+  assert.ok(calls.includes('remove:e1'));
+  assert.equal(list.length, 0);
+});
+
+test('browsing uses the native picker result and testing the form reports errors', async () => {
+  const { root, calls } = setupEngines([]);
+  await flush();
+  const path = root.querySelector<HTMLInputElement>('[data-engine-path]')!;
+  root.querySelector<HTMLButtonElement>('[data-engine-browse]')!.click();
+  await flush();
+  assert.equal(path.value, '/picked/engine');
+
+  root.querySelector<HTMLButtonElement>('[data-engine-test]')!.click();
+  await flush();
+  assert.ok(calls.includes('test:/picked/engine'));
+  assert.match(
+    root.querySelector<HTMLElement>('[data-engine-form-status]')!.textContent ?? '',
+    /UCI handshake OK/,
+  );
+});
+
+test('browsing preserves a Windows path exactly as the picker returned it', async () => {
+  const windowsPath = String.raw`C:\Engines\Stockfish\stockfish.exe`;
+  const { root } = setupEngines([], undefined, async () => windowsPath);
+  await flush();
+  root.querySelector<HTMLButtonElement>('[data-engine-browse]')!.click();
+  await flush();
+  const path = root.querySelector<HTMLInputElement>('[data-engine-path]')!;
+  assert.equal(path.value, windowsPath, 'path separators must not be rewritten');
+});
+
+test('cancelling the engine picker is harmless and says so', async () => {
+  const { root } = setupEngines([], undefined, async () => null);
+  await flush();
+  root.querySelector<HTMLButtonElement>('[data-engine-browse]')!.click();
+  await flush();
+  const status = root.querySelector<HTMLElement>('[data-engine-form-status]')!;
+  assert.match(status.textContent ?? '', /No file selected/);
+  assert.equal(status.dataset.state, 'info');
+  assert.equal(root.querySelector<HTMLInputElement>('[data-engine-path]')!.value, '');
+});
+
+test('a picker failure is reported instead of being silently ignored', async () => {
+  const { root } = setupEngines([], undefined, async () => {
+    throw new Error('dialog unavailable');
+  });
+  await flush();
+  root.querySelector<HTMLButtonElement>('[data-engine-browse]')!.click();
+  await flush();
+  const status = root.querySelector<HTMLElement>('[data-engine-form-status]')!;
+  assert.match(status.textContent ?? '', /Could not open the file browser: dialog unavailable/);
+  assert.equal(status.dataset.state, 'error');
+});
+
+test('a manually entered absolute path is passed through unchanged', async () => {
+  const { root, calls } = setupEngines([]);
+  await flush();
+  const form = root.querySelector<HTMLFormElement>('[data-engine-form]')!;
+  const name = root.querySelector<HTMLInputElement>('[data-engine-name]')!;
+  const path = root.querySelector<HTMLInputElement>('[data-engine-path]')!;
+  assert.match(
+    root.querySelector<HTMLElement>('.engine-form__hint')!.textContent ?? '',
+    /complete absolute path/,
+  );
+
+  const windowsPath = String.raw`C:\Engines\Stockfish\stockfish.exe`;
+  name.value = 'ManualFish';
+  path.value = windowsPath;
+  form.dispatchEvent(
+    new root.ownerDocument.defaultView!.Event('submit', { bubbles: true, cancelable: true }),
+  );
+  await flush();
+  assert.ok(calls.includes(`create:ManualFish:${windowsPath}`));
+});
+
+test('a failed engine test is reported without crashing the form', async () => {
+  const { root, calls } = setupEngines([], 'engine file is not executable');
+  await flush();
+  const path = root.querySelector<HTMLInputElement>('[data-engine-path]')!;
+  path.value = '/opt/not-executable';
+  root.querySelector<HTMLButtonElement>('[data-engine-test]')!.click();
+  await flush();
+  assert.ok(calls.includes('test:/opt/not-executable'));
+  const status = root.querySelector<HTMLElement>('[data-engine-form-status]')!;
+  assert.match(status.textContent ?? '', /Engine test failed.*not executable/);
+  assert.equal(status.dataset.state, 'error');
 });

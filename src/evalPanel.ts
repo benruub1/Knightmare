@@ -261,6 +261,24 @@ export class EvalPanel {
     };
   }
 
+  /** Rebuild the engine select after configured engines are added, edited or
+   *  removed. The current value is preserved when it still exists. */
+  refreshEngines(): void {
+    const select = this.inputs.engineId as HTMLSelectElement | undefined;
+    if (!select) return;
+    const current = select.value;
+    select.replaceChildren();
+    for (const def of ENGINE_REGISTRY) {
+      const option = this.doc.createElement('option');
+      option.value = def.id;
+      option.textContent = def.label;
+      select.append(option);
+    }
+    const wanted = this.lastState?.settings.engineId ?? current;
+    if ([...select.options].some(option => option.value === wanted)) select.value = wanted;
+    if (this.lastState) this.syncSettings(this.lastState.settings);
+  }
+
   /** Rebound the threads/hash sliders to the detected hardware and re-sync
    *  the open panel (or next open) against the new ranges. */
   applyLimits(limits: SystemLimits): void {

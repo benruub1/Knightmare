@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  CONFIGURED_ENGINE_PREFIX,
   DEFAULT_ENGINE_ID,
   ENGINE_REGISTRY,
   HASH_VALUES,
@@ -12,7 +13,9 @@ import {
   hashCapMb,
   hashSliderIndex,
   hashSliderValues,
+  isConfiguredEngineId,
   isEngineId,
+  setConfiguredEngines,
   loadAnalysisGraphVisible,
   loadAnalysisPanelOpen,
   loadAnalysisProfileId,
@@ -273,4 +276,45 @@ test('the Game Analysis panel state survives a restart, defaulting to collapsed'
   const broken = makeStore({ [LS_KEYS.analysisPanelOpen]: 'yes' });
   assert.equal(loadAnalysisPanelOpen(broken), false);
   assert.equal(loadAnalysisPanelOpen(broken, true), true);
+});
+
+test('configured engines join the registry without displacing built-ins', () => {
+  try {
+    setConfiguredEngines([
+      {
+        id: 'engine-1',
+        label: 'TestFish 19',
+        executablePath: '/opt/testfish',
+        detectedVersion: '19',
+      },
+      {
+        id: 'engine-2',
+        label: 'Mystery (version unknown)',
+        executablePath: '/opt/mystery',
+        detectedVersion: null,
+      },
+    ]);
+    const configured = ENGINE_REGISTRY.filter(engine => isConfiguredEngineId(engine.id));
+    assert.deepEqual(
+      configured.map(engine => engine.id),
+      [`${CONFIGURED_ENGINE_PREFIX}engine-1`, `${CONFIGURED_ENGINE_PREFIX}engine-2`],
+    );
+    assert.equal(configured[0]!.executablePath, '/opt/testfish');
+    assert.equal(configured[1]!.detectedVersion, null);
+    assert.equal(isEngineId(`${CONFIGURED_ENGINE_PREFIX}engine-1`), true);
+    assert.ok(ENGINE_REGISTRY.some(engine => engine.id === DEFAULT_ENGINE_ID));
+  } finally {
+    setConfiguredEngines([]);
+  }
+  assert.equal(isEngineId(`${CONFIGURED_ENGINE_PREFIX}engine-1`), true);
+  assert.equal(
+    ENGINE_REGISTRY.some(engine => engine.id === `${CONFIGURED_ENGINE_PREFIX}engine-1`),
+    false,
+  );
+});
+
+test('a persisted configured engine id loads before the database list arrives', () => {
+  const store = makeStore({ [LS_KEYS.engine]: `${CONFIGURED_ENGINE_PREFIX}not-loaded-yet` });
+  const loaded = loadEngineSettings(store, LIMITS);
+  assert.equal(loaded.settings.engineId, `${CONFIGURED_ENGINE_PREFIX}not-loaded-yet`);
 });
