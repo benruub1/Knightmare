@@ -347,6 +347,9 @@ test('the engine bar ends with the settings button, after the progress bar', () 
 
 test('gear opens settings; sliders/select/number changes report new values', () => {
   const { host, panel, settings } = makePanel();
+  // Pin the hardware bounds so the threads slider offers 3 on every machine
+  // (CI runners can report as few as two logical CPUs).
+  panel.applyLimits({ logicalCpus: 8, totalRamMb: 16_384 });
   panel.update(state({ enabled: true }), 'white');
   const gear = host.querySelector<HTMLButtonElement>('.ceval__gear')!;
   assert.equal(gear.querySelectorAll('path').length, 3, 'settings uses a hamburger icon');
