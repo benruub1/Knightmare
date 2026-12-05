@@ -1,0 +1,165 @@
+name: Knightmare production release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: knightmare-prod-release
+  cancel-in-progress: false
+
+env:
+  # Defaults to this repository. Set the UPDATE_REPO repository variable to a
+  # public releases repository when this source repository is private.
+  UPDATE_REPO: ${{ vars.UPDATE_REPO || github.repository }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Check release asset visibility
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          VISIBILITY=$(gh repo view "$UPDATE_REPO" --json visibility --jq .visibility 2>/dev/null || echo UNKNOWN)
+          if [ "$VISIBILITY" != "PUBLIC" ]; then
+            echo "::warning::The Tauri updater downloads release assets anonymously, but $UPDATE_REPO is $VISIBILITY. Automatic updates will fail until the repository is public or UPDATE_REPO points to a public releases repository."
+          fi
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.14.0
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify release configuration
+        shell: bash
+        env:
+          SOURCE_REPO: ${{ github.repository }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PROD }}
+          SIGNING_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY_PROD is not configured."
+            exit 1
+          fi
+          if [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD is not configured."
+            exit 1
+          fi
+          if [ "$UPDATE_REPO" != "$SOURCE_REPO" ] && [ -z "$RELEASES_TOKEN" ]; then
+            echo "::error::UPDATE_REPO is $UPDATE_REPO but RELEASES_TOKEN is not configured."
+            exit 1
+          fi
+
+      - name: Validate production tag
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/check-prod-tag.mjs "$TAG"
+
+      - name: Check version is newer than the latest stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          LATEST=$(gh api "repos/$UPDATE_REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
+          node scripts/check-prod-version.mjs "$TAG" "$LATEST"
+
+      - name: TypeScript checks
+        run: pnpm typecheck
+
+      - name: Frontend tests
+        run: pnpm test
+
+      - name: Distribution checks
+        run: pnpm check:distribution
+
+      - name: Rust checks
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Compute production version
+        id: version
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Production version: $VERSION"
+
+      - name: Build and sign Knightmare
+        env:
+          KNIGHTMARE_CHANNEL: prod
+          KNIGHTMARE_UPDATE_REPO: ${{ env.UPDATE_REPO }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PROD }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD }}
+        run: >-
+          node scripts/build-channel.mjs prod
+          --version "${{ steps.version.outputs.VERSION }}"
+          --sign
+          --no-restore
+
+      - name: Generate update manifest
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          node scripts/release-manifest.mjs \
+            --channel prod \
+            --version "$VERSION" \
+            --tag "v$VERSION" \
+            --repo "$UPDATE_REPO" \
+            --out release
+
+      - name: Publish stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+          SOURCE_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          TAG="v$VERSION"
+          if gh release view "$TAG" --repo "$UPDATE_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --repo "$UPDATE_REPO" --clobber
+          else
+            if gh api "repos/$UPDATE_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              TARGET_ARGS=(--verify-tag)
+            else
+              DEFAULT_BRANCH=$(gh repo view "$UPDATE_REPO" --json defaultBranchRef --jq .defaultBranchRef.name)
+              TARGET_ARGS=(--target "$DEFAULT_BRANCH")
+            fi
+            gh release create "$TAG" release/* \
+              --repo "$UPDATE_REPO" \
+              "${TARGET_ARGS[@]}" \
+              --title "Knightmare $VERSION" \
+              --notes "Stable release $VERSION. Built from $SOURCE_REPO@$SOURCE_SHA."
+          fi
