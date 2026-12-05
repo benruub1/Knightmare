@@ -4,6 +4,8 @@ import '@lichess-org/chessground/assets/chessground.cburnett.css';
 import './app.css';
 
 import { invoke, hasTauriRuntime } from './bridge';
+import { IS_DEV } from './channel';
+import { checkForUpdatesOnStartup } from './updater';
 
 import { App, type PromotionRequest } from './app';
 import {
@@ -152,6 +154,15 @@ const saveBtn = document.querySelector<HTMLButtonElement>('.save-position')!;
 const libraryTabsEl = document.querySelector<HTMLElement>('.library-tabs')!;
 const pgnFileEl = document.querySelector<HTMLInputElement>('.nav-pgn-file')!;
 const settingsEl = document.querySelector<HTMLElement>('.settings')!;
+
+// Release-channel branding. The native window title comes from the Tauri
+// configuration; this keeps the document title and the visible badge aligned
+// with the build that produced the bundle.
+if (IS_DEV) {
+  document.title = 'Knightmare Dev';
+  const badge = document.querySelector<HTMLElement>('[data-channel-badge]');
+  if (badge) badge.hidden = false;
+}
 
 // Preferences are loaded and painted before the board exists, so the very
 // first frame already uses the chosen theme, pieces and notation.
@@ -2191,19 +2202,6 @@ window.addEventListener('beforeunload', event => {
   engine.quit();
 });
 
-void explorerView?.refresh();
-redraw();
-
-// Live analysis is an explicit opt-in and starts OFF on every launch. The
-// engine listener is attached before profiles load so no live events are lost.
-void engine.init().then(async () => {
-  await refreshConfiguredEngines();
-  await loadProfiles();
-  refreshTheory();
-  panel.update(engine.getState(), app.orientation);
-  syncArrows();
-});
-
 // Once the backend reports real hardware, rebind the threads/hash sliders to
 // it and clamp anything the permissive preliminary limits let through (e.g. a
 // 16-thread preference from another machine). A clamp that changes the search
@@ -2234,4 +2232,25 @@ const reconcileLimits = async (): Promise<void> => {
   }
 };
 
-void reconcileLimits();
+const startApp = async (): Promise<void> => {
+  // The updater decision comes first: an available update restarts the app,
+  // and starting the engine first could leave a duplicate process behind.
+  await checkForUpdatesOnStartup();
+
+  void explorerView?.refresh();
+  redraw();
+
+  // Live analysis is an explicit opt-in and starts OFF on every launch. The
+  // engine listener is attached before profiles load so no live events are lost.
+  void engine.init().then(async () => {
+    await refreshConfiguredEngines();
+    await loadProfiles();
+    refreshTheory();
+    panel.update(engine.getState(), app.orientation);
+    syncArrows();
+  });
+
+  void reconcileLimits();
+};
+
+void startApp();

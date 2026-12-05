@@ -675,6 +675,21 @@ main.analyse {
   border-radius: 6px;
 }
 
+.site-title__badge {
+  padding: 0.1rem 0.35rem;
+  border: 1px solid var(--c-primary);
+  border-radius: 4px;
+  color: var(--c-primary);
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+}
+
+.site-title__badge[hidden] {
+  display: none;
+}
+
 .site-title:hover,
 .site-title:focus-visible {
   color: var(--c-primary);
@@ -7379,5 +7394,73 @@ body.layout-editing .site-header label {
   .layout-editor--library-collapsed .layout-editor__library {
     display: none;
   }
+}
+
+/* ------------------------------------------------------- startup updater
+   The update check happens before the engine starts. This overlay keeps the
+   startup decision visible and prevents the user from interacting with a
+   half-initialised window while an update is downloading. */
+.startup-update {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  background: rgb(38 36 33 / 94%);
+  backdrop-filter: blur(2px);
+}
+
+.startup-update[hidden] {
+  display: none;
+}
+
+.startup-update__card {
+  width: min(28rem, 100%);
+  padding: 1.25rem 1.4rem;
+  border: 1px solid #4a463f;
+  border-radius: 10px;
+  background: #2e2a24;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 45%);
+}
+
+.startup-update__brand {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  color: #e6e1d8;
+  font-size: 1.05rem;
+}
+
+.startup-update__brand img {
+  border-radius: 6px;
+}
+
+.startup-update__detail {
+  min-height: 1.2em;
+  margin: 0.6rem 0 0;
+  color: var(--c-font-dim);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.startup-update__bar {
+  height: 6px;
+  margin-top: 0.9rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #1d1b18;
+}
+
+.startup-update__bar[hidden] {
+  display: none;
+}
+
+.startup-update__fill {
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--c-primary);
+  transition: width 120ms linear;
 }
 

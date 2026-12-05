@@ -7,10 +7,23 @@
     <link rel="stylesheet" href="./app.css" />
   </head>
   <body data-view="analysis">
+    <div class="startup-update" data-startup-update hidden role="status" aria-live="polite">
+      <div class="startup-update__card">
+        <div class="startup-update__brand">
+          <img src="./Knightmare_logo.png" alt="" width="26" height="30" />
+          <span data-startup-update-title>Checking for updates…</span>
+        </div>
+        <p class="startup-update__detail" data-startup-update-detail></p>
+        <div class="startup-update__bar" data-startup-update-bar hidden>
+          <div class="startup-update__fill" data-startup-update-fill></div>
+        </div>
+      </div>
+    </div>
     <header id="top" class="site-header">
       <a class="site-title" data-view="analysis" href="#" title="Knightmare">
         <img class="site-title__logo" src="./Knightmare_logo.png" alt="" width="26" height="30" />
         <span class="site-title__name">Knightmare</span>
+        <span class="site-title__badge" data-channel-badge hidden>DEV</span>
       </a>
       <nav class="topnav" aria-label="Sections">
         <div class="topnav__group">
