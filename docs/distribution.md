@@ -122,7 +122,8 @@ unsigned forms.
 
 Tauri writes bundles under `src-tauri/target/release/bundle/`:
 
-- Windows: `nsis/*-setup.exe` and `msi/*.msi`, with `.sig` files when signed.
+- Windows: `nsis/*-setup.exe` and, for stable builds, `msi/*.msi`, with
+  `.sig` files when signed.
 - Linux: `deb/*.deb` and `appimage/*.AppImage`.
 - The signed update manifest is generated separately by
   `scripts/release-manifest.mjs` in CI.
@@ -147,8 +148,8 @@ and on manual `workflow_dispatch`.
 3. Computes `VERSION=<base>-dev.<run>.<attempt>`.
 4. Builds and signs Knightmare Dev with `TAURI_SIGNING_PRIVATE_KEY_DEV`.
 5. Generates `release/latest.json`.
-6. Publishes a prerelease tagged `dev-<version>` containing the installers
-   and the manifest.
+6. Publishes a prerelease tagged `dev-<version>` containing the NSIS
+   installer and the manifest.
 7. Creates the rolling `dev` release if needed and uploads the newest
    `latest.json` to it with `--clobber`.
 
@@ -156,7 +157,11 @@ The Dev application endpoint is
 `https://github.com/<owner>/<repo>/releases/download/dev/latest.json`.
 Because it is a fixed URL, the newest Dev build is always served from the
 rolling `dev` release. The versioned prerelease keeps the history and the
-installers.
+installer.
+
+Dev ships NSIS only. WiX/MSI rejects non-numeric prerelease identifiers such
+as `dev`, so the Dev version format cannot be used for an MSI bundle. The
+stable channel ships both NSIS and MSI.
 
 ### Production workflow
 
@@ -360,8 +365,8 @@ into the Dev directory.
 - Confirm the manifest `version` is greater than the running version. SemVer
   prereleases sort below the corresponding stable version.
 - Confirm the manifest has an entry for the installed bundle type:
-  `windows-x86_64-nsis` for NSIS, `windows-x86_64-msi` for MSI, and the
-  `windows-x86_64` fallback.
+  `windows-x86_64-nsis` for NSIS, `windows-x86_64-msi` for stable MSI, and
+  the `windows-x86_64` fallback.
 - Confirm the asset URL in the manifest returns the installer, not an HTML
   login page.
 
@@ -417,7 +422,8 @@ the webview devtools. Do not delete the database to clear an update guard.
 
 The following require Windows CI and real Windows hardware:
 
-- NSIS and MSI installer behaviour, including passive install and restart.
+- NSIS (both channels) and MSI (stable) installer behaviour, including
+  passive install and restart.
 - WebView2 update overlay rendering.
 - Signature verification and download progress in the packaged Windows app.
 - Simultaneous stable/Dev installation and start-menu shortcuts.

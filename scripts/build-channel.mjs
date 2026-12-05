@@ -81,7 +81,14 @@ try {
 
   const overlay = {
     version,
-    bundle: { createUpdaterArtifacts: sign },
+    bundle: {
+      createUpdaterArtifacts: sign,
+      // WiX (MSI) rejects non-numeric prerelease identifiers, so the dev
+      // channel ships the NSIS installer only. Stable builds keep NSIS + MSI.
+      ...(channel === 'dev' && process.platform === 'win32'
+        ? { targets: ['nsis'] }
+        : {}),
+    },
   };
   if (updateRepo) {
     const channelConfig = JSON.parse(

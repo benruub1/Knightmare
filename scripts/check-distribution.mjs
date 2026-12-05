@@ -81,6 +81,10 @@ check(
   dev.bundle?.createUpdaterArtifacts === true,
   'dev updater artifacts must be enabled',
 );
+check(
+  JSON.stringify(dev.bundle?.targets) === JSON.stringify(['nsis']),
+  'dev bundle targets must be NSIS only (WiX rejects non-numeric prerelease identifiers)',
+);
 
 check(
   capabilities.permissions?.includes('updater:default'),
