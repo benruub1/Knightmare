@@ -5,6 +5,8 @@ import { cp, mkdir, rm } from 'node:fs/promises';
 // carry source maps or other development artefacts; `pnpm build` keeps them
 // for local debugging.
 const release = process.argv.includes('--release');
+const channel = process.env.KNIGHTMARE_CHANNEL === 'dev' ? 'dev' : 'prod';
+console.log(`[build] channel: ${channel}${release ? ' (release)' : ''}`);
 
 await rm('dist', { recursive: true, force: true });
 await mkdir('dist', { recursive: true });
@@ -17,6 +19,9 @@ await build({
   sourcemap: !release,
   minify: release,
   target: ['es2022'],
+  define: {
+    __KNIGHTMARE_CHANNEL__: JSON.stringify(channel),
+  },
   logLevel: 'info',
 });
 

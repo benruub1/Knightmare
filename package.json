@@ -7,6 +7,9 @@
   "packageManager": "pnpm@12.14.0",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:dev": "node scripts/build-channel.mjs dev",
+    "build:prod": "node scripts/build-channel.mjs prod",
+    "check:distribution": "node scripts/check-distribution.mjs",
     "test": "node scripts/test.mjs",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
@@ -17,6 +20,8 @@
     "@badrap/result": "^0.3.1",
     "@lichess-org/chessground": "^10.5.0",
     "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "chessops": "^0.15.1"
   },
   "devDependencies": {

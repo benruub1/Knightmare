@@ -1,0 +1,118 @@
+import { readFile } from 'node:fs/promises';
+
+import { isPrerelease, readJson } from './version-lib.mjs';
+
+const prod = await readJson('src-tauri/tauri.conf.json');
+const dev = await readJson('src-tauri/tauri.dev.conf.json');
+const pkg = await readJson('package.json');
+const capabilities = await readJson('src-tauri/capabilities/default.json');
+const cargo = await readFile('src-tauri/Cargo.toml', 'utf8');
+const cargoVersion = cargo.match(/\[package\][\s\S]*?\nversion = "([^"]+)"/)?.[1];
+
+const failures = [];
+const check = (condition, message) => {
+  if (!condition) failures.push(message);
+};
+
+check(
+  prod.productName === 'Knightmare',
+  'production productName must remain "Knightmare"',
+);
+check(
+  prod.identifier === 'com.github.benruub1.knightmare',
+  'production identifier must remain "com.github.benruub1.knightmare"',
+);
+check(
+  dev.productName === 'Knightmare Dev',
+  'dev productName must be "Knightmare Dev"',
+);
+check(
+  dev.identifier === 'com.knightmare.dev',
+  'dev identifier must be "com.knightmare.dev"',
+);
+check(
+  prod.identifier !== dev.identifier,
+  'production and dev identifiers must differ',
+);
+check(
+  dev.mainBinaryName === 'knightmare-dev',
+  'dev binary name must be "knightmare-dev"',
+);
+check(
+  dev.mainBinaryName !== prod.mainBinaryName,
+  'production and dev binary names must differ',
+);
+check(
+  prod.app?.windows?.[0]?.title === 'Knightmare',
+  'production window title must remain "Knightmare"',
+);
+
+const prodUpdater = prod.plugins?.updater;
+const devUpdater = dev.plugins?.updater;
+check(Boolean(prodUpdater?.pubkey), 'production updater public key is missing');
+check(Boolean(devUpdater?.pubkey), 'dev updater public key is missing');
+check(
+  prodUpdater?.pubkey !== devUpdater?.pubkey,
+  'production and dev updater public keys must differ',
+);
+
+const prodEndpoint = prodUpdater?.endpoints?.[0];
+const devEndpoint = devUpdater?.endpoints?.[0];
+check(
+  prodEndpoint ===
+    'https://github.com/benruub1/Knightmare/releases/latest/download/latest.json',
+  'production updater endpoint must use the stable GitHub release manifest',
+);
+check(
+  devEndpoint ===
+    'https://github.com/benruub1/Knightmare/releases/download/dev/latest.json',
+  'dev updater endpoint must use the rolling dev release manifest',
+);
+check(
+  prodEndpoint !== devEndpoint,
+  'production and dev updater endpoints must differ',
+);
+
+check(
+  prod.bundle?.createUpdaterArtifacts === true,
+  'production updater artifacts must be enabled',
+);
+check(
+  dev.bundle?.createUpdaterArtifacts === true,
+  'dev updater artifacts must be enabled',
+);
+
+check(
+  capabilities.permissions?.includes('updater:default'),
+  'capabilities must include updater:default',
+);
+check(
+  capabilities.permissions?.includes('process:allow-restart'),
+  'capabilities must include process:allow-restart',
+);
+
+check(
+  pkg.version === prod.version,
+  `package.json version ${pkg.version} must match tauri.conf.json ${prod.version}`,
+);
+check(
+  cargoVersion === prod.version,
+  `Cargo.toml version ${cargoVersion} must match tauri.conf.json ${prod.version}`,
+);
+check(
+  isPrerelease(dev.version),
+  `dev version ${dev.version} must be a SemVer prerelease`,
+);
+check(
+  dev.app?.windows?.[0]?.title === 'Knightmare Dev',
+  'dev window title must identify the development channel',
+);
+
+if (failures.length > 0) {
+  for (const failure of failures) {
+    console.error(`[distribution] ${failure}`);
+  }
+  process.exit(1);
+}
+
+console.log('[distribution] configuration checks passed');
