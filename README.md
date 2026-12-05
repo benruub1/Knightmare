@@ -544,16 +544,36 @@ so the application code is identical in both.
 
 ## Distribution (1.0.0)
 
-Release builds use Tauri 2's native bundler. The application version is
-`1.0.0` in `package.json`, `src-tauri/Cargo.toml` and
-`src-tauri/tauri.conf.json`; future releases follow semantic versioning
-(patch for fixes, minor for features, major for breaking changes).
+Release builds use Tauri 2's native bundler and the official Tauri v2 updater.
+There are two independent channels:
 
-- **Linux:** `deb` and `AppImage` (`pnpm tauri build`).
-- **Windows:** `nsis` and `msi` (`pnpm tauri build` on Windows; the
+- **Knightmare** (`com.github.benruub1.knightmare`) follows stable `v*`
+  releases. It keeps the production data directory and identifier.
+- **Knightmare Dev** (`com.knightmare.dev`) follows every push to the `dev`
+  branch. It has its own data directory, executable name, updater endpoint
+  and signing key, so both applications can be installed and run at the same
+  time.
+
+The application version is `1.0.0` in `package.json`,
+`src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`; future releases
+follow semantic versioning (patch for fixes, minor for features, major for
+breaking changes). Dev builds use `<base>-dev.<run>.<attempt>`.
+
+- **Linux:** `deb` and `AppImage` (`pnpm build:prod`).
+- **Windows:** `nsis` and `msi` (`pnpm build:prod` on Windows; the
   platform-specific `src-tauri/tauri.windows.conf.json` selects those
   targets).
 - **macOS:** not configured for 1.0.0.
+
+`pnpm build:dev` and `pnpm build:prod` produce unsigned local installers.
+Signed updater artifacts are produced by the GitHub Actions workflows (or by
+passing `--sign` to `scripts/build-channel.mjs` with the signing key
+environment variables set).
+
+See [`docs/distribution.md`](docs/distribution.md) for the full channel
+design, local build commands, CI publishing, required GitHub secrets,
+repository-visibility requirements, key rotation, Windows update testing,
+troubleshooting and recovery.
 
 The installer contains only the compiled application and the frontend assets
 in `dist/`. It deliberately does **not** contain a chess engine, PGN files,
@@ -563,10 +583,13 @@ user databases, credentials, source maps or development artefacts.
 
 The library database is created at `chess.db` inside the OS application data
 directory reported by Tauri (`app_data_dir()`), for example
-`~/.local/share/com.github.benruub1.knightmare/chess.db` on Linux. Installing,
-updating or reinstalling the application never writes to that directory, and
-uninstalling does not remove it. Existing databases are migrated in place
-with a backup copy (`chess.db.backup-v{N}`) taken before each schema upgrade.
+`~/.local/share/com.github.benruub1.knightmare/chess.db` on Linux and
+`%APPDATA%\com.github.benruub1.knightmare\chess.db` on Windows. Knightmare Dev
+uses the separate `com.knightmare.dev` directory and never opens, copies or
+migrates the stable database. Installing, updating or reinstalling either
+application never writes to the other's data directory, and uninstalling does
+not remove it. Existing databases are migrated in place with a backup copy
+(`chess.db.backup-v{N}`) taken before each schema upgrade.
 
 ### Outstanding engine work
 
@@ -585,12 +608,19 @@ Windows machine, then
 
 ```sh
 pnpm install
-pnpm tauri build                  # NSIS and MSI installers under src-tauri/target/release/bundle/
+pnpm build:prod                   # NSIS and MSI installers under src-tauri/target/release/bundle/
 ```
 
 - `src-tauri/tauri.windows.conf.json` is merged into the main configuration
   on Windows only and selects the NSIS/MSI targets. It does not bundle an
   engine.
+- A signed build (including updater `.sig` files) is produced by the release
+  workflow. Locally, set `TAURI_SIGNING_PRIVATE_KEY` and
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, then run
+  `node scripts/build-channel.mjs prod --sign`.
+- A direct `pnpm tauri build` without a signing key fails because the
+  production config enables updater artifacts. Use `pnpm build:prod` for an
+  unsigned local installer.
 - The frontend is platform independent; the backend needs the MSVC
   toolchain and the WebView2 runtime (the installer downloads it).
 - Cross-compiling from Linux or macOS is not supported: Tauri on Windows
