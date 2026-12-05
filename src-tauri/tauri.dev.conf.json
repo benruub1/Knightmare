@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Knightmare Dev",
+  "mainBinaryName": "knightmare-dev",
+  "version": "1.0.0-dev.1",
+  "identifier": "com.knightmare.dev",
+  "app": {
+    "windows": [
+      {
+        "title": "Knightmare Dev",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 700,
+        "minHeight": 500,
+        "resizable": true,
+        "center": true
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "shortDescription": "Knightmare Dev — development channel",
+    "longDescription": "Development build of Knightmare. It updates automatically from the development branch and keeps its data separate from the stable Knightmare application."
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVENTRCRTA5RUVDQjQ4NEYKUldSUFNNdnVDYjVVWFlHRThWeEFHaHgxa1cydEhoWGYwc2JiRXkwOEVMNG41Zk41ZlpjRlNLUW8K",
+      "endpoints": [
+        "https://github.com/benruub1/Knightmare/releases/download/dev/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

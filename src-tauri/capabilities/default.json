@@ -5,6 +5,8 @@
   "permissions": [
     "core:default",
     "core:window:allow-set-fullscreen",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

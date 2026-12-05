@@ -23,6 +23,14 @@ src-tauri/binaries/
 *.local
 !.env.example
 
+# Generated release/build artefacts
+.tauri-build.conf.json
+release/
+
+# Tauri updater signing keys (never commit private keys)
+*.key
+*.key.pub
+
 # Logs & debugging
 *.log
 npm-debug.log*

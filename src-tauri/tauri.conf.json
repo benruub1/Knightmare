@@ -25,6 +25,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,5 +38,16 @@
     "longDescription": "Knightmare is a standalone desktop chess analysis application with a local game library, move tree, opening explorer, studies and optional external UCI engine analysis.",
     "publisher": "benruub1",
     "copyright": "Copyright © 2026 benruub1"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdEOEQ3OTE4NEFEMzc1NkIKUldScmRkTktHSG1OZldrajE5cFlwcW0yVzI1MG9mWWVBMWV3cGc3cEJ2Q01pNjRVczZkTGFlcUcK",
+      "endpoints": [
+        "https://github.com/benruub1/Knightmare/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
