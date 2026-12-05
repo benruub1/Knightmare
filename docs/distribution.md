@@ -189,12 +189,13 @@ in a **private** repository are not anonymously readable, so an updater
 pointed at a private repository will receive 403/404 responses and the app
 will continue startup without updating.
 
-Choose one of these before the first release:
+`benruub1/Knightmare` is **public**, so its own release assets are anonymously
+readable and no `UPDATE_REPO` override is needed. Both workflows still warn
+(non-blocking) if the release repository is ever private again.
 
-- **Make the source repository public.** This is the simplest option when the
-  source can be public.
-- **Use a public releases-only repository.** Create a public repository, for
-  example `benruub1/Knightmare-releases`, and set the repository variable:
+If the source repository must become private in the future, use a public
+releases-only repository instead. Create one, for example
+`benruub1/Knightmare-releases`, and set the repository variable:
 
   ```sh
   gh variable set UPDATE_REPO --body benruub1/Knightmare-releases
@@ -211,10 +212,10 @@ Choose one of these before the first release:
   `RELEASES_TOKEN` is a fine-grained personal access token (or GitHub App
   token) with `Contents: Read and write` on the releases repository.
 
-Set `UPDATE_REPO` **before the first release**. The endpoint is compiled into
-each build; changing it later only affects newly built versions. Existing
-installations keep the old endpoint and must be updated through that endpoint
-or reinstalled manually.
+When using the releases-only option, set `UPDATE_REPO` **before the first
+release**. The endpoint is compiled into each build; changing it later only
+affects newly built versions. Existing installations keep the old endpoint
+and must be updated through that endpoint or reinstalled manually.
 
 ## Secrets
 
@@ -230,9 +231,11 @@ belongs in the configuration; the private key and password belong in a
 password manager and in GitHub Actions secrets.
 
 The public keys currently embedded in the repository were generated for this
-setup. The matching private keys are **not** in the repository. If they are
-not already in secure storage, retrieve them from the temporary setup
-location before it is cleared, then delete the temporary copy.
+setup. The matching private keys are **not** in the repository. All four
+secrets are already configured on the repository, so CI can sign without a
+local copy. Keep a local backup of both key pairs and their passwords in a
+password manager anyway: GitHub secrets are write-only, so a lost private key
+can only be replaced through the key-rotation procedure below.
 
 Set the four required secrets:
 
