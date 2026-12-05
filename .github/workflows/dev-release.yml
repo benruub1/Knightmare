@@ -87,6 +87,9 @@ jobs:
       - name: Distribution checks
         run: pnpm check:distribution
 
+      - name: Build frontend for Rust checks
+        run: pnpm build
+
       - name: Rust checks
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 
