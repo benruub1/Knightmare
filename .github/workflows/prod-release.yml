@@ -23,6 +23,17 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify the tag is on main
+        shell: bash
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::Stable releases must be tagged on main; $GITHUB_SHA is not reachable from main."
+            exit 1
+          fi
 
       - name: Check release asset visibility
         shell: bash

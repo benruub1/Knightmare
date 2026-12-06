@@ -5,14 +5,19 @@ applications:
 
 | | Knightmare (stable) | Knightmare Dev |
 | --- | --- | --- |
-| Identifier | `com.github.benruub1.knightmare` | `com.knightmare.dev` |
+| Identifier | `com.github.benruub1.knightmare` | `com.github.benruub1.knightmare.dev` |
 | Product name | `Knightmare` | `Knightmare Dev` |
 | Executable | `knightmare` / `knightmare.exe` | `knightmare-dev` / `knightmare-dev.exe` |
 | Tauri config | `src-tauri/tauri.conf.json` | base + `src-tauri/tauri.dev.conf.json` |
+| MSI upgrade code | `fb68bc38-9afc-53e3-b634-a037bd3e1cc0` | `e9db3212-f032-519a-b072-0ccaee713a99` |
 | Update endpoint | `/releases/latest/download/latest.json` | `/releases/download/dev/latest.json` |
 | Signing key | `TAURI_SIGNING_PRIVATE_KEY_PROD` | `TAURI_SIGNING_PRIVATE_KEY_DEV` |
 | Version shape | `1.2.3` | `1.2.3-dev.<run>.<attempt>` |
-| Data directory | `<app data>/com.github.benruub1.knightmare` | `<app data>/com.knightmare.dev` |
+| Data directory | `<app data>/com.github.benruub1.knightmare` | `<app data>/com.github.benruub1.knightmare.dev` |
+
+Both channels ship MSI and NSIS installers on Windows. The Dev identifier is
+the stable identifier plus `.dev`, so the two share the existing company
+prefix without inventing a new one.
 
 The stable application keeps its production identifier, product name, data
 directory and versioning. The Dev application uses a different identifier,
@@ -33,9 +38,12 @@ storage or update channel.
 - **Updater:** each application embeds its own endpoint and public key. A Dev
   manifest is never served by the stable endpoint, and a stable release is
   never published as a Dev update.
-- **Installers:** the Windows installer product names and shortcuts differ;
-  the Linux package and binary are `knightmare-dev`. Both applications can be
-  installed and launched at the same time.
+- **Installers:** the Windows product names, Start Menu entries and install
+  directories differ (`Knightmare` and `Knightmare Dev`), and each channel has
+  its own persistent WiX upgrade code. MSI upgrades only match installers with
+  the same upgrade code, so Stable and Dev can never upgrade or uninstall each
+  other. The Linux package and binary are `knightmare-dev`. Both applications
+  can be installed and launched at the same time.
 
 ## Versioning
 
@@ -44,6 +52,10 @@ storage or update channel.
 - Dev versions are derived from the stable base:
   `<base>-dev.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>`. The suffix is a valid
   SemVer prerelease and increases monotonically for each workflow run.
+- WiX does not accept a SemVer prerelease as the MSI `ProductVersion`, so the
+  build sets `bundle.windows.wix.version` to the numeric
+  `<major>.<minor>.<run>.<attempt>`. The application version, updater
+  comparison and installer filenames still use the SemVer dev version.
 - Production tags are `v<stable SemVer>`, for example `v1.0.1`. The production
   workflow rejects tags with a prerelease suffix and rejects a version that is
   not newer than the latest stable GitHub release.
@@ -51,10 +63,11 @@ storage or update channel.
   `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and (for prerelease
   versions) `src-tauri/tauri.dev.conf.json` together.
 
-`pnpm check:distribution` verifies the stable identifier, the Dev identifier,
-the separate endpoints and public keys, the updater permissions, and the
-version agreement between `package.json`, `Cargo.toml` and the Tauri config.
-Run it before every release.
+`pnpm check:distribution` verifies the stable identifier, the Dev identifier
+(derived from the stable one), the separate endpoints, public keys and WiX
+upgrade codes, the Windows/Linux bundle targets, the updater permissions, and
+the version agreement between `package.json`, `Cargo.toml` and the Tauri
+config. Run it before every release.
 
 ## Local builds
 
@@ -77,56 +90,72 @@ pnpm check:distribution
 Unsigned local Dev build (no updater `.sig` files):
 
 ```sh
-node scripts/build-channel.mjs dev --version 1.0.0-dev.local.1
+pnpm build:dev
 ```
 
 Signed local Dev build (produces updater signatures):
 
 ```sh
-export TAURI_SIGNING_PRIVATE_KEY=/secure/path/dev.key
-export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='...'
-node scripts/build-channel.mjs dev --version 1.0.0-dev.local.1 --sign
+export TAURI_SIGNING_PRIVATE_KEY_DEV=/secure/path/dev.key
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD_DEV='...'
+pnpm build:dev
 ```
 
-The script temporarily sets the version in all version-bearing files, merges
-`src-tauri/tauri.dev.conf.json`, builds with `KNIGHTMARE_CHANNEL=dev`, and
-restores the tracked files afterwards. Pass `--no-restore` only in CI or when
-you deliberately want the version changes left in the working tree.
-
-### Production build
-
-Unsigned local production build (normal installers, no updater signatures):
+`build:dev` maps the `_DEV` variables onto the standard names Tauri expects,
+so the private key is never passed on the command line or written to a log. A
+custom version must keep the numeric `<major>.<minor>.<patch>-dev.<run>.<attempt>`
+shape because it is also converted to the MSI version:
 
 ```sh
-node scripts/build-channel.mjs prod
+node scripts/build-channel.mjs dev --version 1.0.0-dev.123.1
 ```
 
-Signed local production build:
+### Stable build
+
+Unsigned local Stable build (normal installers, no updater signatures):
 
 ```sh
-export TAURI_SIGNING_PRIVATE_KEY=/secure/path/prod.key
-export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='...'
-node scripts/build-channel.mjs prod --version 1.0.1 --sign
+pnpm build:stable
 ```
 
-`pnpm build:dev` and `pnpm build:prod` are convenience aliases for the
-unsigned forms.
+Signed local Stable build:
 
-> `src-tauri/tauri.conf.json` sets `createUpdaterArtifacts: true` so a
-> configured production build always produces signed updater artifacts. A
-> direct `pnpm tauri build` without a signing key therefore fails with
-> "A public key has been found, but no private key". Use `build:prod` for
-> unsigned local installers, or set the signing key environment variables.
+```sh
+export TAURI_SIGNING_PRIVATE_KEY_PROD=/secure/path/prod.key
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD='...'
+pnpm build:stable
+```
+
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are also
+accepted for Stable. `pnpm build:prod` remains as an alias for
+`pnpm build:stable`.
+
+When a signing key is present the build automatically enables updater
+artifacts; `--sign` forces it and fails if the key is missing. Without a key
+the wrapper disables updater artifacts so local installers still build.
+
+The wrapper temporarily sets the version in all version-bearing files, merges
+the channel config, builds with `KNIGHTMARE_CHANNEL=dev|prod`, and restores
+the tracked files afterwards. Pass `--no-restore` only in CI or when you
+deliberately want the version changes left in the working tree.
+
+> A direct `pnpm tauri build` does not apply the channel overlay. Use the
+> `build:dev` / `build:stable` scripts for channel builds.
 
 ### Artefacts
 
 Tauri writes bundles under `src-tauri/target/release/bundle/`:
 
-- Windows: `nsis/*-setup.exe` and, for stable builds, `msi/*.msi`, with
-  `.sig` files when signed.
+- Windows: `nsis/*-setup.exe` and `msi/*.msi`, with `.sig` files when signed.
+  - Stable: `Knightmare_<version>_x64-setup.exe`,
+    `Knightmare_<version>_x64_en-US.msi`.
+  - Dev: `Knightmare Dev_<version>_x64-setup.exe`,
+    `Knightmare Dev_<version>_x64_en-US.msi`.
 - Linux: `deb/*.deb` and `appimage/*.AppImage`.
 - The signed update manifest is generated separately by
-  `scripts/release-manifest.mjs` in CI.
+  `scripts/release-manifest.mjs` in CI. It renames the assets to
+  `knightmare-setup.exe` / `knightmare.msi` and
+  `knightmare-dev-setup.exe` / `knightmare-dev.msi`.
 
 Linux builds skip the startup updater check on purpose. The published
 updater artefacts are Windows-only; a Linux build must not fail startup
@@ -148,8 +177,8 @@ and on manual `workflow_dispatch`.
 3. Computes `VERSION=<base>-dev.<run>.<attempt>`.
 4. Builds and signs Knightmare Dev with `TAURI_SIGNING_PRIVATE_KEY_DEV`.
 5. Generates `release/latest.json`.
-6. Publishes a prerelease tagged `dev-<version>` containing the NSIS
-   installer and the manifest.
+6. Publishes a prerelease tagged `dev-<version>` containing the MSI and NSIS
+   installers and the manifest.
 7. Creates the rolling `dev` release if needed and uploads the newest
    `latest.json` to it with `--clobber`.
 
@@ -157,24 +186,26 @@ The Dev application endpoint is
 `https://github.com/<owner>/<repo>/releases/download/dev/latest.json`.
 Because it is a fixed URL, the newest Dev build is always served from the
 rolling `dev` release. The versioned prerelease keeps the history and the
-installer.
+installers.
 
-Dev ships NSIS only. WiX/MSI rejects non-numeric prerelease identifiers such
-as `dev`, so the Dev version format cannot be used for an MSI bundle. The
-stable channel ships both NSIS and MSI.
+Both channels ship NSIS and MSI. The Dev MSI uses the numeric
+`<major>.<minor>.<run>.<attempt>` WiX version derived at build time while the
+app version remains a SemVer prerelease.
 
 ### Production workflow
 
 `.github/workflows/prod-release.yml` runs on tags matching `v*`.
 
 1. Preflight checks the production signing secrets.
-2. Rejects tags that are not stable SemVer (`v1.0.1` is accepted,
+2. Rejects a tag whose commit is not reachable from `main`, so a `dev` commit
+   cannot be published as Stable.
+3. Rejects tags that are not stable SemVer (`v1.0.1` is accepted,
    `v1.0.1-dev.1` is not).
-3. Rejects a version that is not newer than the latest stable GitHub release.
-4. Runs the same TypeScript, Rust and distribution checks.
-5. Builds and signs Knightmare with `TAURI_SIGNING_PRIVATE_KEY_PROD`.
-6. Generates `release/latest.json`.
-7. Publishes the stable release `v<version>` with the installers and
+4. Rejects a version that is not newer than the latest stable GitHub release.
+5. Runs the same TypeScript, Rust and distribution checks.
+6. Builds and signs Knightmare with `TAURI_SIGNING_PRIVATE_KEY_PROD`.
+7. Generates `release/latest.json`.
+8. Publishes the stable release `v<version>` with the installers and
    `latest.json`.
 
 The stable endpoint is
@@ -237,7 +268,11 @@ local copy. Keep a local backup of both key pairs and their passwords in a
 password manager anyway: GitHub secrets are write-only, so a lost private key
 can only be replaced through the key-rotation procedure below.
 
-Set the four required secrets:
+Set the four required GitHub secrets. The Stable workflow maps
+`TAURI_SIGNING_PRIVATE_KEY_PROD` onto the standard
+`TAURI_SIGNING_PRIVATE_KEY` name that Tauri reads; the Dev workflow does the
+same for `TAURI_SIGNING_PRIVATE_KEY_DEV`. The local build scripts perform the
+same mapping.
 
 ```sh
 gh secret set TAURI_SIGNING_PRIVATE_KEY_DEV < /secure/path/knightmare-dev.key
@@ -285,12 +320,13 @@ The frontend runs `checkForUpdatesOnStartup()` before `redraw()` and before
 1. Skip the check outside the Tauri runtime, and on non-Windows platforms.
 2. Show a small overlay and call the updater with a 5 second check timeout.
 3. If no update exists, hide the overlay and continue normal startup.
-4. If an update exists, download and install it with a 10 minute download
-   timeout, showing progress.
-5. On Windows the installer exits the application and restarts it. On other
-   platforms the app would relaunch explicitly; those platforms are not part
-   of the published update channel.
-6. Offline, server, signature, download and install errors are caught. The
+4. If an update exists, show the new version and offer **Install and restart**
+   or **Later**. Updates are never installed without this confirmation.
+5. On **Install and restart**, download and install with a 10 minute download
+   timeout, showing progress; the installer then restarts the application.
+6. On **Later** (or Escape), hide the overlay and continue with the installed
+   version. The prompt is shown again on the next launch.
+7. Offline, server, signature, download and install errors are caught. The
    error is logged and the installed version starts normally.
 
 A failed install cannot create an endless restart loop. Before downloading,
@@ -313,9 +349,17 @@ a Linux build cannot prove it.
 1. Install an older signed build, for example stable `1.0.0`.
 2. Publish a newer build through the relevant workflow.
 3. Launch the application.
-4. Confirm the update overlay appears, the download completes, the passive
-   installer runs, and the application restarts at the new version.
-5. Confirm the database still opens and the library is intact.
+4. Confirm the update prompt appears with **Install and restart** and
+   **Later**. Choose **Install and restart**.
+5. Confirm the download progress completes, the passive installer runs, and
+   the application restarts at the new version.
+6. Confirm the database still opens and the library is intact.
+
+### Postpone
+
+1. With an update available, launch the application and choose **Later**.
+2. Confirm the app starts normally at the old version and no download starts.
+3. Relaunch and confirm the prompt appears again.
 
 ### Failure handling
 
@@ -344,9 +388,9 @@ a Linux build cannot prove it.
 
 | Platform | Stable database | Dev database |
 | --- | --- | --- |
-| Windows | `%APPDATA%\com.github.benruub1.knightmare\chess.db` | `%APPDATA%\com.knightmare.dev\chess.db` |
-| Linux | `~/.local/share/com.github.benruub1.knightmare/chess.db` | `~/.local/share/com.knightmare.dev/chess.db` |
-| macOS | `~/Library/Application Support/com.github.benruub1.knightmare/chess.db` | `~/Library/Application Support/com.knightmare.dev/chess.db` |
+| Windows | `%APPDATA%\com.github.benruub1.knightmare\chess.db` | `%APPDATA%\com.github.benruub1.knightmare.dev\chess.db` |
+| Linux | `~/.local/share/com.github.benruub1.knightmare/chess.db` | `~/.local/share/com.github.benruub1.knightmare.dev/chess.db` |
+| macOS | `~/Library/Application Support/com.github.benruub1.knightmare/chess.db` | `~/Library/Application Support/com.github.benruub1.knightmare.dev/chess.db` |
 
 Take a hash of the stable database before and after installing or updating
 Dev; it must not change. The stable database must never be copied or migrated
@@ -368,8 +412,8 @@ into the Dev directory.
 - Confirm the manifest `version` is greater than the running version. SemVer
   prereleases sort below the corresponding stable version.
 - Confirm the manifest has an entry for the installed bundle type:
-  `windows-x86_64-nsis` for NSIS, `windows-x86_64-msi` for stable MSI, and
-  the `windows-x86_64` fallback.
+  `windows-x86_64-nsis` for NSIS, `windows-x86_64-msi` for MSI, and the
+  `windows-x86_64` fallback.
 - Confirm the asset URL in the manifest returns the installer, not an HTML
   login page.
 
@@ -396,6 +440,25 @@ into the Dev directory.
 The guard expires after 10 minutes. If you need to retry immediately in a
 development build, clear `localStorage["knightmare.update.lastAttempt"]` in
 the webview devtools. Do not delete the database to clear an update guard.
+
+### A Dev build was published as Stable
+
+- The production workflow rejects tags that are not stable SemVer and tags
+  whose commit is not reachable from `main`. If a release still looks wrong,
+  delete the release and tag, then publish a corrected higher version; never
+  reuse the tag.
+- Check the release's assets: a Stable release must not contain
+  `knightmare-dev-*` assets, and its `latest.json` must use the Stable URLs.
+- Check the installed app's identifier: Stable is
+  `com.github.benruub1.knightmare`; Dev adds `.dev`.
+
+### Installing Dev replaced Stable (or vice versa)
+
+This must not happen. Verify that the installed product names differ
+(`Knightmare` vs `Knightmare Dev`), that the WiX upgrade codes in
+`tauri.conf.json` and `tauri.dev.conf.json` are the fixed, distinct values,
+and that `pnpm check:distribution` passes. Reinstall the affected app if an
+old build with the wrong identity was installed.
 
 ### A bad release was published
 
@@ -425,11 +488,12 @@ the webview devtools. Do not delete the database to clear an update guard.
 
 The following require Windows CI and real Windows hardware:
 
-- NSIS (both channels) and MSI (stable) installer behaviour, including
-  passive install and restart.
-- WebView2 update overlay rendering.
+- NSIS and MSI installer behaviour for both channels, including upgrade,
+  passive install, restart and side-by-side installation.
+- WebView2 update prompt and progress rendering.
 - Signature verification and download progress in the packaged Windows app.
-- Simultaneous stable/Dev installation and start-menu shortcuts.
+- The two MSI upgrade codes producing independent upgrades.
+- Simultaneous stable/Dev installation and Start Menu shortcuts.
 - Data-directory separation under `%APPDATA%`.
 
 Linux builds verify the frontend bundle, the channel define, the Dev overlay,
