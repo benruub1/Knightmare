@@ -32,8 +32,8 @@ const restore = !flag('--no-restore');
 const updateRepo = option('--update-repo') ?? process.env.KNIGHTMARE_UPDATE_REPO;
 
 // Tauri's updater CLI only reads the standard signing variables. Map the
-// channel-specific names used by CI and local builds onto them, without ever
-// printing the key or password.
+// channel-specific names used by CI onto them, without ever printing the key
+// or password.
 const env = { ...process.env };
 const suffix = channel === 'dev' ? '_DEV' : '_PROD';
 if (!env.TAURI_SIGNING_PRIVATE_KEY && env[`TAURI_SIGNING_PRIVATE_KEY${suffix}`]) {
@@ -47,9 +47,16 @@ if (
     env[`TAURI_SIGNING_PRIVATE_KEY_PASSWORD${suffix}`];
 }
 
-// Sign automatically when a key is available; --sign forces it (and fails
-// clearly if the key is missing).
-const sign = flag('--sign') || Boolean(env.TAURI_SIGNING_PRIVATE_KEY);
+// Release signing is explicit and reserved for the GitHub Actions workflows.
+// Local builds are unsigned even if a key happens to be present in the
+// environment; pass --sign to opt in.
+const sign = flag('--sign');
+if (sign && !env.TAURI_SIGNING_PRIVATE_KEY) {
+  console.error(
+    `[build] --sign requires TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY${suffix}`,
+  );
+  process.exit(2);
+}
 
 if (updateRepo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(updateRepo)) {
   console.error(`[build] invalid update repository: ${updateRepo}`);

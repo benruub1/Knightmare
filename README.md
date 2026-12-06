@@ -565,16 +565,20 @@ breaking changes). Dev builds use `<base>-dev.<run>.<attempt>`.
   `src-tauri/tauri.windows.conf.json` selects those targets).
 - **macOS:** not configured for 1.0.0.
 
-`pnpm build:stable` and `pnpm build:dev` produce unsigned local installers
-unless a signing key is present. Set `TAURI_SIGNING_PRIVATE_KEY_PROD` /
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD` for Stable, or
-`TAURI_SIGNING_PRIVATE_KEY_DEV` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_DEV`
-for Dev, to produce signed updater artifacts; the scripts map those names
-onto the standard Tauri variables. `pnpm build:prod` remains an alias for
-`pnpm build:stable`.
+`pnpm build:stable` and `pnpm build:dev` produce **unsigned** local
+installers. Release signing is exclusive to the GitHub Actions workflows,
+which set `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` from the channel-specific secrets only
+for the duration of the signed build. Local development never needs a private
+key. To opt into signing a local build, pass `--sign` to
+`scripts/build-channel.mjs` and provide the channel key
+(`TAURI_SIGNING_PRIVATE_KEY_PROD` or `TAURI_SIGNING_PRIVATE_KEY_DEV`); the
+script maps it onto the standard Tauri variables. `pnpm build:prod` remains
+an alias for `pnpm build:stable`.
 
-See [`docs/distribution.md`](docs/distribution.md) for the full channel
-design, local build commands, CI publishing, required GitHub secrets,
+See [`RELEASING.md`](RELEASING.md) for the signing and release procedure and
+[`docs/distribution.md`](docs/distribution.md) for the full channel design,
+local build commands, CI publishing, required GitHub secrets,
 repository-visibility requirements, key rotation, Windows update testing,
 troubleshooting and recovery.
 

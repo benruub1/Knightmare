@@ -93,18 +93,21 @@ Unsigned local Dev build (no updater `.sig` files):
 pnpm build:dev
 ```
 
-Signed local Dev build (produces updater signatures):
+Signed local Dev build (opt-in; produces updater signatures):
 
 ```sh
 export TAURI_SIGNING_PRIVATE_KEY_DEV=/secure/path/dev.key
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD_DEV='...'
-pnpm build:dev
+node scripts/build-channel.mjs dev --sign
 ```
 
 `build:dev` maps the `_DEV` variables onto the standard names Tauri expects,
-so the private key is never passed on the command line or written to a log. A
-custom version must keep the numeric `<major>.<minor>.<patch>-dev.<run>.<attempt>`
-shape because it is also converted to the MSI version:
+so the private key is never passed on the command line or written to a log.
+Signing is explicit: `pnpm build:dev` stays unsigned even if a key happens to
+be present in the environment. Release signing is performed by the GitHub
+Actions workflows. A custom version must keep the numeric
+`<major>.<minor>.<patch>-dev.<run>.<attempt>` shape because it is also
+converted to the MSI version:
 
 ```sh
 node scripts/build-channel.mjs dev --version 1.0.0-dev.123.1
@@ -118,21 +121,23 @@ Unsigned local Stable build (normal installers, no updater signatures):
 pnpm build:stable
 ```
 
-Signed local Stable build:
+Signed local Stable build (opt-in):
 
 ```sh
 export TAURI_SIGNING_PRIVATE_KEY_PROD=/secure/path/prod.key
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD='...'
-pnpm build:stable
+node scripts/build-channel.mjs stable --sign
 ```
 
 `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are also
 accepted for Stable. `pnpm build:prod` remains as an alias for
 `pnpm build:stable`.
 
-When a signing key is present the build automatically enables updater
-artifacts; `--sign` forces it and fails if the key is missing. Without a key
-the wrapper disables updater artifacts so local installers still build.
+`--sign` is required to enable updater artifacts. Without it the wrapper
+disables updater artifacts, so local installers build without any signing
+credentials. `--sign` fails with a clear error if no channel key is
+available. This keeps signing exclusive to GitHub Actions while still
+allowing an explicit local signed build for debugging.
 
 The wrapper temporarily sets the version in all version-bearing files, merges
 the channel config, builds with `KNIGHTMARE_CHANNEL=dev|prod`, and restores
@@ -164,7 +169,22 @@ because the manifest has no Linux entry.
 ## CI publishing
 
 Both workflows run on `windows-latest` and use the official Tauri updater
-signing flow.
+signing flow. **GitHub Actions is the only release-signing environment.**
+Local `pnpm build:stable` / `pnpm build:dev` builds are unsigned unless
+`--sign` is passed explicitly.
+
+- Each workflow maps its channel secret onto Tauri's standard
+  `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+  variables only for the build step. The Stable workflow never reads a Dev
+  secret and the Dev workflow never reads a Stable secret.
+- The workflows run on pushes to this repository (and Stable tags), not on
+  `pull_request`, so fork pull requests cannot access the signing secrets.
+- The private key is never written to the workspace or uploaded. The release
+  directory is verified to contain only the installers, their `.sig` files and
+  `latest.json` before publishing.
+- Signing failure, missing credentials, a wrong-channel key, an invalid
+  signature, a cross-channel signature or a tampered artifact all stop the
+  workflow before publication.
 
 ### Dev workflow
 
@@ -177,9 +197,13 @@ and on manual `workflow_dispatch`.
 3. Computes `VERSION=<base>-dev.<run>.<attempt>`.
 4. Builds and signs Knightmare Dev with `TAURI_SIGNING_PRIVATE_KEY_DEV`.
 5. Generates `release/latest.json`.
-6. Publishes a prerelease tagged `dev-<version>` containing the MSI and NSIS
+6. Verifies the MSI and NSIS signatures with
+   `scripts/verify-signatures.mjs`: the Dev public key must accept them, the
+   Stable public key must reject them, a tampered copy must be rejected, and
+   the release directory must contain no unexpected files.
+7. Publishes a prerelease tagged `dev-<version>` containing the MSI and NSIS
    installers and the manifest.
-7. Creates the rolling `dev` release if needed and uploads the newest
+8. Creates the rolling `dev` release if needed and uploads the newest
    `latest.json` to it with `--clobber`.
 
 The Dev application endpoint is
@@ -205,7 +229,11 @@ app version remains a SemVer prerelease.
 5. Runs the same TypeScript, Rust and distribution checks.
 6. Builds and signs Knightmare with `TAURI_SIGNING_PRIVATE_KEY_PROD`.
 7. Generates `release/latest.json`.
-8. Publishes the stable release `v<version>` with the installers and
+8. Verifies the MSI and NSIS signatures with
+   `scripts/verify-signatures.mjs`: the Stable public key must accept them,
+   the Dev public key must reject them, a tampered copy must be rejected, and
+   the release directory must contain no unexpected files.
+9. Publishes the stable release `v<version>` with the installers and
    `latest.json`.
 
 The stable endpoint is
@@ -268,11 +296,19 @@ local copy. Keep a local backup of both key pairs and their passwords in a
 password manager anyway: GitHub secrets are write-only, so a lost private key
 can only be replaced through the key-rotation procedure below.
 
-Set the four required GitHub secrets. The Stable workflow maps
+Set the four required GitHub secrets. These are the existing, already
+configured names; they are deliberately not renamed. The Stable workflow maps
 `TAURI_SIGNING_PRIVATE_KEY_PROD` onto the standard
-`TAURI_SIGNING_PRIVATE_KEY` name that Tauri reads; the Dev workflow does the
-same for `TAURI_SIGNING_PRIVATE_KEY_DEV`. The local build scripts perform the
-same mapping.
+`TAURI_SIGNING_PRIVATE_KEY` name that Tauri reads, and the Dev workflow does
+the same for `TAURI_SIGNING_PRIVATE_KEY_DEV`. The mapping happens only inside
+the respective signed build step. The local build scripts perform the same
+mapping only when `--sign` is passed explicitly.
+
+If your organisation uses the `STABLE_SIGNING_PRIVATE_KEY` /
+`DEV_SIGNING_PRIVATE_KEY` naming convention, treat those as documentation
+labels only: the repository's workflows read the `TAURI_SIGNING_*_PROD` and
+`TAURI_SIGNING_*_DEV` secrets above. Renaming the GitHub secrets would require
+changing both workflows and would not improve isolation.
 
 ```sh
 gh secret set TAURI_SIGNING_PRIVATE_KEY_DEV < /secure/path/knightmare-dev.key
@@ -290,6 +326,39 @@ gh variable list
 
 The Dev and production keys must remain different. `pnpm check:distribution`
 fails if the embedded public keys or endpoints are identical.
+
+## Identifying a signing key
+
+Every minisign/rsign key pair has an 8-byte key ID. The embedded public keys
+print it in their `untrusted comment` line:
+
+| Channel | Embedded public key ID |
+| --- | --- |
+| Stable | `7D8D79184AD3756B` |
+| Dev | `5D54BE09EECB484F` |
+
+You can identify a private key **without decrypting it** by reading the key ID
+from its non-secret header and comparing it with those values:
+
+- Tauri v2 / minisign secret key: the key ID is bytes 4–12 of the
+  base64-decoded second line.
+- Tauri v1 / rsign secret key: the key ID is bytes 54–62 of the
+  base64-decoded second line.
+
+A public key file is itself base64 of a two-line minisign text; the key ID is
+in the comment and at bytes 2–10 of the decoded second line.
+
+The local `C:\Users\benru\.tauri\Knightmare.key` is an **rsign** secret key
+with key ID `E21D0BA02379A82A`. It matches neither the Stable nor the Dev
+public key. Its sibling `Knightmare.pub` is a different minisign key
+(`990EB27F58A83028`), so the two files are not a matching pair. Do not upload
+that private key, do not use it to sign a release, and do not replace either
+embedded public key because of it.
+
+If the header comparison is inconclusive, sign a throwaway file with the key
+using the Tauri signer, inspect the key ID in the resulting signature, and
+discard the signature. Do this only on a trusted local machine; never print
+the private key or password and never run it in CI logs.
 
 ## Key rotation
 
