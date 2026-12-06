@@ -149,15 +149,42 @@ To opt into a local signed build for debugging, pass `--sign` and provide the
 channel key:
 
 ```sh
-export TAURI_SIGNING_PRIVATE_KEY_DEV=/secure/path/dev.key
-export TAURI_SIGNING_PRIVATE_KEY_PASSWORD_DEV='...'
+export TAURI_SIGNING_PRIVATE_KEY_DEV="$HOME/.tauri/knightmare-keys/dev.key"
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD_DEV="$(cat "$HOME/.tauri/knightmare-keys/dev.password")"
 node scripts/build-channel.mjs dev --sign
 ```
 
-The script maps the `_DEV` / `_PROD` variable onto Tauri's standard name. It
-never prints the key or password. Release signing still belongs in CI; do not
-upload locally signed artifacts as a release unless you have deliberately
-verified them with `scripts/verify-signatures.mjs`.
+The script detects that the key value is a file path, reads it, and passes its
+content as `TAURI_SIGNING_PRIVATE_KEY` — the same variable CI uses. A value
+that is already key content is passed through unchanged. It never prints the
+key or password. Updater signatures are emitted for the Windows MSI/NSIS
+targets; a Linux build can finish without `.sig` files even with `--sign`.
+Release signing still belongs in CI; do not upload locally signed artifacts as
+a release unless you have deliberately verified them with
+`scripts/verify-signatures.mjs`.
+
+## Current signing keys
+
+Both channels use independent, password-protected key pairs generated on
+2026-12-06. They live outside the repository:
+
+| Channel | Private key | Public key | Password file | Public key ID |
+| --- | --- | --- | --- | --- |
+| Stable | `~/.tauri/knightmare-keys/stable.key` | `~/.tauri/knightmare-keys/stable.key.pub` | `~/.tauri/knightmare-keys/stable.password` | `55A212F1CF4C9648` |
+| Dev | `~/.tauri/knightmare-keys/dev.key` | `~/.tauri/knightmare-keys/dev.key.pub` | `~/.tauri/knightmare-keys/dev.password` | `4518C74CBBFF6519` |
+
+The paths above are in the Linux/WSL home used to generate the keys. From
+Windows they are reachable through
+`\\wsl.localhost\<distro>\home\benru\.tauri\knightmare-keys`; copy them into
+your password manager rather than into the repository.
+
+The fingerprints are pinned in `scripts/signing-identities.mjs`. Both the
+distribution check and the release verifier fail if a Tauri config no longer
+matches them, so a key rotation must update the configs, that file, the
+matching GitHub secret, and this document together.
+
+The old `C:\Users\benru\.tauri\Knightmare.key` and `Knightmare.pub` were left in
+place, untouched. They are not used by either channel.
 
 ## Identifying which key belongs to each channel
 
@@ -166,58 +193,83 @@ The embedded public keys have these key IDs (shown in their minisign
 
 | Channel | Key ID |
 | --- | --- |
-| Stable | `7D8D79184AD3756B` |
-| Dev | `5D54BE09EECB484F` |
+| Stable | `55A212F1CF4C9648` |
+| Dev | `4518C74CBBFF6519` |
 
-To identify a private key without decrypting it, read the key ID from the
-non-secret header:
+The key ID is **not** readable from an rsign/minisign private-key header:
+rsign XOR-masks the stored key number until the key is decrypted with its
+password. Identify a key in one of these ways:
 
-- Tauri v2 / minisign secret key: bytes 4–12 of the base64-decoded second
-  line.
-- Tauri v1 / rsign secret key: bytes 54–62 of the base64-decoded second line.
+- Prefer the public key file. Its `untrusted comment` line shows the key ID:
+  `stable.key.pub` is `55A212F1CF4C9648` and `dev.key.pub` is
+  `4518C74CBBFF6519`.
+- If only the private key is available, decrypt it and sign a throwaway file
+  with `pnpm tauri signer sign`, then read the key ID from the signature. Never
+  print the private key or password and never run this in CI logs.
 
-Compare the result with the table above. Do not print the private key or
-password.
-
-The local `C:\Users\benru\.tauri\Knightmare.key` is an rsign key with key ID
-`E21D0BA02379A82A`. It matches **neither** channel. Its sibling
-`Knightmare.pub` is a different minisign key (`990EB27F58A83028`), so the two
-files are not a pair. Do not upload that key, do not use it to sign a release,
-and do not replace either embedded public key because of it.
-
-If the header is inconclusive, sign a throwaway file locally with
-`pnpm tauri signer sign`, inspect the key ID in the signature, then discard the
-signature. Never do this in CI logs.
+The legacy `C:\Users\benru\.tauri\Knightmare.key` is an rsign key whose stored
+key number is masked; its identity cannot be established without its password.
+Its sibling `Knightmare.pub` is a different minisign key
+(`990EB27F58A83028`), so the two files are not a matching pair. It is retained
+only for history and is not used to sign releases.
 
 ## Private key backup and recovery
 
-- Keep both private keys and passwords in a password manager, outside the
-  repository and outside GitHub.
-- GitHub secrets are write-only. Once a key is lost locally, the GitHub secret
-  is the only remaining copy.
-- The embedded public keys must not be changed unless you are performing a
-  deliberate rotation with a transition release.
-- If a private key is lost and no backup exists, existing installations cannot
-  verify new updates until they pass through a build containing a new public
-  key. Plan a manual reinstall/transition; do not silently replace the key.
+- Back up all three files per channel (private key, public key, password
+  file; six files total) to a password manager. Do not rely on this machine as
+  the only copy.
+- The public key file can also be reconstructed from the Tauri config; the
+  private key and password cannot.
+- GitHub secrets are write-only. You cannot download a secret to recover a
+  lost key, so the password-manager backup is the recovery source.
+- Restore a backup by copying the files back with owner-only permissions
+  (`chmod 600` for the private key and password, `chmod 644` for the public
+  key) and re-uploading the secrets:
+
+  ```sh
+  gh secret set TAURI_SIGNING_PRIVATE_KEY_PROD \
+    < ~/.tauri/knightmare-keys/stable.key
+  gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD \
+    < ~/.tauri/knightmare-keys/stable.password
+  gh secret set TAURI_SIGNING_PRIVATE_KEY_DEV \
+    < ~/.tauri/knightmare-keys/dev.key
+  gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD_DEV \
+    < ~/.tauri/knightmare-keys/dev.password
+  ```
+
+  `gh secret set` reads the value from stdin, so the key and password never
+  appear in the command line, shell history or CI logs.
+- If a private key is lost and no backup exists, that channel cannot sign
+  updates that existing installations will accept. Generate a new pair,
+  update the config and `scripts/signing-identities.mjs`, upload the new
+  secret, and publish a transition build signed with the still-available old
+  key that embeds the new public key. If the old key is also gone, every
+  installation must be reinstalled manually.
 
 ## Key rotation and transition releases
 
 Existing installations verify updates with the public key embedded in the
 **running** build. A build signed with a new key is rejected by an old
-installation, so rotation requires a transition:
+installation.
 
-1. Generate the new key pair and keep the old key available.
-2. Publish a transition build signed with the **old** key that embeds the
-   **new** public key.
-3. Install the transition build on test machines.
-4. Switch the CI secret to the new private key and publish the next release
-   signed with the new key.
-5. Keep the old key until every supported installation has passed through the
-   transition.
+This repository pins exactly one key per channel: the release verifier checks
+each artifact against the public key embedded in that same build, so a classic
+"new public key signed by the old private key" transition build does not pass
+the default pipeline. The supported rotation procedure is therefore:
 
-For Dev, a manual reinstall is usually acceptable. For Stable, test the
-transition on real Windows hardware first.
+1. Generate the new key pair and keep the old key available for reference.
+2. Update the channel Tauri config, `scripts/signing-identities.mjs`, the
+   matching GitHub secret, `RELEASING.md` and `docs/distribution.md` together.
+3. Publish the next release signed with the new key.
+4. Existing installations that still embed the old public key must be
+   uninstalled and reinstalled manually. There is no in-place update path.
+
+The 2026-12-06 replacement followed this hard-cutover procedure; reinstall was
+explicitly accepted. If an in-place transition is ever required, treat it as a
+one-off, manually reviewed change: temporarily point the verifier at the old
+key for the transition build, document why, and restore the pinned identity
+immediately afterwards. Do not weaken the default verification path
+permanently.
 
 ## Updater signatures vs Authenticode
 
@@ -241,6 +293,8 @@ vice versa. Do not treat one as proof of the other.
   `dev` and only reads the Dev secrets.
 - A wrong-channel signature fails verification and stops publication.
 - A tampered artifact fails verification and stops publication.
+- Builds installed before the 2026-12-06 key replacement embed the previous
+  public keys. They reject new updates and must be uninstalled and reinstalled.
 - A Dev build installed from before the identifier change
   (`com.knightmare.dev`) will not upgrade in place to the new
   `com.github.benruub1.knightmare.dev` identity. Uninstall the old Dev app
