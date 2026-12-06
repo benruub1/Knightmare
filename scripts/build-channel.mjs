@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 
 import {
@@ -36,8 +37,18 @@ const updateRepo = option('--update-repo') ?? process.env.KNIGHTMARE_UPDATE_REPO
 // or password.
 const env = { ...process.env };
 const suffix = channel === 'dev' ? '_DEV' : '_PROD';
-if (!env.TAURI_SIGNING_PRIVATE_KEY && env[`TAURI_SIGNING_PRIVATE_KEY${suffix}`]) {
-  env.TAURI_SIGNING_PRIVATE_KEY = env[`TAURI_SIGNING_PRIVATE_KEY${suffix}`];
+const channelKey = env[`TAURI_SIGNING_PRIVATE_KEY${suffix}`];
+if (
+  channelKey &&
+  !env.TAURI_SIGNING_PRIVATE_KEY &&
+  !env.TAURI_SIGNING_PRIVATE_KEY_PATH
+) {
+  // CI stores the key content in the secret; local developers usually point
+  // at a file. Read a path and pass its content, matching the CI path exactly.
+  // The key is only ever held in the child process environment, never printed.
+  env.TAURI_SIGNING_PRIVATE_KEY = existsSync(channelKey)
+    ? readFileSync(channelKey, 'utf8').trim()
+    : channelKey;
 }
 if (
   !env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD &&
@@ -51,9 +62,13 @@ if (
 // Local builds are unsigned even if a key happens to be present in the
 // environment; pass --sign to opt in.
 const sign = flag('--sign');
-if (sign && !env.TAURI_SIGNING_PRIVATE_KEY) {
+if (
+  sign &&
+  !env.TAURI_SIGNING_PRIVATE_KEY &&
+  !env.TAURI_SIGNING_PRIVATE_KEY_PATH
+) {
   console.error(
-    `[build] --sign requires TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY${suffix}`,
+    `[build] --sign requires TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PATH or TAURI_SIGNING_PRIVATE_KEY${suffix}`,
   );
   process.exit(2);
 }

@@ -18,6 +18,12 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { basename, join, resolve, sep } from 'node:path';
 
+import {
+  expectedKeyIds,
+  formatKeyId,
+  parsePublicKey,
+} from './signing-identities.mjs';
+
 const args = process.argv.slice(2);
 const option = name => {
   const index = args.indexOf(name);
@@ -44,26 +50,6 @@ const publicKeyObject = raw =>
     format: 'der',
     type: 'spki',
   });
-
-const parsePublicKey = value => {
-  const text = Buffer.from(value.trim(), 'base64').toString('utf8');
-  const lines = text.trim().split(/\r?\n/);
-  if (lines.length < 2) {
-    throw new Error('public key is not a minisign public key');
-  }
-  const bin = Buffer.from(lines[1], 'base64');
-  if (bin.length !== 42) {
-    throw new Error(`invalid minisign public key length: ${bin.length}`);
-  }
-  const alg = bin.subarray(0, 2).toString();
-  if (alg !== 'Ed' && alg !== 'ED') {
-    throw new Error(`unsupported public key algorithm: ${alg}`);
-  }
-  return {
-    keyId: bin.subarray(2, 10),
-    key: bin.subarray(10, 42),
-  };
-};
 
 const parseSignature = value => {
   const trimmed = value.trim();
@@ -101,7 +87,7 @@ const parseSignature = value => {
 const verifySignature = (data, signature, publicKey) => {
   if (!signature.keyId.equals(publicKey.keyId)) {
     throw new Error(
-      `signature key ID ${signature.keyId.toString('hex')} does not match public key ${publicKey.keyId.toString('hex')}`,
+      `signature key ID ${formatKeyId(signature.keyId)} does not match public key ${formatKeyId(publicKey.keyId)}`,
     );
   }
   const payload = signature.prehashed
@@ -156,6 +142,20 @@ const main = async () => {
   const otherPublicKey = parsePublicKey(otherPublicKeyValue);
   if (publicKey.keyId.equals(otherPublicKey.keyId)) {
     throw new Error('channel public keys are not distinct');
+  }
+
+  const otherChannel = channel === 'dev' ? 'prod' : 'dev';
+  const actualKeyId = formatKeyId(publicKey.keyId);
+  if (actualKeyId !== expectedKeyIds[channel]) {
+    throw new Error(
+      `embedded ${channel} public key is ${actualKeyId}, expected ${expectedKeyIds[channel]}`,
+    );
+  }
+  const actualOtherKeyId = formatKeyId(otherPublicKey.keyId);
+  if (actualOtherKeyId !== expectedKeyIds[otherChannel]) {
+    throw new Error(
+      `embedded ${otherChannel} public key is ${actualOtherKeyId}, expected ${expectedKeyIds[otherChannel]}`,
+    );
   }
 
   const manifestPath = join(releaseDir, 'latest.json');

@@ -1,5 +1,10 @@
 import { readFile } from 'node:fs/promises';
 
+import {
+  expectedKeyIds,
+  formatKeyId,
+  parsePublicKey,
+} from './signing-identities.mjs';
 import { devMsiVersion, isPrerelease, readJson } from './version-lib.mjs';
 
 const prod = await readJson('src-tauri/tauri.conf.json');
@@ -92,6 +97,17 @@ check(
   prodUpdater?.pubkey !== devUpdater?.pubkey,
   'production and dev updater public keys must differ',
 );
+for (const [channel, updater] of Object.entries({
+  prod: prodUpdater,
+  dev: devUpdater,
+})) {
+  check(
+    Boolean(updater?.pubkey) &&
+      formatKeyId(parsePublicKey(updater.pubkey).keyId) ===
+        expectedKeyIds[channel],
+    `${channel} updater public key must be ${expectedKeyIds[channel]}`,
+  );
+}
 
 const prodEndpoint = prodUpdater?.endpoints?.[0];
 const devEndpoint = devUpdater?.endpoints?.[0];
