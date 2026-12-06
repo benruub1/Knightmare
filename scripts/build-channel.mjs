@@ -3,17 +3,20 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 
 import {
   baseVersion,
+  devMsiVersion,
   devVersion,
   isPrerelease,
   isStable,
+  localDevRun,
   stableBase,
 } from './version-lib.mjs';
 
 const args = process.argv.slice(2);
-const channel = args[0];
+const requestedChannel = args[0];
+const channel = requestedChannel === 'stable' ? 'prod' : requestedChannel;
 if (channel !== 'dev' && channel !== 'prod') {
   console.error(
-    'usage: node scripts/build-channel.mjs <dev|prod> [--version <version>] [--sign] [--no-restore] [--update-repo <owner/repo>]',
+    'usage: node scripts/build-channel.mjs <dev|stable|prod> [--version <version>] [--sign] [--no-restore] [--update-repo <owner/repo>]',
   );
   process.exit(2);
 }
@@ -25,9 +28,28 @@ const option = name => {
 const flag = name => args.includes(name);
 
 const explicitVersion = option('--version');
-const sign = flag('--sign');
 const restore = !flag('--no-restore');
 const updateRepo = option('--update-repo') ?? process.env.KNIGHTMARE_UPDATE_REPO;
+
+// Tauri's updater CLI only reads the standard signing variables. Map the
+// channel-specific names used by CI and local builds onto them, without ever
+// printing the key or password.
+const env = { ...process.env };
+const suffix = channel === 'dev' ? '_DEV' : '_PROD';
+if (!env.TAURI_SIGNING_PRIVATE_KEY && env[`TAURI_SIGNING_PRIVATE_KEY${suffix}`]) {
+  env.TAURI_SIGNING_PRIVATE_KEY = env[`TAURI_SIGNING_PRIVATE_KEY${suffix}`];
+}
+if (
+  !env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD &&
+  env[`TAURI_SIGNING_PRIVATE_KEY_PASSWORD${suffix}`]
+) {
+  env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD =
+    env[`TAURI_SIGNING_PRIVATE_KEY_PASSWORD${suffix}`];
+}
+
+// Sign automatically when a key is available; --sign forces it (and fails
+// clearly if the key is missing).
+const sign = flag('--sign') || Boolean(env.TAURI_SIGNING_PRIVATE_KEY);
 
 if (updateRepo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(updateRepo)) {
   console.error(`[build] invalid update repository: ${updateRepo}`);
@@ -37,7 +59,7 @@ if (updateRepo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(updateRepo)) {
 const base = stableBase(await baseVersion());
 const version =
   explicitVersion ??
-  (channel === 'dev' ? devVersion(base, Date.now(), 1) : base);
+  (channel === 'dev' ? devVersion(base, localDevRun(), 1) : base);
 
 if (channel === 'dev' && !isPrerelease(version)) {
   console.error(`[build] dev version must be a SemVer prerelease: ${version}`);
@@ -46,6 +68,17 @@ if (channel === 'dev' && !isPrerelease(version)) {
 if (channel === 'prod' && !isStable(version)) {
   console.error(`[build] production version must be a stable SemVer: ${version}`);
   process.exit(2);
+}
+
+let msiVersion;
+if (channel === 'dev') {
+  msiVersion = devMsiVersion(version);
+  if (!msiVersion) {
+    console.error(
+      `[build] dev version ${version} cannot be converted to an MSI version; use <major>.<minor>.<patch>-dev.<run>.<attempt>`,
+    );
+    process.exit(2);
+  }
 }
 
 const buildConfigFile = '.tauri-build.conf.json';
@@ -73,7 +106,7 @@ try {
   const versionResult = spawnSync(
     process.execPath,
     ['scripts/set-version.mjs', version],
-    { stdio: 'inherit', env: process.env },
+    { stdio: 'inherit', env },
   );
   if (versionResult.status !== 0) {
     throw new Error(`set-version exited with ${versionResult.status}`);
@@ -83,13 +116,13 @@ try {
     version,
     bundle: {
       createUpdaterArtifacts: sign,
-      // WiX (MSI) rejects non-numeric prerelease identifiers, so the dev
-      // channel ships the NSIS installer only. Stable builds keep NSIS + MSI.
-      ...(channel === 'dev' && process.platform === 'win32'
-        ? { targets: ['nsis'] }
-        : {}),
     },
   };
+  if (channel === 'dev') {
+    // Keep the NSIS/MSI targets inherited from tauri.windows.conf.json and
+    // give WiX the numeric version it requires.
+    overlay.bundle.windows = { wix: { version: msiVersion } };
+  }
   if (updateRepo) {
     const channelConfig = JSON.parse(
       await readFile(
@@ -121,7 +154,7 @@ try {
 
   const result = spawnSync('pnpm', tauriArgs, {
     stdio: 'inherit',
-    env: { ...process.env, KNIGHTMARE_CHANNEL: channel },
+    env: { ...env, KNIGHTMARE_CHANNEL: channel },
     shell: process.platform === 'win32',
   });
   if (result.status !== 0) {

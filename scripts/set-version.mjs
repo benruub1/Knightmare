@@ -13,14 +13,14 @@ packageJson.version = version;
 await writeFile('package.json', `${JSON.stringify(packageJson, null, 2)}\n`);
 
 const cargo = await readFile('src-tauri/Cargo.toml', 'utf8');
-const cargoVersion = cargo.replace(
-  /(\[package\][\s\S]*?\nversion = ")[^"]*(")/,
-  `$1${version}$2`,
-);
-if (cargoVersion === cargo) {
-  throw new Error('could not update the [package] version in src-tauri/Cargo.toml');
+const cargoVersionPattern = /(\[package\][\s\S]*?\nversion = ")[^"]*(")/;
+if (!cargoVersionPattern.test(cargo)) {
+  throw new Error('could not find the [package] version in src-tauri/Cargo.toml');
 }
-await writeFile('src-tauri/Cargo.toml', cargoVersion);
+const cargoVersion = cargo.replace(cargoVersionPattern, `$1${version}$2`);
+if (cargoVersion !== cargo) {
+  await writeFile('src-tauri/Cargo.toml', cargoVersion);
+}
 
 for (const file of CONFIG_FILES) {
   // The dev overlay only carries a development version. Production builds

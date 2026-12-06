@@ -65,15 +65,24 @@ const nsisInstaller = await findInstaller(
   '-setup.exe',
   'NSIS installer',
 );
+const msiInstaller = await findInstaller(
+  join(bundleRoot, 'msi'),
+  '.msi',
+  'MSI installer',
+);
 
 const prefix = channel === 'dev' ? 'knightmare-dev' : 'knightmare';
 const nsisAsset = `${prefix}-setup.exe`;
+const msiAsset = `${prefix}.msi`;
 
 await mkdir(outDir, { recursive: true });
 await copyFile(nsisInstaller, join(outDir, nsisAsset));
 await copyFile(`${nsisInstaller}.sig`, join(outDir, `${nsisAsset}.sig`));
+await copyFile(msiInstaller, join(outDir, msiAsset));
+await copyFile(`${msiInstaller}.sig`, join(outDir, `${msiAsset}.sig`));
 
 const nsisSignature = await readSignature(nsisInstaller);
+const msiSignature = await readSignature(msiInstaller);
 const urlFor = asset =>
   `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${asset}`;
 
@@ -82,29 +91,15 @@ const platforms = {
     signature: nsisSignature,
     url: urlFor(nsisAsset),
   },
+  'windows-x86_64-msi': {
+    signature: msiSignature,
+    url: urlFor(msiAsset),
+  },
   'windows-x86_64': {
     signature: nsisSignature,
     url: urlFor(nsisAsset),
   },
 };
-
-let msiAsset;
-if (channel === 'prod') {
-  // WiX rejects the dev channel's non-numeric prerelease identifier, so only
-  // stable builds ship an MSI. The dev channel uses the NSIS updater entry.
-  const msiInstaller = await findInstaller(
-    join(bundleRoot, 'msi'),
-    '.msi',
-    'MSI installer',
-  );
-  msiAsset = `${prefix}.msi`;
-  await copyFile(msiInstaller, join(outDir, msiAsset));
-  await copyFile(`${msiInstaller}.sig`, join(outDir, `${msiAsset}.sig`));
-  platforms['windows-x86_64-msi'] = {
-    signature: await readSignature(msiInstaller),
-    url: urlFor(msiAsset),
-  };
-}
 
 const manifest = {
   version,
@@ -120,4 +115,4 @@ await writeFile(
 
 console.log(`[release] wrote ${join(outDir, 'latest.json')} for ${channel} ${version}`);
 console.log(`[release] NSIS: ${nsisAsset}`);
-if (msiAsset) console.log(`[release] MSI:  ${msiAsset}`);
+console.log(`[release] MSI:  ${msiAsset}`);
