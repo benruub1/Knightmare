@@ -123,6 +123,51 @@ check(
   'dev bundle must remain active',
 );
 
+// Release workflows must keep their signing credentials isolated and must
+// verify the signed artifacts before publishing.
+const devWorkflow = await readFile('.github/workflows/dev-release.yml', 'utf8');
+const prodWorkflow = await readFile(
+  '.github/workflows/prod-release.yml',
+  'utf8',
+);
+const referencesSecret = (workflow, name) =>
+  workflow.includes(`secrets.${name}`);
+check(
+  referencesSecret(devWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_DEV'),
+  'dev workflow must use the dev signing key secret',
+);
+check(
+  referencesSecret(devWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD_DEV'),
+  'dev workflow must use the dev signing password secret',
+);
+check(
+  !referencesSecret(devWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_PROD') &&
+    !referencesSecret(devWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD'),
+  'dev workflow must not use production signing credentials',
+);
+check(
+  referencesSecret(prodWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_PROD'),
+  'production workflow must use the production signing key secret',
+);
+check(
+  referencesSecret(prodWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD'),
+  'production workflow must use the production signing password secret',
+);
+check(
+  !referencesSecret(prodWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_DEV') &&
+    !referencesSecret(prodWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD_DEV'),
+  'production workflow must not use dev signing credentials',
+);
+check(
+  devWorkflow.includes('scripts/verify-signatures.mjs') &&
+    prodWorkflow.includes('scripts/verify-signatures.mjs'),
+  'both release workflows must verify updater signatures before publishing',
+);
+check(
+  devWorkflow.includes('--sign') && prodWorkflow.includes('--sign'),
+  'both release workflows must request a signed build',
+);
+
 check(
   capabilities.permissions?.includes('updater:default'),
   'capabilities must include updater:default',

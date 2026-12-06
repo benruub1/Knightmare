@@ -11,6 +11,7 @@
     "build:stable": "node scripts/build-channel.mjs stable",
     "build:prod": "node scripts/build-channel.mjs prod",
     "check:distribution": "node scripts/check-distribution.mjs",
+    "verify:signatures": "node scripts/verify-signatures.mjs",
     "test": "node scripts/test.mjs",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",

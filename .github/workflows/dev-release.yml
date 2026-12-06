@@ -128,6 +128,16 @@ jobs:
             --repo "$UPDATE_REPO" \
             --out release
 
+      - name: Verify updater signatures
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          node scripts/verify-signatures.mjs \
+            --channel dev \
+            --version "$VERSION" \
+            --release-dir release
+
       - name: Publish versioned prerelease
         shell: bash
         env:
