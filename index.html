@@ -7,15 +7,31 @@
     <link rel="stylesheet" href="./app.css" />
   </head>
   <body data-view="analysis">
-    <div class="startup-update" data-startup-update hidden role="status" aria-live="polite">
+    <div
+      class="startup-update"
+      data-startup-update
+      hidden
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="startup-update-heading"
+      aria-describedby="startup-update-detail"
+    >
       <div class="startup-update__card">
         <div class="startup-update__brand">
           <img src="./Knightmare_logo.png" alt="" width="26" height="30" />
-          <span data-startup-update-title>Checking for updates…</span>
+          <span id="startup-update-heading" data-startup-update-title>Checking for updates…</span>
         </div>
-        <p class="startup-update__detail" data-startup-update-detail></p>
+        <p id="startup-update-detail" class="startup-update__detail" data-startup-update-detail></p>
         <div class="startup-update__bar" data-startup-update-bar hidden>
           <div class="startup-update__fill" data-startup-update-fill></div>
+        </div>
+        <div class="startup-update__actions" data-startup-update-actions hidden>
+          <button type="button" class="startup-update__later" data-startup-update-later>
+            Later
+          </button>
+          <button type="button" class="startup-update__install" data-startup-update-install>
+            Install and restart
+          </button>
         </div>
       </div>
     </div>

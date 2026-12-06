@@ -7464,3 +7464,45 @@ body.layout-editing .site-header label {
   transition: width 120ms linear;
 }
 
+.startup-update__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1.1rem;
+}
+
+.startup-update__actions[hidden] {
+  display: none;
+}
+
+.startup-update__actions button {
+  padding: 0.5rem 0.9rem;
+  border: 1px solid #4a463f;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.startup-update__actions button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.startup-update__later {
+  background: transparent;
+  color: #cfc8bc;
+}
+
+.startup-update__install {
+  border-color: var(--c-primary);
+  background: var(--c-primary);
+  color: #1d1b18;
+  font-weight: 600;
+}
+
+.startup-update__actions button:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+

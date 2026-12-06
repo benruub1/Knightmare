@@ -83,6 +83,27 @@ const barEl = (): HTMLElement | null =>
 const fillEl = (): HTMLElement | null =>
   document.querySelector<HTMLElement>('[data-startup-update-fill]');
 
+const actionsEl = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>('[data-startup-update-actions]');
+
+const installEl = (): HTMLButtonElement | null =>
+  document.querySelector<HTMLButtonElement>('[data-startup-update-install]');
+
+const laterEl = (): HTMLButtonElement | null =>
+  document.querySelector<HTMLButtonElement>('[data-startup-update-later]');
+
+const setActions = (visible: boolean): void => {
+  const actions = actionsEl();
+  if (actions) actions.hidden = !visible;
+};
+
+const setBusy = (busy: boolean): void => {
+  const install = installEl();
+  const later = laterEl();
+  if (install) install.disabled = busy;
+  if (later) later.disabled = busy;
+};
+
 const show = (heading: string, detail = '', progress?: number): void => {
   const overlay = overlayEl();
   if (overlay) overlay.hidden = false;
@@ -100,6 +121,8 @@ const show = (heading: string, detail = '', progress?: number): void => {
 };
 
 const hide = (): void => {
+  setActions(false);
+  setBusy(false);
   const overlay = overlayEl();
   if (overlay) overlay.hidden = true;
 };
@@ -138,6 +161,52 @@ const formatBytes = (bytes: number): string => {
   return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`;
 };
 
+type AvailableUpdate = NonNullable<Awaited<ReturnType<typeof check>>>;
+
+/**
+ * Ask the user before downloading and installing an update. Resolves false
+ * when the prompt is unavailable or the user chooses to postpone; the app
+ * then continues starting normally.
+ */
+const askConsent = (update: AvailableUpdate): Promise<boolean> => {
+  const install = installEl();
+  const later = laterEl();
+  if (!install || !later || !actionsEl()) {
+    appendLog('warn', 'update prompt is unavailable; postponing update');
+    return Promise.resolve(false);
+  }
+
+  show(
+    `Knightmare ${update.version} is available`,
+    `You are running ${update.currentVersion}. Installing downloads the update, verifies its signature, and restarts the application.`,
+  );
+  setActions(true);
+  setBusy(false);
+  later.focus();
+
+  return new Promise<boolean>(resolve => {
+    let settled = false;
+    const finish = (accepted: boolean): void => {
+      if (settled) return;
+      settled = true;
+      install.removeEventListener('click', onInstall);
+      later.removeEventListener('click', onLater);
+      document.removeEventListener('keydown', onKey);
+      setActions(false);
+      setBusy(false);
+      resolve(accepted);
+    };
+    const onInstall = (): void => finish(true);
+    const onLater = (): void => finish(false);
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') finish(false);
+    };
+    install.addEventListener('click', onInstall);
+    later.addEventListener('click', onLater);
+    document.addEventListener('keydown', onKey);
+  });
+};
+
 const waitForMinimum = async (startedAt: number): Promise<void> => {
   const remaining = MIN_OVERLAY_MS - (Date.now() - startedAt);
   if (remaining > 0) {
@@ -148,7 +217,8 @@ const waitForMinimum = async (startedAt: number): Promise<void> => {
 };
 
 /**
- * Check the configured channel for an update and install it automatically.
+ * Check the configured channel for an update and ask the user before
+ * installing it. Updates are never installed silently.
  *
  * Returns when the app should continue starting. On Windows a successful
  * install exits the process and the installer restarts the application; on
@@ -197,7 +267,15 @@ export async function checkForUpdatesOnStartup(): Promise<void> {
       return;
     }
 
-    appendLog('info', `found ${update.version}; downloading`);
+    const accepted = await askConsent(update);
+    if (!accepted) {
+      appendLog('info', `update ${update.version} postponed by user`);
+      await waitForMinimum(startedAt);
+      hide();
+      return;
+    }
+
+    appendLog('info', `user accepted ${update.version}; downloading`);
     writeAttempt(update.version);
 
     let downloaded = 0;
