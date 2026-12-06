@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises';
 
-import { isPrerelease, readJson } from './version-lib.mjs';
+import { devMsiVersion, isPrerelease, readJson } from './version-lib.mjs';
 
 const prod = await readJson('src-tauri/tauri.conf.json');
 const dev = await readJson('src-tauri/tauri.dev.conf.json');
+const windows = await readJson('src-tauri/tauri.windows.conf.json');
+const linux = await readJson('src-tauri/tauri.linux.conf.json');
 const pkg = await readJson('package.json');
 const capabilities = await readJson('src-tauri/capabilities/default.json');
 const cargo = await readFile('src-tauri/Cargo.toml', 'utf8');
@@ -27,8 +29,8 @@ check(
   'dev productName must be "Knightmare Dev"',
 );
 check(
-  dev.identifier === 'com.knightmare.dev',
-  'dev identifier must be "com.knightmare.dev"',
+  dev.identifier === `${prod.identifier}.dev`,
+  'dev identifier must be the production identifier plus ".dev"',
 );
 check(
   prod.identifier !== dev.identifier,
@@ -45,6 +47,41 @@ check(
 check(
   prod.app?.windows?.[0]?.title === 'Knightmare',
   'production window title must remain "Knightmare"',
+);
+
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const prodUpgradeCode = prod.bundle?.windows?.wix?.upgradeCode;
+const devUpgradeCode = dev.bundle?.windows?.wix?.upgradeCode;
+check(
+  uuidPattern.test(prodUpgradeCode ?? ''),
+  'production WiX upgradeCode must be an explicit UUID',
+);
+check(
+  uuidPattern.test(devUpgradeCode ?? ''),
+  'dev WiX upgradeCode must be an explicit UUID',
+);
+check(
+  prodUpgradeCode !== devUpgradeCode,
+  'production and dev WiX upgrade codes must differ',
+);
+check(
+  JSON.stringify(windows.bundle?.targets) === JSON.stringify(['nsis', 'msi']),
+  'windows bundle targets must include both NSIS and MSI',
+);
+check(
+  JSON.stringify(linux.bundle?.targets) === JSON.stringify(['deb', 'appimage']),
+  'linux bundle targets must remain deb and appimage',
+);
+check(
+  dev.bundle?.targets === undefined,
+  'dev config must inherit the platform bundle targets instead of overriding them',
+);
+const devWixVersion = dev.bundle?.windows?.wix?.version;
+check(
+  devWixVersion === undefined ||
+    /^\d+\.\d+\.\d+(\.\d+)?$/.test(String(devWixVersion)),
+  'dev WiX version override, when present, must be numeric',
 );
 
 const prodUpdater = prod.plugins?.updater;
@@ -82,8 +119,8 @@ check(
   'dev updater artifacts must be enabled',
 );
 check(
-  JSON.stringify(dev.bundle?.targets) === JSON.stringify(['nsis']),
-  'dev bundle targets must be NSIS only (WiX rejects non-numeric prerelease identifiers)',
+  dev.bundle?.active === true,
+  'dev bundle must remain active',
 );
 
 check(
@@ -106,6 +143,10 @@ check(
 check(
   isPrerelease(dev.version),
   `dev version ${dev.version} must be a SemVer prerelease`,
+);
+check(
+  Boolean(devMsiVersion(dev.version)),
+  `dev version ${dev.version} must convert to a numeric MSI version`,
 );
 check(
   dev.app?.windows?.[0]?.title === 'Knightmare Dev',

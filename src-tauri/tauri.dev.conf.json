@@ -3,7 +3,7 @@
   "productName": "Knightmare Dev",
   "mainBinaryName": "knightmare-dev",
   "version": "1.0.0-dev.1",
-  "identifier": "com.knightmare.dev",
+  "identifier": "com.github.benruub1.knightmare.dev",
   "app": {
     "windows": [
       {
@@ -20,9 +20,13 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
-    "targets": ["nsis"],
     "shortDescription": "Knightmare Dev — development channel",
-    "longDescription": "Development build of Knightmare. It updates automatically from the development branch and keeps its data separate from the stable Knightmare application."
+    "longDescription": "Development build of Knightmare. It updates automatically from the development branch and keeps its data separate from the stable Knightmare application.",
+    "windows": {
+      "wix": {
+        "upgradeCode": "e9db3212-f032-519a-b072-0ccaee713a99"
+      }
+    }
   },
   "plugins": {
     "updater": {
