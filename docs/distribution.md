@@ -27,9 +27,12 @@ storage or update channel.
 
 ## Isolation guarantees
 
-- **Database:** both applications call `app_data_dir()`, which Tauri scopes to
-  the bundle identifier. The stable database is never copied, migrated or
-  opened by the Dev application.
+- **Database:** both applications call `app_local_data_dir()`, which Tauri
+  scopes to the bundle identifier (`%LOCALAPPDATA%\<identifier>` on Windows,
+  `~/.local/share/<identifier>` on Linux). The stable database is never
+  copied, migrated or opened by the Dev application. On Windows only, a
+  database left in the old roaming `app_data_dir()` location by a pre-1.0
+  build is imported once into the local directory; the old file is kept.
 - **Preferences:** the frontend stores preferences in the webview's
   `localStorage`, which is also scoped to the identifier.
 - **Engine settings:** engine profiles live in the per-application database.
@@ -44,6 +47,30 @@ storage or update channel.
   the same upgrade code, so Stable and Dev can never upgrade or uninstall each
   other. The Linux package and binary are `knightmare-dev`. Both applications
   can be installed and launched at the same time.
+
+## Windows installation
+
+Users install Knightmare by downloading `knightmare-setup.exe` from the
+[Releases page](https://github.com/benruub1/Knightmare/releases), running it,
+and launching Knightmare from the Start Menu. Git, pnpm, Rust and a terminal
+are not required.
+
+- **NSIS** is the recommended installer. It is configured with
+  `installMode: "currentUser"`, so it installs without administrator rights
+  under `%LOCALAPPDATA%\Knightmare` (or `%LOCALAPPDATA%\Knightmare Dev`) and
+  creates a Start Menu shortcut directly under
+  `%APPDATA%\Microsoft\Windows\Start Menu\Programs\`.
+- **MSI** remains available for managed deployments. WiX installs
+  per-machine by default and may prompt for administrator rights; the two
+  channels have independent upgrade codes, so they cannot uninstall or upgrade
+  each other.
+- The product names are `Knightmare` and `Knightmare Dev`, so both channels
+  can be installed, launched and updated side by side.
+- Installers and application updates replace only the program files. The
+  database, webview storage and preferences live under
+  `%LOCALAPPDATA%\<identifier>` and are never overwritten by an update.
+- Uninstalling removes program files and shortcuts. It does not delete the
+  database, user files or preferences.
 
 ## Versioning
 
@@ -472,9 +499,19 @@ a Linux build cannot prove it.
 
 | Platform | Stable database | Dev database |
 | --- | --- | --- |
-| Windows | `%APPDATA%\com.github.benruub1.knightmare\chess.db` | `%APPDATA%\com.github.benruub1.knightmare.dev\chess.db` |
+| Windows | `%LOCALAPPDATA%\com.github.benruub1.knightmare\chess.db` | `%LOCALAPPDATA%\com.github.benruub1.knightmare.dev\chess.db` |
 | Linux | `~/.local/share/com.github.benruub1.knightmare/chess.db` | `~/.local/share/com.github.benruub1.knightmare.dev/chess.db` |
 | macOS | `~/Library/Application Support/com.github.benruub1.knightmare/chess.db` | `~/Library/Application Support/com.github.benruub1.knightmare.dev/chess.db` |
+
+On Windows the previous build stored the database under
+`%APPDATA%\com.github.benruub1.knightmare\chess.db`. On first launch the
+application copies that file into `%LOCALAPPDATA%` with SQLite's online backup
+API, writes a temporary file in the destination and atomically renames it. The
+old file is never modified or deleted. If the local directory already has a
+`chess.db`, the old file is ignored, so an existing local database is never
+overwritten. A `.legacy-db-imported` marker records a completed import; deleting
+the current database afterwards does not re-import the old one. An interrupted
+import leaves only the temporary file, which the next launch replaces.
 
 Take a hash of the stable database before and after installing or updating
 Dev; it must not change. The stable database must never be copied or migrated
@@ -578,7 +615,9 @@ The following require Windows CI and real Windows hardware:
 - Signature verification and download progress in the packaged Windows app.
 - The two MSI upgrade codes producing independent upgrades.
 - Simultaneous stable/Dev installation and Start Menu shortcuts.
-- Data-directory separation under `%APPDATA%`.
+- Data-directory separation under `%LOCALAPPDATA%`.
+- First-launch import of a database from the old `%APPDATA%` location,
+  including an interrupted import and a pre-existing local database.
 
 Linux builds verify the frontend bundle, the channel define, the Dev overlay,
 the binary/package names and the embedded identifier/endpoint/public key. They
