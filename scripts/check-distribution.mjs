@@ -15,6 +15,8 @@ const pkg = await readJson('package.json');
 const capabilities = await readJson('src-tauri/capabilities/default.json');
 const cargo = await readFile('src-tauri/Cargo.toml', 'utf8');
 const cargoVersion = cargo.match(/\[package\][\s\S]*?\nversion = "([^"]+)"/)?.[1];
+const mainRs = await readFile('src-tauri/src/main.rs', 'utf8');
+const dbRs = await readFile('src-tauri/src/db/mod.rs', 'utf8');
 
 const failures = [];
 const check = (condition, message) => {
@@ -77,6 +79,22 @@ check(
 check(
   JSON.stringify(linux.bundle?.targets) === JSON.stringify(['deb', 'appimage']),
   'linux bundle targets must remain deb and appimage',
+);
+check(
+  windows.bundle?.windows?.nsis?.installMode === 'currentUser',
+  'NSIS must install for the current user without administrator rights',
+);
+check(
+  mainRs.includes('db::open_app_database'),
+  'startup must open the database through db::open_app_database',
+);
+check(
+  dbRs.includes('app_local_data_dir'),
+  'persistent data must use Tauri\'s local app data directory',
+);
+check(
+  dbRs.includes('migrate_legacy_database_from'),
+  'legacy roaming databases must be imported safely',
 );
 check(
   dev.bundle?.targets === undefined,

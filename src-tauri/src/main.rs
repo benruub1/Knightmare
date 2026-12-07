@@ -44,28 +44,21 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .manage(Arc::new(engine::EngineState::default()))
         .setup(|app| {
-            // Open (or create) the library database in the app data
-            // directory. A failure never aborts startup: the managed state
-            // carries the error and every db command fails with it.
-            let db = match app.path().app_data_dir() {
-                Ok(dir) => {
-                    let state = db::DbState::open(dir);
-                    let info = state.info();
-                    if let Some(error) = &info.error {
-                        eprintln!("[knightmare] db: unavailable: {error}");
-                    } else {
-                        eprintln!(
-                            "[knightmare] db: {} (schema v{})",
-                            info.path, info.schema_version
-                        );
-                    }
-                    Arc::new(state)
-                }
-                Err(err) => {
-                    eprintln!("[knightmare] db: app data dir unavailable: {err}");
-                    Arc::new(db::DbState::failed(err.to_string()))
-                }
-            };
+            // Open (or create) the library database in the local app data
+            // directory. A database from an older build that used the roaming
+            // app data directory is imported once, without deleting the old
+            // file. A failure never aborts startup: the managed state carries
+            // the error and every db command fails with it.
+            let db = Arc::new(db::open_app_database(app.handle()));
+            let info = db.info();
+            if let Some(error) = &info.error {
+                eprintln!("[knightmare] db: unavailable: {error}");
+            } else {
+                eprintln!(
+                    "[knightmare] db: {} (schema v{})",
+                    info.path, info.schema_version
+                );
+            }
             app.manage(Arc::clone(&db));
 
             // The browser front end is opt-in: `KNIGHTMARE_WEB=1` (or

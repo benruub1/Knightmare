@@ -1,10 +1,16 @@
 // Local SQLite library database.
 //
-// One file, `chess.db`, lives in the app data directory
-// (`~/.local/share/com.github.benruub1.knightmare/` on Linux, the platform
-// equivalent elsewhere — always via Tauri's `app_data_dir()`). It is created
-// on first launch, migrated in place, and never written anywhere else; the
-// repo's `Database/` directory is a read-only fixture and is not involved.
+// One file, `chess.db`, lives in the local app data directory
+// (`%LOCALAPPDATA%\com.github.benruub1.knightmare\` on Windows,
+// `~/.local/share/com.github.benruub1.knightmare/` on Linux — via Tauri's
+// `app_local_data_dir()`). It is created on first launch, migrated in place,
+// and never written anywhere else; the repo's `Database/` directory is a
+// read-only fixture and is not involved.
+//
+// Builds before the local-data change used `app_data_dir()` (roaming app data
+// on Windows). On first launch such a database is copied into the local
+// directory with SQLite's online backup API, via a temporary file and an
+// atomic rename; the legacy file is never modified or deleted.
 //
 // Contents (schema v1): folders (one shared hierarchy for positions,
 // studies, and collections), game collections with their games (full PGN
@@ -66,8 +72,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use rusqlite::{params, Connection, OptionalExtension};
-use tauri::{AppHandle, Emitter};
+use rusqlite::{backup::Backup, params, Connection, OptionalExtension};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::handle::DbHandle;
 use crate::sync::cancel::{registry as cancel_registry, CancelToken};
@@ -80,6 +86,199 @@ use crate::sync::{
 };
 
 pub const DB_FILE: &str = "chess.db";
+
+/// Written into the local data directory after a legacy database has been
+/// imported. It prevents a later launch from resurrecting data that the user
+/// deliberately deleted from the current location.
+const LEGACY_MIGRATION_MARKER: &str = ".legacy-db-imported";
+
+/// Name of the temporary file used while copying a legacy database. It lives
+/// in the destination directory so the final rename is atomic.
+const MIGRATION_TEMP_FILE: &str = "chess.db.migrating";
+
+/// What happened when looking for a database in the old (roaming) location.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LegacyMigration {
+    /// No legacy database exists, or source and destination are the same
+    /// directory (Linux keeps app data and local app data in one place).
+    NotNeeded,
+    /// The legacy database was copied into the local data directory. The
+    /// original file was left untouched.
+    Migrated { from: PathBuf, to: PathBuf },
+    /// The destination already has a database, so the legacy copy was left
+    /// alone rather than overwritten.
+    TargetExists { legacy: PathBuf, target: PathBuf },
+    /// A previous launch already imported the legacy database, but the current
+    /// database has since been removed. Do not import it again.
+    AlreadyImported { legacy: PathBuf, target: PathBuf },
+}
+
+/// Resolve the directory for persistent user data.
+///
+/// Tauri's local app data directory is `%LOCALAPPDATA%\<identifier>` on
+/// Windows and `$XDG_DATA_HOME/<identifier>` on Linux. Roaming app data is a
+/// fallback only: a library database should not roam between machines.
+pub fn resolve_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    match app.path().app_local_data_dir() {
+        Ok(dir) => Ok(dir),
+        Err(local_error) => {
+            eprintln!(
+                "[knightmare] db: local app data dir unavailable ({local_error}); \
+                 falling back to roaming app data dir"
+            );
+            app.path().app_data_dir().map_err(|roaming_error| {
+                format!(
+                    "no usable app data directory \
+                     (local: {local_error}; roaming: {roaming_error})"
+                )
+            })
+        }
+    }
+}
+
+/// Open the application database in the local data directory, importing a
+/// legacy roaming database on first launch when necessary.
+pub fn open_app_database(app: &AppHandle) -> DbState {
+    let dir = match resolve_data_dir(app) {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("[knightmare] db: {error}");
+            return DbState::failed(error);
+        }
+    };
+
+    let legacy = app.path().app_data_dir().ok();
+    if let Some(legacy_dir) = legacy {
+        match migrate_legacy_database_from(&legacy_dir, &dir) {
+            Ok(LegacyMigration::Migrated { from, to }) => eprintln!(
+                "[knightmare] db: imported legacy database from {} to {}",
+                from.display(),
+                to.display()
+            ),
+            Ok(LegacyMigration::TargetExists { legacy, target }) => eprintln!(
+                "[knightmare] db: {} already exists; leaving legacy database {} untouched",
+                target.display(),
+                legacy.display()
+            ),
+            Ok(LegacyMigration::AlreadyImported { legacy, .. }) => eprintln!(
+                "[knightmare] db: legacy database {} was imported previously; not importing again",
+                legacy.display()
+            ),
+            Ok(LegacyMigration::NotNeeded) => {}
+            Err(error) => eprintln!("[knightmare] db: legacy migration failed: {error}"),
+        }
+    }
+
+    DbState::open(dir)
+}
+
+/// Copy `legacy_dir/chess.db` into `new_dir` if the new location has no
+/// database yet.
+///
+/// The copy uses SQLite's online backup API, so a database with uncheckpointed
+/// WAL content is copied consistently. It is written to a temporary file in
+/// the destination directory and atomically renamed into place. An interrupted
+/// attempt leaves only the temporary file, which the next attempt replaces.
+/// The legacy database is never modified or deleted.
+pub fn migrate_legacy_database_from(
+    legacy_dir: &Path,
+    new_dir: &Path,
+) -> Result<LegacyMigration, String> {
+    let legacy = legacy_dir.join(DB_FILE);
+    let target = new_dir.join(DB_FILE);
+
+    if legacy_dir == new_dir || !legacy.is_file() {
+        return Ok(LegacyMigration::NotNeeded);
+    }
+    if target.exists() {
+        return Ok(LegacyMigration::TargetExists { legacy, target });
+    }
+    if new_dir.join(LEGACY_MIGRATION_MARKER).exists() {
+        return Ok(LegacyMigration::AlreadyImported { legacy, target });
+    }
+
+    std::fs::create_dir_all(new_dir)
+        .map_err(|e| format!("cannot create data directory {}: {e}", new_dir.display()))?;
+
+    let temp = new_dir.join(MIGRATION_TEMP_FILE);
+    remove_sqlite_files(&temp);
+
+    let result = copy_database(&legacy, &temp);
+    if let Err(error) = result {
+        remove_sqlite_files(&temp);
+        return Err(error);
+    }
+
+    // Check once more before renaming so a database created concurrently is
+    // never overwritten.
+    if target.exists() {
+        remove_sqlite_files(&temp);
+        return Ok(LegacyMigration::TargetExists { legacy, target });
+    }
+    if let Err(error) = std::fs::rename(&temp, &target) {
+        remove_sqlite_files(&temp);
+        return Err(format!(
+            "cannot move imported database into {}: {error}",
+            target.display()
+        ));
+    }
+
+    // The marker is best-effort: if it cannot be written, the next launch sees
+    // the target and skips migration anyway.
+    let marker = new_dir.join(LEGACY_MIGRATION_MARKER);
+    let contents = format!(
+        "imported-from={}\nimported-at-unix-ms={}\n",
+        legacy.display(),
+        now_ms()
+    );
+    if let Err(error) = std::fs::write(&marker, contents) {
+        eprintln!(
+            "[knightmare] db: could not write migration marker {}: {error}",
+            marker.display()
+        );
+    }
+
+    Ok(LegacyMigration::Migrated {
+        from: legacy,
+        to: target,
+    })
+}
+
+/// Copy `source` to `destination` using SQLite's backup API.
+fn copy_database(source: &Path, destination: &Path) -> Result<(), String> {
+    let source_conn = Connection::open(source)
+        .map_err(|e| format!("cannot open legacy database {}: {e}", source.display()))?;
+    let mut destination_conn = Connection::open(destination).map_err(|e| {
+        format!(
+            "cannot create temporary database {}: {e}",
+            destination.display()
+        )
+    })?;
+    {
+        let backup = Backup::new(&source_conn, &mut destination_conn)
+            .map_err(|e| format!("cannot start database backup: {e}"))?;
+        backup
+            .run_to_completion(64, Duration::from_millis(5), None)
+            .map_err(|e| format!("cannot copy legacy database: {e}"))?;
+    }
+    destination_conn
+        .close()
+        .map_err(|(_, e)| format!("cannot close imported database: {e}"))?;
+    // Make the rename durable across a power loss.
+    if let Ok(file) = std::fs::File::open(destination) {
+        let _ = file.sync_all();
+    }
+    Ok(())
+}
+
+fn remove_sqlite_files(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(sidecar));
+    }
+}
 
 /// Event emitted while an online account is being synchronised. The frontend
 /// subscribes to this name; `web.rs` forwards it to browser clients.
@@ -3628,5 +3827,192 @@ mod tests {
                 .expect("read analysis");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ------------------------------------------------------- storage tests
+
+    fn storage_dir(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "knightmare-storage-test-{}-{n}-{tag}",
+            std::process::id()
+        ))
+    }
+
+    fn seed_storage_db(dir: &Path, value: i64) {
+        std::fs::create_dir_all(dir).expect("create test directory");
+        let conn = Connection::open(dir.join(DB_FILE)).expect("open test database");
+        conn.execute_batch("CREATE TABLE storage_probe (value INTEGER NOT NULL);")
+            .expect("create probe table");
+        conn.execute("INSERT INTO storage_probe (value) VALUES (?1)", [value])
+            .expect("insert probe row");
+    }
+
+    fn read_storage_db(dir: &Path) -> i64 {
+        let conn = Connection::open(dir.join(DB_FILE)).expect("open test database");
+        conn.query_row("SELECT value FROM storage_probe", [], |row| row.get(0))
+            .expect("read probe row")
+    }
+
+    #[test]
+    fn legacy_database_is_imported_without_removing_the_original() {
+        let legacy = storage_dir("legacy");
+        let local = storage_dir("local");
+        seed_storage_db(&legacy, 41);
+
+        let outcome = migrate_legacy_database_from(&legacy, &local).expect("migration");
+        assert!(matches!(outcome, LegacyMigration::Migrated { .. }));
+        assert_eq!(read_storage_db(&local), 41);
+        assert!(
+            legacy.join(DB_FILE).is_file(),
+            "legacy database was removed"
+        );
+        assert!(local.join(LEGACY_MIGRATION_MARKER).is_file());
+        assert!(!local.join(MIGRATION_TEMP_FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&legacy);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn migration_includes_committed_wal_content() {
+        let legacy = storage_dir("legacy-wal");
+        let local = storage_dir("local-wal");
+        std::fs::create_dir_all(&legacy).expect("create legacy directory");
+        let source = Connection::open(legacy.join(DB_FILE)).expect("open legacy database");
+        source
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE storage_probe (value INTEGER NOT NULL);
+                 INSERT INTO storage_probe (value) VALUES (55);",
+            )
+            .expect("seed WAL database");
+
+        // Keep the source connection open: the committed row lives in the WAL
+        // file rather than the main database at this point.
+        let outcome = migrate_legacy_database_from(&legacy, &local).expect("migration");
+        assert!(matches!(outcome, LegacyMigration::Migrated { .. }));
+        assert_eq!(read_storage_db(&local), 55);
+        drop(source);
+
+        let _ = std::fs::remove_dir_all(&legacy);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn existing_local_database_is_never_overwritten() {
+        let legacy = storage_dir("legacy-existing");
+        let local = storage_dir("local-existing");
+        seed_storage_db(&legacy, 1);
+        seed_storage_db(&local, 2);
+
+        let outcome = migrate_legacy_database_from(&legacy, &local).expect("migration");
+        assert!(matches!(outcome, LegacyMigration::TargetExists { .. }));
+        assert_eq!(read_storage_db(&local), 2);
+        assert_eq!(read_storage_db(&legacy), 1);
+
+        let _ = std::fs::remove_dir_all(&legacy);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn interrupted_migration_is_replaced_on_the_next_attempt() {
+        let legacy = storage_dir("legacy-interrupted");
+        let local = storage_dir("local-interrupted");
+        seed_storage_db(&legacy, 7);
+        std::fs::create_dir_all(&local).expect("create local directory");
+        std::fs::write(local.join(MIGRATION_TEMP_FILE), b"partial copy")
+            .expect("write stale temporary file");
+
+        let outcome = migrate_legacy_database_from(&legacy, &local).expect("migration");
+        assert!(matches!(outcome, LegacyMigration::Migrated { .. }));
+        assert_eq!(read_storage_db(&local), 7);
+        assert!(!local.join(MIGRATION_TEMP_FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&legacy);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn same_directory_needs_no_migration() {
+        let shared = storage_dir("shared");
+        seed_storage_db(&shared, 3);
+
+        let outcome = migrate_legacy_database_from(&shared, &shared).expect("migration");
+        assert_eq!(outcome, LegacyMigration::NotNeeded);
+        assert!(!shared.join(LEGACY_MIGRATION_MARKER).exists());
+        assert_eq!(read_storage_db(&shared), 3);
+
+        let _ = std::fs::remove_dir_all(&shared);
+    }
+
+    #[test]
+    fn missing_legacy_database_needs_no_migration() {
+        let legacy = storage_dir("legacy-missing");
+        let local = storage_dir("local-missing");
+
+        let outcome = migrate_legacy_database_from(&legacy, &local).expect("migration");
+        assert_eq!(outcome, LegacyMigration::NotNeeded);
+        assert!(!local.exists());
+
+        let _ = std::fs::remove_dir_all(&legacy);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn channel_databases_are_separate_and_persist_across_restarts() {
+        let root = storage_dir("channels");
+        let stable = root.join("com.github.benruub1.knightmare");
+        let dev = root.join("com.github.benruub1.knightmare.dev");
+
+        for (dir, value) in [(&stable, 10_i64), (&dev, 20_i64)] {
+            let state = DbState::open(dir.clone());
+            assert!(state.info().error.is_none(), "{:?}", state.info().error);
+            assert_eq!(state.info().path, dir.join(DB_FILE).display().to_string());
+            state
+                .with(|conn| {
+                    conn.execute_batch("CREATE TABLE channel_probe (value INTEGER NOT NULL);")
+                        .map_err(|e| e.to_string())?;
+                    conn.execute("INSERT INTO channel_probe (value) VALUES (?1)", [value])
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                })
+                .expect("seed channel database");
+        }
+
+        for (dir, expected) in [(&stable, 10_i64), (&dev, 20_i64)] {
+            let state = DbState::open(dir.clone());
+            let value = state
+                .with(|conn| {
+                    conn.query_row("SELECT value FROM channel_probe", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .map_err(|e| e.to_string())
+                })
+                .expect("read channel database");
+            assert_eq!(value, expected);
+        }
+        assert_ne!(stable.join(DB_FILE), dev.join(DB_FILE));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deleted_local_database_is_not_resurrected_from_the_marker() {
+        let legacy = storage_dir("legacy-resurrect");
+        let local = storage_dir("local-resurrect");
+        seed_storage_db(&legacy, 9);
+        migrate_legacy_database_from(&legacy, &local).expect("first migration");
+        std::fs::remove_file(local.join(DB_FILE)).expect("delete local database");
+
+        let outcome = migrate_legacy_database_from(&legacy, &local).expect("second migration");
+        assert!(matches!(outcome, LegacyMigration::AlreadyImported { .. }));
+        assert!(!local.join(DB_FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&legacy);
+        let _ = std::fs::remove_dir_all(&local);
     }
 }
