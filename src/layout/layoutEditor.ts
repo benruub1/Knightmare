@@ -86,6 +86,9 @@ export class LayoutEditor {
   private openState = false;
   private preview = false;
   private libraryCollapsed: boolean;
+  /** Swallows the click that follows a library drag, so it cannot also add
+   *  the component to its default column. */
+  private suppressLibraryClick = false;
 
   constructor(opts: LayoutEditorOptions) {
     this.opts = opts;
@@ -167,19 +170,6 @@ export class LayoutEditor {
       const element = document.createElement('div');
       element.className = 'layout-column';
       element.dataset.layoutColumn = id;
-      element.addEventListener('dragover', event => {
-        if (!this.openState || this.preview) return;
-        if (!event.dataTransfer?.types.includes('application/x-layout-component')) return;
-        event.preventDefault();
-        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-      });
-      element.addEventListener('drop', event => {
-        if (!this.openState || this.preview) return;
-        const type = event.dataTransfer?.getData('application/x-layout-component');
-        if (!type || !(type in COMPONENT_DEFS)) return;
-        event.preventDefault();
-        this.addComponent(type as ComponentType, id);
-      });
       this.grid.append(element);
       this.columns.set(id, { id, element });
     }
@@ -200,6 +190,10 @@ export class LayoutEditor {
       }
       const add = target?.closest<HTMLElement>('[data-add-component]')?.dataset.addComponent;
       if (add && add in COMPONENT_DEFS) {
+        if (this.suppressLibraryClick) {
+          this.suppressLibraryClick = false;
+          return;
+        }
         this.addComponent(add as ComponentType);
         return;
       }
@@ -507,7 +501,6 @@ export class LayoutEditor {
         if (!availability.available && availability.reason) {
           button.title = availability.reason;
         }
-        button.draggable = availability.available;
         const name = document.createElement('span');
         name.className = 'layout-library__component-name';
         name.textContent = def.label;
@@ -517,11 +510,10 @@ export class LayoutEditor {
           ? def.description
           : availability.reason ?? 'Unavailable on this page.';
         button.append(name, description);
-        button.addEventListener('dragstart', event => {
-          if (!availability.available || !event.dataTransfer) return;
-          event.dataTransfer.setData('application/x-layout-component', type);
-          event.dataTransfer.effectAllowed = 'copy';
-        });
+        // Pointer-based dragging, like the layout container grip. HTML5 drag
+        // events are not dependable inside WebView2 on Windows, which left the
+        // library unusable for placing a component in a chosen column.
+        button.addEventListener('pointerdown', event => this.startLibraryDrag(event, type));
         body.append(button);
       }
       section.append(body);
@@ -543,6 +535,155 @@ export class LayoutEditor {
     } else {
       this.commit(next);
     }
+  }
+
+  /** Insert a newly added component at the pointer-derived index in `column`. */
+  private addComponentAt(type: ComponentType, column: LayoutColumn, index: number): void {
+    if (!this.draft) return;
+    const next = addComponentToPage(this.draft, type);
+    if (!next) return;
+    const added = next.layout[next.layout.length - 1];
+    if (!added || added.type !== type) return;
+    const layout = next.layout.filter(entry => entry !== added);
+    const ordered = layout
+      .filter(entry => entry.column === column)
+      .sort((a, b) => a.order - b.order);
+    const at = Math.max(0, Math.min(index, ordered.length));
+    added.column = column;
+    ordered.splice(at, 0, added);
+    ordered.forEach((entry, order) => {
+      entry.order = order;
+    });
+    layout.push(added);
+    this.commit({ ...next, layout });
+  }
+
+  /** Drag a component from the library into a column. Pointer events are used
+   *  for the same reason as the container grip: WebView2 on Windows does not
+   *  reliably deliver HTML5 drag events. */
+  private startLibraryDrag(event: PointerEvent, type: ComponentType): void {
+    if (!this.openState || this.preview || !this.draft) return;
+    if (event.button !== 0) return;
+    const button = event.currentTarget as HTMLButtonElement | null;
+    if (!button || button.disabled) return;
+    this.suppressLibraryClick = false;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let started = false;
+    let placeholder: HTMLElement | undefined;
+    let target: { column: LayoutColumn; index: number } | undefined;
+
+    const cleanup = (): void => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+    };
+
+    const finish = (): void => {
+      cleanup();
+      button.classList.remove('layout-library__component--dragging');
+      this.root.classList.remove('layout-library-dragging');
+      placeholder?.remove();
+      placeholder = undefined;
+      // A drop may not produce a trailing click at all, so clear the guard on
+      // the next task instead of leaving the following library click ignored.
+      if (this.suppressLibraryClick) {
+        window.setTimeout(() => {
+          this.suppressLibraryClick = false;
+        }, 0);
+      }
+    };
+
+    const move = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== pointerId) return;
+      if (!started) {
+        // A press that never travels stays a normal click-to-add.
+        if (
+          Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4
+        ) {
+          return;
+        }
+        started = true;
+        this.suppressLibraryClick = true;
+        button.classList.add('layout-library__component--dragging');
+        this.root.classList.add('layout-library-dragging');
+      }
+      moveEvent.preventDefault();
+      const column = this.columnAt(moveEvent.clientX, moveEvent.clientY);
+      if (!column) return;
+      const columnRect = column.element.getBoundingClientRect();
+      if (moveEvent.clientY < columnRect.top + 52) column.element.scrollTop -= 24;
+      else if (moveEvent.clientY > columnRect.bottom - 52) column.element.scrollTop += 24;
+      if (!placeholder) {
+        placeholder = document.createElement('div');
+        placeholder.className = 'layout-placeholder';
+        placeholder.setAttribute('aria-hidden', 'true');
+      }
+      const before = this.itemBefore(column.element, moveEvent.clientY, placeholder);
+      if (before) column.element.insertBefore(placeholder, before);
+      else column.element.append(placeholder);
+      const children = [...column.element.children];
+      target = {
+        column: column.id,
+        index: children
+          .slice(0, children.indexOf(placeholder))
+          .filter(
+            child =>
+              child instanceof HTMLElement && child.classList.contains('layout-item'),
+          ).length,
+      };
+    };
+
+    const up = (upEvent: PointerEvent): void => {
+      if (upEvent.pointerId !== pointerId) return;
+      const column = this.columnAt(upEvent.clientX, upEvent.clientY);
+      const dropped =
+        started && column && target?.column === column.id ? target : undefined;
+      finish();
+      if (!dropped) return;
+      this.addComponentAt(type, dropped.column, dropped.index);
+    };
+
+    const cancel = (cancelEvent: PointerEvent): void => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      finish();
+    };
+
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+  }
+
+  private columnAt(clientX: number, clientY: number): EditorColumn | undefined {
+    for (const column of this.columns.values()) {
+      if (column.element.hidden) continue;
+      const rect = column.element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (
+        clientX >= rect.left &&
+        clientX <= rect.right &&
+        clientY >= rect.top &&
+        clientY <= rect.bottom
+      ) {
+        return column;
+      }
+    }
+    return undefined;
+  }
+
+  private itemBefore(
+    column: HTMLElement,
+    clientY: number,
+    placeholder: HTMLElement,
+  ): HTMLElement | null {
+    for (const child of [...column.children]) {
+      if (child === placeholder) continue;
+      if (!(child instanceof HTMLElement) || !child.classList.contains('layout-item')) continue;
+      const rect = child.getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) return child;
+    }
+    return null;
   }
 
   remove(type: ComponentType): void {

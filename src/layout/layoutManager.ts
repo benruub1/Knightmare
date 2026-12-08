@@ -86,7 +86,6 @@ export class LayoutManager {
   private placeholder: HTMLElement | undefined;
   private readonly active = new Set<ComponentType>();
   private readonly observers = new Map<ComponentType, ResizeObserver>();
-  private readonly boundColumns = new WeakSet<HTMLElement>();
 
   constructor(opts: LayoutManagerOptions) {
     this.opts = opts;
@@ -99,7 +98,6 @@ export class LayoutManager {
       this.prepare(component.element, type);
       this.observe(type, component.element);
     }
-    for (const column of LAYOUT_COLUMNS) this.bindColumn(this.container.columns[column]);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('resize', this.onWindowResize);
     }
@@ -154,7 +152,11 @@ export class LayoutManager {
       grip.className = 'layout-item__grip';
       grip.title = 'Drag to move this component';
       grip.setAttribute('aria-label', `Move ${def.label}`);
-      grip.draggable = true;
+      // Pointer-based dragging instead of HTML5 drag-and-drop: WebView2 on
+      // Windows does not reliably deliver dragstart/drop events, which made
+      // components impossible to move there. Pointer events work everywhere
+      // and match the Content Area's existing move/resize interactions.
+      grip.addEventListener('pointerdown', event => this.startContainerDrag(event, type));
       grip.textContent = '⠿';
 
       const collapse = document.createElement('button');
@@ -210,6 +212,13 @@ export class LayoutManager {
         this.opts.onSettings?.(type);
       });
       chrome.append(settings);
+      // The title/empty chrome is also a drag surface; the buttons inside keep
+      // their own click behaviour.
+      chrome.addEventListener('pointerdown', event => {
+        const target = event.target as Element | null;
+        if (target?.closest('button')) return;
+        this.startContainerDrag(event, type);
+      });
       if (!def.mandatory) {
         const remove = document.createElement('button');
         remove.type = 'button';
@@ -226,8 +235,6 @@ export class LayoutManager {
       }
       element.prepend(chrome);
 
-      grip.addEventListener('dragstart', event => this.startDrag(event, type));
-      grip.addEventListener('dragend', () => this.endDrag());
       collapse.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -557,17 +564,89 @@ export class LayoutManager {
     inner.style.marginBottom = '';
   }
 
-  private startDrag(event: DragEvent, type: ComponentType): void {
-    if (!this.editMode) {
-      event.preventDefault();
-      return;
-    }
-    this.draggingType = type;
+  private startContainerDrag(event: PointerEvent, type: ComponentType): void {
+    if (!this.editMode || event.button !== 0) return;
     const component = this.components.get(type);
     if (!component) return;
-    event.dataTransfer?.setData('text/plain', type);
-    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
-    component.element.classList.add('layout-item--dragging');
+    event.preventDefault();
+    event.stopPropagation();
+
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let started = false;
+    let dropped = false;
+
+    const cleanup = (): void => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+    };
+
+    const move = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== pointerId) return;
+      if (!started) {
+        // A press that never travels is a click, not a move.
+        if (
+          Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4
+        ) {
+          return;
+        }
+        started = true;
+        this.draggingType = type;
+        component.element.classList.add('layout-item--dragging');
+        this.container.root.classList.add('layout-dragging');
+      }
+      moveEvent.preventDefault();
+      const column = this.columnAt(moveEvent.clientX, moveEvent.clientY);
+      if (!column) return;
+      this.autoScroll(column, moveEvent.clientY);
+      this.placePlaceholder(column, moveEvent.clientY);
+    };
+
+    const up = (upEvent: PointerEvent): void => {
+      if (upEvent.pointerId !== pointerId) return;
+      cleanup();
+      if (!started) return;
+      const target = this.columnAt(upEvent.clientX, upEvent.clientY);
+      const placeholder = this.placeholder;
+      if (target && placeholder?.parentElement === target) {
+        target.insertBefore(component.element, placeholder);
+        dropped = true;
+      }
+      this.endDrag();
+      if (dropped) this.emitChange();
+    };
+
+    const cancel = (cancelEvent: PointerEvent): void => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      cleanup();
+      this.endDrag();
+    };
+
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+  }
+
+  /** Column under the pointer. Geometry is used instead of elementFromPoint so
+   *  the dragged element itself can never become the drop target. */
+  private columnAt(clientX: number, clientY: number): HTMLElement | undefined {
+    for (const id of LAYOUT_COLUMNS) {
+      const column = this.container.columns[id];
+      if (!column || column.hidden) continue;
+      const rect = column.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (
+        clientX >= rect.left &&
+        clientX <= rect.right &&
+        clientY >= rect.top &&
+        clientY <= rect.bottom
+      ) {
+        return column;
+      }
+    }
+    return undefined;
   }
 
   private endDrag(): void {
@@ -578,32 +657,6 @@ export class LayoutManager {
     }
     this.draggingType = undefined;
     this.container.root.classList.remove('layout-dragging');
-  }
-
-  private bindColumn(column: HTMLElement): void {
-    if (this.boundColumns.has(column)) return;
-    this.boundColumns.add(column);
-    column.addEventListener('dragover', event => {
-      if (!this.editMode || !this.draggingType) return;
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-      this.container.root.classList.add('layout-dragging');
-      this.autoScroll(column, event.clientY);
-      this.placePlaceholder(column, event.clientY);
-    });
-    column.addEventListener('drop', event => {
-      if (!this.editMode || !this.draggingType) return;
-      event.preventDefault();
-      const type = this.draggingType;
-      const component = this.components.get(type);
-      if (component && this.placeholder?.parentElement === column) {
-        column.insertBefore(component.element, this.placeholder);
-      } else if (component) {
-        column.append(component.element);
-      }
-      this.endDrag();
-      this.emitChange();
-    });
   }
 
   private autoScroll(column: HTMLElement, clientY: number): void {
@@ -939,7 +992,6 @@ export class LayoutManager {
     }
     this.detachAll();
     this.container = container;
-    for (const column of LAYOUT_COLUMNS) this.bindColumn(container.columns[column]);
   }
 
   setEditMode(enabled: boolean): void {

@@ -276,6 +276,7 @@ main.analyse {
   background: #22201d;
   color: var(--c-font-dim);
   font-size: 0.7rem;
+  touch-action: none;
 }
 
 /* The header is not part of the Layout Container: it floats directly above
@@ -300,6 +301,9 @@ main.analyse {
   line-height: 1;
   padding: 0 0.15rem;
   cursor: grab;
+  /* Pointer dragging, not native HTML5 drag: keep touch gestures from
+     scrolling the column while a container is being moved. */
+  touch-action: none;
 }
 
 .layout-item__grip:active {
@@ -437,6 +441,14 @@ main.analyse {
 
 .layout-item--dragging {
   opacity: 0.4;
+}
+
+.layout-library__component--dragging {
+  opacity: 0.45;
+}
+
+.layout-library-dragging {
+  cursor: grabbing;
 }
 
 .layout-item--resizing {
@@ -7060,6 +7072,7 @@ body[data-reduce-motion='on'] *::after {
   padding: 0.35rem 0.4rem;
   text-align: left;
   cursor: pointer;
+  touch-action: none;
 }
 
 .layout-library__component:hover:not(:disabled) {
