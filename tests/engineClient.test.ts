@@ -120,11 +120,21 @@ test('an infinite search never arms the watchdog', async () => {
   assert.equal(client.getState().status, 'computing');
 });
 
-test('a finite search arms a watchdog beyond its movetime', async () => {
+test('a finite search arms its watchdog only after engine_analyse resolves', async () => {
   const timers: number[] = [];
   const t = fake();
+  let resolveAnalyse: (() => void) | undefined;
   const client = new EngineClient(() => undefined, {
     ...t.deps,
+    invoke: (cmd, args) => {
+      t.calls.push({ cmd, args });
+      if (cmd === 'engine_analyse') {
+        return new Promise<void>(resolve => {
+          resolveAnalyse = resolve;
+        });
+      }
+      return Promise.resolve();
+    },
     schedule: (_fn, ms) => {
       timers.push(ms);
       return { cancel: () => undefined };
@@ -132,6 +142,10 @@ test('a finite search arms a watchdog beyond its movetime', async () => {
   }, { movetimeMs: 4000 });
   client.enable();
   client.analyse(START_FEN, 'w');
+  await Promise.resolve();
+  assert.deepEqual(timers, [], 'no watchdog before the handshake/go call returns');
+  resolveAnalyse!();
+  for (let i = 0; i < 4; i += 1) await Promise.resolve();
   assert.deepEqual(timers, [4000 + 2500], 'movetime plus a grace period');
 });
 
@@ -409,4 +423,81 @@ test('external batch search does not force an engine-off session on', async () =
   assert.equal(client.getState().enabled, false);
   client.analyse(START_FEN, 'w');
   assert.equal(t.calls.filter(call => call.cmd === 'engine_analyse').length, 0);
+});
+
+test('rapid navigation applies only the current position, including returning to the start', async () => {
+  const { t, client } = setup();
+  await client.init();
+  client.enable();
+  client.analyse(START_FEN, 'w'); // gen 1
+  client.analyse(BLACK_FEN, 'b'); // gen 2
+  client.analyse(START_FEN, 'w'); // gen 3 — back to the starting position
+
+  const analyses = t.calls.filter(call => call.cmd === 'engine_analyse');
+  assert.deepEqual(analyses.map(call => call.args.gen), [1, 2, 3]);
+  assert.equal(analyses.at(-1)!.args.fen, START_FEN);
+
+  // A late bestmove for the superseded black search must not end the live one.
+  t.emit({ kind: 'bestmove', gen: 2, fen: BLACK_FEN, bestmove: 'e7e5', ponder: null });
+  assert.equal(client.getState().status, 'computing');
+
+  t.emit({
+    kind: 'info',
+    gen: 3,
+    fen: START_FEN,
+    depth: 8,
+    multipv: 1,
+    score: { type: 'cp', cp: 15 },
+    nodes: 1,
+    millis: 1,
+    pv: ['e2e4'],
+  });
+  assert.equal(client.getState().eval?.depth, 8);
+
+  t.emit({ kind: 'bestmove', gen: 3, fen: START_FEN, bestmove: 'e2e4', ponder: null });
+  assert.equal(client.getState().status, 'ready');
+  assert.equal(client.getState().bestmove, 'e2e4');
+});
+
+test('diagnostics are silent until explicitly enabled', async () => {
+  const { t, client } = setup();
+  await client.init();
+  const logs: string[] = [];
+  const original = console.debug;
+  console.debug = (...args: unknown[]) => {
+    logs.push(args.map(String).join(' '));
+  };
+  try {
+    t.emit({ kind: 'diagnostic', gen: 0, timestampMs: 1, message: 'spawn: pid=1' });
+  } finally {
+    console.debug = original;
+  }
+  assert.deepEqual(logs, []);
+});
+
+test('opt-in diagnostics reach the console and bypass generation filtering', async () => {
+  const { t, client } = setup();
+  await client.init();
+  client.enable();
+  client.analyse(START_FEN, 'w');
+  client.setDebug(true);
+  assert.ok(
+    t.calls.some(call => call.cmd === 'engine_set_debug' && call.args.enabled === true),
+    'the backend console mirror must be enabled',
+  );
+
+  const logs: string[] = [];
+  const original = console.debug;
+  console.debug = (...args: unknown[]) => {
+    logs.push(args.map(String).join(' '));
+  };
+  try {
+    // A stale generation is deliberate: diagnostics describe the process, not
+    // a search, so they must still be visible around a restart.
+    t.emit({ kind: 'diagnostic', gen: 999, timestampMs: 1, message: 'spawn: pid=1' });
+  } finally {
+    console.debug = original;
+  }
+  assert.ok(logs.some(line => line.includes('spawn: pid=1')));
+  assert.equal(client.getState().status, 'computing', 'diagnostics never alter search state');
 });

@@ -83,7 +83,7 @@ export interface ClientState {
 }
 
 export interface EngineEventPayload {
-  kind: 'status' | 'info' | 'bestmove' | 'error';
+  kind: 'status' | 'info' | 'bestmove' | 'error' | 'diagnostic';
   gen: number;
   /** Exact position sent with the search that emitted this line. */
   fen?: string;
@@ -97,6 +97,8 @@ export interface EngineEventPayload {
   bestmove?: string | null;
   ponder?: string | null;
   message?: string;
+  /** Milliseconds since the Unix epoch; set on `diagnostic` events. */
+  timestampMs?: number;
 }
 
 export interface EngineTimer {
@@ -201,7 +203,8 @@ export function failureCategory(message: string): EngineFailureCategory {
     text.includes('illegal') ||
     text.includes('invalid') ||
     text.includes('no evaluation') ||
-    text.includes('protocol')
+    text.includes('protocol') ||
+    text.includes('acknowledge stop')
   )
     return 'protocol';
   if (text.includes('recovery')) return 'recovery';
@@ -221,6 +224,8 @@ export class EngineClient {
   private recoveryTimer?: EngineTimer;
   private restartAttempts = 0;
   private state: ClientState;
+  /** Mirrors diagnostics to the browser console when enabled by a developer. */
+  private debugConsole = false;
 
   constructor(
     private onState: (s: ClientState) => void,
@@ -244,12 +249,27 @@ export class EngineClient {
     // logging every info line of a healthy search.
     this.diagnostics.push(message);
     if (this.diagnostics.length > 80) this.diagnostics.shift();
+    if (this.debugConsole) console.debug(`[engine] ${message}`);
   }
 
   private readonly diagnostics: string[] = [];
 
   getDebugLog(): readonly string[] {
     return [...this.diagnostics];
+  }
+
+  /** Turn opt-in engine diagnostics on or off.
+   *
+   *  Enabling asks the backend to mirror process/handshake/search/UCI traces
+   *  to the browser console. Nothing is emitted while this is off, so normal
+   *  use is unaffected. The command itself is fire-and-forget: a failure to
+   *  toggle diagnostics must never disturb analysis. */
+  setDebug(enabled: boolean): void {
+    this.debugConsole = enabled;
+    console.info(`[engine] diagnostics ${enabled ? 'enabled' : 'disabled'}`);
+    void this.enqueue('engine_set_debug', { enabled }).catch((err: unknown) => {
+      console.warn(`[engine] could not toggle diagnostics: ${String(err)}`);
+    });
   }
 
   async init(): Promise<void> {
@@ -365,25 +385,35 @@ export class EngineClient {
       movetimeMs: Number.isFinite(s.movetimeMs) ? s.movetimeMs : null,
       threads: s.threads,
       hashMb: s.hashMb,
-    }).catch((err: unknown) => {
-      if (gen !== this.gen) return;
-      const message = String(err);
-      const category = failureCategory(message);
-      if (category === 'stale') {
-        // A newer search already owns the engine; this request is simply
-        // obsolete and must not turn the panel into a failure.
-        this.debug(`<< ignored stale analyse gen=${gen}`);
-        return;
-      }
-      this.debug(`!! analyse gen=${gen} failed: ${message}`);
-      this.fail(message, category);
-    });
-
-    // An infinite ("go") search has no deadline by design. A watchdog here
-    // would guarantee a false failure, so only finite movetimes are guarded.
-    if (Number.isFinite(s.movetimeMs) && s.movetimeMs > 0) {
-      this.armWatchdog(gen, s.movetimeMs + WATCHDOG_GRACE_MS);
-    }
+    })
+      .then(() => {
+        if (gen !== this.gen) return;
+        // The watchdog only starts once the backend has completed the
+        // handshake and actually sent `go`. Arming it at dispatch time counted
+        // process startup against the search budget and produced false
+        // timeouts on cold Windows launches. An infinite search is unguarded
+        // by design.
+        if (
+          this.state.status === 'computing' &&
+          Number.isFinite(s.movetimeMs) &&
+          s.movetimeMs > 0
+        ) {
+          this.armWatchdog(gen, s.movetimeMs + WATCHDOG_GRACE_MS);
+        }
+      })
+      .catch((err: unknown) => {
+        if (gen !== this.gen) return;
+        const message = String(err);
+        const category = failureCategory(message);
+        if (category === 'stale') {
+          // A newer search already owns the engine; this request is simply
+          // obsolete and must not turn the panel into a failure.
+          this.debug(`<< ignored stale analyse gen=${gen}`);
+          return;
+        }
+        this.debug(`!! analyse gen=${gen} failed: ${message}`);
+        this.fail(message, category);
+      });
   }
 
   private armWatchdog(gen: number, budget: number): void {
@@ -587,6 +617,15 @@ export class EngineClient {
   }
 
   private onEvent(payload: EngineEventPayload): void {
+    if (payload.kind === 'diagnostic') {
+      // Developer trace: never part of analysis state, and never filtered by
+      // generation, because its value is showing exactly what happened around
+      // a restart or a stale drop.
+      if (this.debugConsole) {
+        console.debug(`[engine] ${payload.message ?? ''}`);
+      }
+      return;
+    }
     if (payload.kind === 'status') {
       if (payload.gen !== this.gen) return;
       if (payload.status === 'failed') this.fail('engine process failed');

@@ -294,6 +294,15 @@ const engine = new EngineClient(
   stored.settings,
 );
 
+// Opt-in developer diagnostics: run `__knightmareEngineDebug(true)` in the
+// devtools console to mirror the Rust engine trace (spawn/exit/handshake/UCI)
+// here. Off by default, so normal use logs nothing.
+(
+  window as unknown as {
+    __knightmareEngineDebug?: (enabled: boolean) => void;
+  }
+).__knightmareEngineDebug = enabled => engine.setDebug(enabled);
+
 const stmOf = (fen: string): 'w' | 'b' => (fen.split(' ')[1] === 'b' ? 'b' : 'w');
 const analysisPipeline = createAnalysisPipeline(engine, sessionAnalysis);
 

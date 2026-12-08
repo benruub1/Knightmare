@@ -83,6 +83,7 @@ fn main() {
             engine::engine_select_path,
             engine::engine_browse,
             engine::engine_probe,
+            engine::engine_set_debug,
             engine::system_info,
             db::db_info,
             db::db_folder_create,

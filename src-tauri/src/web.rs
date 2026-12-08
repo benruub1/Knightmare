@@ -966,7 +966,7 @@ fn dispatch_command(
             let app = app
                 .cloned()
                 .ok_or_else(|| "engine commands need a running app".to_string())?;
-            call!(args, engine::engine_analyse, (app, engine.clone(),), {
+            call!(args, engine::analyse_blocking, (&app, engine,), {
                 gen: u64,
                 fen: String,
                 multipv: u32,
@@ -977,12 +977,12 @@ fn dispatch_command(
                 hash_mb: u32,
             })
         }
-        "engine_stop" => call!(args, engine::engine_stop, (engine.clone(),), { gen: u64 }),
+        "engine_stop" => call!(args, engine::stop_blocking, (engine,), { gen: u64 }),
         "engine_restart" => {
             let app = app
                 .cloned()
                 .ok_or_else(|| "engine commands need a running app".to_string())?;
-            call!(args, engine::engine_restart, (app, engine.clone(),), {
+            call!(args, engine::restart_blocking, (&app, engine,), {
                 gen: u64,
                 fen: String,
                 multipv: u32,
@@ -993,17 +993,20 @@ fn dispatch_command(
                 hash_mb: u32,
             })
         }
-        "engine_quit" => to_value(engine::engine_quit(engine.clone())),
+        "engine_quit" => to_value(engine::quit_blocking(engine)),
         "engine_identity" => {
             let app = app
                 .cloned()
                 .ok_or_else(|| "engine commands need a running app".to_string())?;
-            call!(args, engine::engine_identity, (app, engine.clone(),), {
+            call!(args, engine::identity_blocking, (&app, engine,), {
                 #[serde(default)] expected_path: Option<String>,
             })
         }
-        "engine_select_path" => call!(args, engine::engine_select_path, (engine.clone(),), {
+        "engine_select_path" => call!(args, engine::select_path_blocking, (engine,), {
             #[serde(default)] path: Option<String>,
+        }),
+        "engine_set_debug" => call!(args, engine::set_debug_blocking, (engine,), {
+            enabled: bool,
         }),
         "engine_browse" => {
             let app = app
@@ -1018,7 +1021,7 @@ fn dispatch_command(
                 path: String,
             }
             let parsed: Args = serde_json::from_value(args).map_err(|error| error.to_string())?;
-            to_value(engine::engine_probe(parsed.path))
+            to_value(engine::probe_blocking(parsed.path))
         }
 
         other => Err(format!("unknown command: {other}")),

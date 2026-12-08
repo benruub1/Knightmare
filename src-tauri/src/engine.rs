@@ -7,13 +7,14 @@
 // change / stop / quit, and any event whose gen is no longer current must be
 // dropped (the frontend also drops, belt and braces).
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -34,12 +35,104 @@ const QUIT_WAIT: Duration = Duration::from_millis(1000);
 /// a hung one must not hold the UI hostage.
 const RESTART_WAIT: Duration = Duration::from_millis(400);
 /// How long a standalone identification probe waits for `uciok` before it
-/// gives up. An engine that cannot complete the handshake is reported as an
-/// error; it is never left running.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// gives up. A cold first launch of a large universal engine can be slowed
+/// down substantially by antivirus scanning, so the bound is generous; an
+/// engine that exits early is detected immediately instead of waiting it out.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the probe lets a cooperative engine exit after `quit` before it
 /// sends a hard kill.
 const PROBE_EXIT_WAIT: Duration = Duration::from_millis(500);
+/// How long the initial `uci` → `uciok` → `isready` → `readyok` handshake may
+/// take after a spawn. The very first launch of a large engine on Windows can
+/// be delayed by antivirus scanning, so this is longer than the per-command
+/// synchronisation waits.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Upper bound on retained stderr lines used to explain a process failure.
+const STDERR_TAIL_LINES: usize = 20;
+
+/// Returned when the engine did not acknowledge `stop`; the only safe recovery
+/// is a fresh process, because a late `bestmove` from the old search could
+/// otherwise be attributed to the next one.
+const DESYNC_ERROR: &str = "engine did not acknowledge stop; a restart is required";
+
+/// Windows creation flag that prevents a console window from being allocated
+/// for a console-subsystem child (Stockfish). It is ignored on other systems.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Build the command used to start an engine.
+///
+/// On Windows a GUI-subsystem application has no console. Starting a console
+/// executable without `CREATE_NO_WINDOW` makes Windows allocate a new console
+/// window for it, which is the CMD window users see. The flag suppresses that
+/// window while leaving stdin/stdout/stderr redirection intact. Linux and
+/// macOS need no special handling.
+fn engine_command(path: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Milliseconds since the Unix epoch, used to order diagnostic lines.
+fn timestamp_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Is opt-in engine logging enabled?
+///
+/// `KNIGHTMARE_ENGINE_LOG` names a file that receives every diagnostic line.
+/// `KNIGHTMARE_ENGINE_DEBUG=1` also mirrors the same lines to stderr (useful
+/// when the app is launched from a terminal). Neither is set in normal use.
+fn debug_enabled() -> bool {
+    std::env::var("KNIGHTMARE_ENGINE_LOG").is_ok_and(|path| !path.is_empty())
+        || std::env::var("KNIGHTMARE_ENGINE_DEBUG").is_ok_and(|value| value == "1")
+}
+
+/// Append one timestamped diagnostic line without ever blocking the engine.
+fn engine_log(message: &str) {
+    if !debug_enabled() {
+        return;
+    }
+    let line = format!("[{}] {message}", timestamp_ms());
+    if let Ok(path) = std::env::var("KNIGHTMARE_ENGINE_LOG") {
+        if !path.is_empty() {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = writeln!(file, "{line}");
+            }
+        }
+    }
+    if std::env::var("KNIGHTMARE_ENGINE_DEBUG").is_ok_and(|value| value == "1") {
+        eprintln!("[engine] {line}");
+    }
+}
+
+/// A UI event sink. Keeping this abstract lets the process manager be tested
+/// with a mock UCI engine without constructing a Tauri runtime.
+type EventSink = Arc<dyn Fn(EngineEvent) + Send + Sync>;
+
+fn app_event_sink(app: &AppHandle) -> EventSink {
+    let app = app.clone();
+    Arc::new(move |event| {
+        let _ = app.emit(ENGINE_EVENT, &event);
+    })
+}
+
+#[allow(dead_code)]
+fn noop_event_sink() -> EventSink {
+    Arc::new(|_| {})
+}
 
 /// Stockfish binaries, relative to the repository root, for the host
 /// platform. The upstream release assets are named
@@ -99,6 +192,14 @@ pub enum EngineEvent {
         gen: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         fen: Option<String>,
+        message: String,
+    },
+    /// Opt-in developer trace. Only emitted when the frontend has enabled
+    /// engine debugging, so normal operation never pays for or displays it.
+    #[serde(rename_all = "camelCase")]
+    Diagnostic {
+        gen: u64,
+        timestamp_ms: u64,
         message: String,
     },
 }
@@ -441,18 +542,30 @@ pub fn probe_engine(raw_path: &str) -> Result<EngineProbe, String> {
 
 fn probe_engine_with_timeout(raw_path: &str, timeout: Duration) -> Result<EngineProbe, String> {
     let path = validate_engine_path(raw_path)?;
-    let mut child = Command::new(&path)
+    let mut command = engine_command(&path);
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = command
         .spawn()
         .map_err(|error| format!("failed to start engine at {} ({error})", path.display()))?;
+    let pid = child.id();
+    engine_log(&format!("probe: spawned pid={pid} path={}", path.display()));
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
             let _ = child.kill();
             let _ = child.wait();
             return Err("engine stdout is unavailable".into());
+        }
+    };
+    let stderr = match child.stderr.take() {
+        Some(stderr) => stderr,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("engine stderr is unavailable".into());
         }
     };
     let mut stdin = match child.stdin.take() {
@@ -464,31 +577,67 @@ fn probe_engine_with_timeout(raw_path: &str, timeout: Duration) -> Result<Engine
         }
     };
 
-    // A process that exits immediately can make even the first write fail.
-    // That is a handshake failure, not a reason to leave cleanup behind.
-    let write_error = writeln!(stdin, "uci").and_then(|_| stdin.flush()).err();
-
-    let (tx, rx) = mpsc::channel::<String>();
-    let reader = std::thread::spawn(move || {
+    // Start both readers before sending `uci`: an engine that writes output
+    // immediately must never fill a pipe while the probe is still setting up.
+    let (line_tx, line_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
         for line in reader.lines() {
             let Ok(line) = line else { break };
-            if tx.send(line).is_err() {
+            if line_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let (err_tx, err_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stderr);
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            if err_tx.send(line).is_err() {
                 break;
             }
         }
     });
 
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    // A process that exits immediately can make even the first write fail.
+    // That is a handshake failure, not a reason to leave cleanup behind.
+    let write_error = writeln!(stdin, "uci").and_then(|_| stdin.flush()).err();
+    engine_log(&format!(
+        "probe: handshake start pid={pid} timeout_ms={}",
+        timeout.as_millis()
+    ));
+
+    let deadline = started + timeout;
     let mut probe = EngineProbe::default();
     let mut saw_uciok = false;
+    let mut early_exit: Option<ExitStatus> = None;
+    let mut stderr_lines: VecDeque<String> = VecDeque::new();
+
     if write_error.is_none() {
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            // Drain stderr continuously so a chatty engine cannot block on a
+            // full pipe, and so a failure message can include its last lines.
+            while let Ok(line) = err_rx.try_recv() {
+                push_bounded(&mut stderr_lines, line);
+            }
+            // Detect an early exit immediately instead of waiting for the
+            // whole startup timeout.
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    early_exit = Some(status);
+                    break;
+                }
+                Ok(None) => {}
+                Err(_) => {}
+            }
+            let now = Instant::now();
+            if now >= deadline {
                 break;
             }
-            match rx.recv_timeout(remaining) {
+            let slice = (deadline - now).min(Duration::from_millis(50));
+            match line_rx.recv_timeout(slice) {
                 Ok(line) => match parse_line(&line) {
                     Some(ParsedLine::Id { kind, value }) => match kind.as_str() {
                         "name" => {
@@ -504,10 +653,35 @@ fn probe_engine_with_timeout(raw_path: &str, timeout: Duration) -> Result<Engine
                     }
                     _ => {}
                 },
-                Err(_) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // stdout closed, which normally means the process is
+                    // exiting. Give it a short bounded moment to report its
+                    // status so the failure names an exit instead of a
+                    // misleading zero-millisecond timeout.
+                    let settle = Instant::now() + Duration::from_millis(250);
+                    while Instant::now() < settle {
+                        match child.try_wait() {
+                            Ok(Some(status)) => {
+                                early_exit = Some(status);
+                                break;
+                            }
+                            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                            Err(_) => break,
+                        }
+                    }
+                    break;
+                }
             }
         }
     }
+
+    // Collect whatever stderr arrived while the handshake was in progress.
+    while let Ok(line) = err_rx.try_recv() {
+        push_bounded(&mut stderr_lines, line);
+    }
+    let elapsed = started.elapsed();
+    let stderr_suffix = format_stderr(&stderr_lines);
 
     // Always stop the probe process, whether the handshake succeeded, timed
     // out, or the reader hit an error. `quit` is the graceful path; a bounded
@@ -516,37 +690,96 @@ fn probe_engine_with_timeout(raw_path: &str, timeout: Duration) -> Result<Engine
     let _ = stdin.flush();
     drop(stdin);
     let exit_deadline = Instant::now() + PROBE_EXIT_WAIT;
+    let mut exit_status = early_exit;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => {
+                exit_status = Some(status);
+                break;
+            }
             Ok(None) if Instant::now() < exit_deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             _ => {
                 let _ = child.kill();
-                let _ = child.wait();
+                if let Ok(status) = child.wait() {
+                    exit_status = Some(status);
+                }
                 break;
             }
         }
     }
-    // The reader owns stdout; after the process exits it reaches EOF. Detach
-    // rather than joining so a misbehaving engine that leaked the pipe cannot
-    // block the caller indefinitely.
-    drop(reader);
+    engine_log(&format!(
+        "probe: stopped pid={pid} exit={exit_status:?} elapsed_ms={} uciok={saw_uciok}",
+        elapsed.as_millis()
+    ));
 
     if !saw_uciok {
-        return match write_error {
-            Some(error) => Err(format!(
-                "engine at {} did not complete the UCI handshake (write failed: {error})",
-                path.display()
-            )),
-            None => Err(format!(
-                "engine at {} did not complete the UCI handshake",
-                path.display()
-            )),
-        };
+        return Err(probe_failure_message(
+            &path,
+            pid,
+            elapsed,
+            write_error,
+            early_exit,
+            &stderr_suffix,
+        ));
     }
+    engine_log(&format!(
+        "probe: handshake complete pid={pid} name={:?} version={:?}",
+        probe.name, probe.version
+    ));
     Ok(probe)
+}
+
+fn push_bounded(lines: &mut VecDeque<String>, line: String) {
+    if line.trim().is_empty() {
+        return;
+    }
+    lines.push_back(line);
+    while lines.len() > STDERR_TAIL_LINES {
+        lines.pop_front();
+    }
+}
+
+fn format_stderr(lines: &VecDeque<String>) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let joined = lines
+        .iter()
+        .map(|line| line.trim())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    format!("; stderr: {joined}")
+}
+
+fn probe_failure_message(
+    path: &Path,
+    pid: u32,
+    elapsed: Duration,
+    write_error: Option<std::io::Error>,
+    exit_status: Option<ExitStatus>,
+    stderr_suffix: &str,
+) -> String {
+    if let Some(error) = write_error {
+        return format!(
+            "engine at {} did not complete the UCI handshake (the UCI command could not be written after {} ms: {error}){stderr_suffix}",
+            path.display(),
+            elapsed.as_millis()
+        );
+    }
+    if let Some(status) = exit_status {
+        return format!(
+            "engine at {} exited before completing the UCI handshake (pid {pid}, {status}, after {} ms){stderr_suffix}",
+            path.display(),
+            elapsed.as_millis()
+        );
+    }
+    format!(
+        "engine at {} did not complete the UCI handshake within {} ms (pid {pid}){stderr_suffix}",
+        path.display(),
+        elapsed.as_millis()
+    )
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -582,15 +815,22 @@ impl Drop for Inner {
 pub struct EngineShared {
     inner: Mutex<Inner>,
     gen: AtomicU64,
-    searching: AtomicBool,
     search_ended: Mutex<bool>,
     search_ended_cv: Condvar,
     emit_lock: Mutex<()>,
     /// Serializes whole analyse/stop/quit sequences so two IPC calls can never
     /// interleave their UCI writes.
     command_lock: Mutex<()>,
+    /// Serializes process creation and destruction. Without this, two callers
+    /// that both observe a dead child can each spawn one, and the loser is
+    /// dropped without ever being killed.
+    lifecycle: Mutex<()>,
     /// The authoritative search whose output is currently being emitted.
     active: Mutex<Option<SearchToken>>,
+    /// Set when a `stop` was not acknowledged. The process cannot be reused
+    /// safely because its late `bestmove` could be attributed to the next
+    /// search; the next analyse restarts it.
+    needs_restart: AtomicBool,
     identity: Mutex<IdentityState>,
     identity_ready: Mutex<bool>,
     identity_cv: Condvar,
@@ -600,76 +840,157 @@ pub struct EngineShared {
     /// Bumped on every respawn so a previous child's reader can tell that its
     /// EOF must not touch the newer process.
     spawn_epoch: AtomicU64,
+    /// Last lines the engine wrote to stderr, used to explain an exit.
+    stderr_tail: Mutex<VecDeque<String>>,
     /// Selected configured-engine executable. `None` keeps the legacy
     /// `KNIGHTMARE_STOCKFISH` / bundled lookup order intact.
     selected_path: Mutex<Option<PathBuf>>,
+    /// Where UI events go. Abstracted so the lifecycle can be tested without
+    /// a Tauri runtime.
+    sink: EventSink,
+    /// Mirrors opt-in developer logging to the browser console.
+    debug_console: Arc<AtomicBool>,
+}
+
+/// Result of asking a running search to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopOutcome {
+    /// No search was outstanding.
+    Idle,
+    /// The engine acknowledged the stop with its `bestmove`.
+    Stopped,
+    /// No acknowledgement arrived in time; the process is desynchronised.
+    TimedOut,
 }
 
 impl EngineShared {
     fn write(&self, cmd: &str) -> Result<(), String> {
-        let mut inner = self.inner.lock().unwrap();
-        let stdin = inner.stdin.as_mut().ok_or("engine is not running")?;
-        writeln!(stdin, "{cmd}").map_err(|e| format!("engine write failed: {e}"))?;
-        stdin
-            .flush()
-            .map_err(|e| format!("engine write failed: {e}"))?;
-        // Env-gated E2E instrumentation: when KNIGHTMARE_ENGINE_LOG points at a
-        // path, every UCI command is appended there so tests can prove that
-        // setoption/go actually reached the engine.
-        if let Ok(log_path) = std::env::var("KNIGHTMARE_ENGINE_LOG") {
-            if !log_path.is_empty() {
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&log_path)
-                {
-                    let _ = writeln!(f, "{cmd}");
-                }
-            }
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let stdin = inner.stdin.as_mut().ok_or("engine is not running")?;
+            writeln!(stdin, "{cmd}").map_err(|e| format!("engine write failed: {e}"))?;
+            stdin
+                .flush()
+                .map_err(|e| format!("engine write failed: {e}"))?;
         }
+        // Logging happens after the lock is released so a slow log file can
+        // never stall the reader or another command.
+        self.debug(&format!(">> {cmd}"));
         Ok(())
     }
 
-    fn wait_identity(&self, timeout: Duration) -> Result<(), String> {
-        let mut ready = self.identity_ready.lock().unwrap();
-        let deadline = Instant::now() + timeout;
-        while !*ready {
-            let now = Instant::now();
-            if now >= deadline {
-                return Err("engine did not report its UCI identity in time".into());
-            }
-            let (guard, result) = self
-                .identity_cv
-                .wait_timeout(ready, deadline - now)
-                .map_err(|_| "engine identity lock poisoned".to_string())?;
-            ready = guard;
-            if result.timed_out() && !*ready {
-                return Err("engine did not report its UCI identity in time".into());
+    fn emit(&self, event: EngineEvent) {
+        (self.sink)(event);
+    }
+
+    /// Append to the opt-in diagnostic stream and, when the frontend enabled
+    /// engine debugging, forward it to the browser console through an event.
+    fn debug(&self, message: &str) {
+        let console = self.debug_console.load(Ordering::Relaxed);
+        if !debug_enabled() && !console {
+            return;
+        }
+        engine_log(message);
+        if console {
+            self.emit(EngineEvent::Diagnostic {
+                gen: self.gen.load(Ordering::SeqCst),
+                timestamp_ms: timestamp_ms(),
+                message: message.to_string(),
+            });
+        }
+    }
+
+    fn push_stderr(&self, line: String) {
+        if line.trim().is_empty() {
+            return;
+        }
+        {
+            let mut tail = self.stderr_tail.lock().unwrap();
+            tail.push_back(line.clone());
+            while tail.len() > STDERR_TAIL_LINES {
+                tail.pop_front();
             }
         }
-        Ok(())
+        self.debug(&format!("!! stderr: {line}"));
+    }
+
+    fn stderr_suffix(&self) -> String {
+        let tail = self.stderr_tail.lock().unwrap();
+        format_stderr(&tail)
+    }
+
+    /// Is the managed child still alive? Used to fail a handshake wait early
+    /// when the process died instead of sleeping until the timeout.
+    fn process_alive(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.child.as_mut() {
+            Some(child) => !matches!(child.try_wait(), Ok(Some(_))),
+            None => false,
+        }
+    }
+
+    fn wait_identity(&self, timeout: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let mut ready = self.identity_ready.lock().unwrap();
+                if *ready {
+                    return Ok(());
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(format!(
+                        "engine did not report its UCI identity within {} ms",
+                        timeout.as_millis()
+                    ));
+                }
+                let slice = (deadline - now).min(Duration::from_millis(100));
+                let (guard, _) = self
+                    .identity_cv
+                    .wait_timeout(ready, slice)
+                    .map_err(|_| "engine identity lock poisoned".to_string())?;
+                ready = guard;
+                if *ready {
+                    return Ok(());
+                }
+            }
+            if !self.process_alive() {
+                return Err("engine process exited during startup".into());
+            }
+        }
     }
 
     /// Wait for the full `uci` → `uciok` → `isready` → `readyok` handshake.
     /// The search commands must never reach a half-initialised process.
     fn wait_ready(&self, timeout: Duration) -> Result<(), String> {
-        let mut ready = self.handshake_ready.lock().unwrap();
         let deadline = Instant::now() + timeout;
-        while !*ready {
-            let now = Instant::now();
-            if now >= deadline {
-                return Err("engine did not become ready in time".into());
+        loop {
+            {
+                let mut ready = self.handshake_ready.lock().unwrap();
+                if *ready {
+                    return Ok(());
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(format!(
+                        "engine did not become ready within {} ms",
+                        timeout.as_millis()
+                    ));
+                }
+                let slice = (deadline - now).min(Duration::from_millis(100));
+                let (guard, _) = self
+                    .handshake_cv
+                    .wait_timeout(ready, slice)
+                    .map_err(|_| "engine readiness lock poisoned".to_string())?;
+                ready = guard;
+                if *ready {
+                    return Ok(());
+                }
             }
-            let (guard, result) = self
-                .handshake_cv
-                .wait_timeout(ready, deadline - now)
-                .map_err(|_| "engine readiness lock poisoned".to_string())?;
-            ready = guard;
-            if result.timed_out() && !*ready {
-                return Err("engine did not become ready in time".into());
+            if !self.process_alive() {
+                return Err("engine process exited during startup".into());
             }
         }
-        Ok(())
     }
 
     fn active_token(&self) -> Option<SearchToken> {
@@ -688,23 +1009,11 @@ impl EngineShared {
         Ok(())
     }
 
-    /// Cheap, env-gated diagnostic trace. Off by default so normal searches
-    /// do not pay for string formatting or disk I/O.
-    fn debug(message: &str) {
-        if let Ok(path) = std::env::var("KNIGHTMARE_ENGINE_LOG") {
-            if !path.is_empty() {
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                {
-                    let _ = writeln!(file, "# {message}");
-                }
-            }
-        }
-    }
-
-    fn ensure_spawned(app: &AppHandle, shared: &Arc<EngineShared>) -> Result<(), String> {
+    fn ensure_spawned(shared: &Arc<EngineShared>, fallback: &Path) -> Result<(), String> {
+        // Hold the lifecycle lock across the whole check-and-spawn. Releasing
+        // it between the check and the spawn is what allowed two callers to
+        // create two processes and drop (orphan) the loser.
+        let _lifecycle = shared.lifecycle.lock().unwrap();
         {
             let mut inner = shared.inner.lock().unwrap();
             // `child.is_some()` is not enough: a crashed engine sits here until its
@@ -719,116 +1028,167 @@ impl EngineShared {
             inner.child = None;
             inner.stdin = None;
         }
+        EngineShared::spawn_locked(shared, fallback)
+    }
+
+    /// Spawn a fresh child. The caller must hold `lifecycle`.
+    fn spawn_locked(shared: &Arc<EngineShared>, fallback: &Path) -> Result<(), String> {
         let selected = shared.selected_path.lock().unwrap().clone();
-        let path = selected.unwrap_or_else(|| resolve_engine_path_from(Some(app)));
-        let mut child = Command::new(&path)
-      .stdin(Stdio::piped())
-      .stdout(Stdio::piped())
-      .stderr(Stdio::piped())
-      .spawn()
-      .map_err(|e| match e.kind() {
-          std::io::ErrorKind::NotFound => format!(
-              "no chess engine is configured (no executable at {}); set KNIGHTMARE_STOCKFISH to a UCI engine executable",
-              path.display()
-          ),
-          _ => format!(
-              "failed to start the chess engine at {} ({e}); check that the file exists and is executable",
-              path.display()
-          ),
-      })?;
+        let path = selected.unwrap_or_else(|| fallback.to_path_buf());
+        let mut command = engine_command(&path);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|e| {
+            shared.debug(&format!(
+                "!! spawn failed path={} error={e}",
+                path.display()
+            ));
+            match e.kind() {
+                std::io::ErrorKind::NotFound => format!(
+                    "no chess engine is configured (no executable at {}); set KNIGHTMARE_STOCKFISH to a UCI engine executable",
+                    path.display()
+                ),
+                _ => format!(
+                    "failed to start the chess engine at {} ({e}); check that the file exists and is executable",
+                    path.display()
+                ),
+            }
+        })?;
+        let pid = child.id();
         let stdout = child.stdout.take().expect("piped stdout");
         let stdin = child.stdin.take().expect("piped stdin");
-        let mut stderr = child.stderr.take().expect("piped stderr");
-        // Drain diagnostics so the pipe never blocks the engine.
+        let stderr = child.stderr.take().expect("piped stderr");
+
+        // Drain stderr continuously so the pipe can never block the engine,
+        // retain a short tail for failure messages, and mirror it to the
+        // opt-in diagnostic log.
+        let stderr_shared = Arc::clone(shared);
         std::thread::spawn(move || {
-            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            let reader = BufReader::new(stderr);
+            for line in reader.lines() {
+                match line {
+                    Ok(line) => stderr_shared.push_stderr(line),
+                    Err(error) => {
+                        stderr_shared.debug(&format!("!! stderr read error: {error}"));
+                        break;
+                    }
+                }
+            }
         });
-        let epoch = {
+
+        // Reset per-process state before any reader can observe it.
+        {
             let mut inner = shared.inner.lock().unwrap();
             inner.child = Some(child);
             inner.stdin = Some(stdin);
             inner.new_game_sent = false;
-            *shared.identity.lock().unwrap() = IdentityState::default();
-            *shared.identity_ready.lock().unwrap() = false;
-            *shared.handshake_ready.lock().unwrap() = false;
-            *shared.active.lock().unwrap() = None;
-            shared.spawn_epoch.fetch_add(1, Ordering::SeqCst) + 1
-        };
+        }
+        *shared.identity.lock().unwrap() = IdentityState::default();
+        *shared.identity_ready.lock().unwrap() = false;
+        *shared.handshake_ready.lock().unwrap() = false;
+        *shared.active.lock().unwrap() = None;
+        *shared.search_ended.lock().unwrap() = true;
+        shared.needs_restart.store(false, Ordering::SeqCst);
+        shared.stderr_tail.lock().unwrap().clear();
+
+        let epoch = shared.spawn_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        shared.debug(&format!(
+            "spawn: pid={pid} epoch={epoch} path={}",
+            path.display()
+        ));
+
         let reader_shared = Arc::clone(shared);
-        let reader_app = app.clone();
-        std::thread::spawn(move || reader_loop(reader_app, reader_shared, stdout, epoch));
-        shared.write("uci")?;
-        let gen = shared.gen.load(Ordering::SeqCst);
-        let _ = app.emit(
-            ENGINE_EVENT,
-            &EngineEvent::Status {
-                gen,
-                status: "starting".into(),
-            },
-        );
+        std::thread::spawn(move || reader_loop(reader_shared, stdout, epoch));
+
+        // A failed initial write must not leave a half-started child behind:
+        // the next call would otherwise see a live process that never received
+        // `uci` and wait for a handshake that can never happen.
+        if let Err(error) = shared.write("uci") {
+            shared.debug(&format!("spawn: initial uci write failed: {error}"));
+            shared.shutdown_locked(RESTART_WAIT);
+            return Err(format!("failed to start the UCI handshake: {error}"));
+        }
+        shared.emit(EngineEvent::Status {
+            gen: shared.gen.load(Ordering::SeqCst),
+            status: "starting".into(),
+        });
         Ok(())
     }
 
-    fn wait_search_end(&self) {
+    /// Wait for the current search's `bestmove`. Returns false on timeout.
+    fn wait_search_end(&self) -> bool {
         let (lock, cv) = (&self.search_ended, &self.search_ended_cv);
         let mut ended = lock.lock().unwrap();
         let deadline = Instant::now() + STOP_WAIT;
         while !*ended {
             let now = Instant::now();
             if now >= deadline {
-                break;
+                return false;
             }
-            let (guard, result) = cv.wait_timeout(ended, deadline - now).unwrap();
+            let (guard, _) = cv.wait_timeout(ended, deadline - now).unwrap();
             ended = guard;
-            if result.timed_out() && !*ended {
-                break;
-            }
         }
-        // The flag is reset explicitly when the *next* search starts. Leaving
-        // it set here would let a late `bestmove` from the old search satisfy
-        // the new search's wait.
-        self.searching.store(false, Ordering::SeqCst);
+        true
     }
 
-    fn stop_search(&self) {
-        if self.searching.swap(false, Ordering::SeqCst) {
-            let _ = self.write("stop");
-            self.wait_search_end();
+    /// Stop the active search, if any.
+    ///
+    /// A stop that is not acknowledged within `STOP_WAIT` leaves the engine
+    /// desynchronised: its late `bestmove` could otherwise be emitted under
+    /// the next search's token. Such a process is marked for restart instead
+    /// of being reused.
+    fn stop_search(&self) -> StopOutcome {
+        if self.active.lock().unwrap().is_none() {
+            return StopOutcome::Idle;
+        }
+        if let Err(error) = self.write("stop") {
+            self.debug(&format!("!! stop write failed: {error}"));
+            self.needs_restart.store(true, Ordering::SeqCst);
+            return StopOutcome::TimedOut;
+        }
+        if self.wait_search_end() {
+            StopOutcome::Stopped
+        } else {
+            self.debug("!! stop was not acknowledged; marking the engine for restart");
+            self.needs_restart.store(true, Ordering::SeqCst);
+            StopOutcome::TimedOut
         }
     }
 
     pub fn quit_now(&self) {
-        self.stop_search();
+        // `quit_now` is called with `command_lock` held, so no new search can
+        // start while the process is being torn down.
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        let _ = self.stop_search();
         let _ = self.write("quit");
-        let deadline = Instant::now() + QUIT_WAIT;
-        let mut inner = self.inner.lock().unwrap();
-        if let Some(mut child) = inner.child.take() {
-            inner.stdin = None;
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
-                }
-            }
-        }
+        self.shutdown_locked(QUIT_WAIT);
     }
 
     /// Hard-stop the child regardless of whether it is responding.
+    fn shutdown_process(&self, grace: Duration) {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.shutdown_locked(grace);
+    }
+
+    /// Replace the child in one lifecycle operation: shut the old process down
+    /// and spawn a fresh one without another caller slipping in between.
+    fn respawn(shared: &Arc<EngineShared>, fallback: &Path, grace: Duration) -> Result<(), String> {
+        let _lifecycle = shared.lifecycle.lock().unwrap();
+        shared.shutdown_locked(grace);
+        EngineShared::spawn_locked(shared, fallback)
+    }
+
+    /// Shut the current child down. The caller must hold `lifecycle`.
     ///
     /// Bumping the spawn epoch before taking the handles makes the old
     /// reader's EOF a no-op: it must not report a failure, and it must never
     /// reap the replacement process. Closing stdin is the graceful path; a
     /// bounded wait followed by `kill` covers a wedged engine.
-    fn shutdown_process(&self, grace: Duration) {
+    fn shutdown_locked(&self, grace: Duration) {
         self.spawn_epoch.fetch_add(1, Ordering::SeqCst);
-        self.searching.store(false, Ordering::SeqCst);
+        self.needs_restart.store(false, Ordering::SeqCst);
         // A later search resets this flag before `go`; setting it now stops a
         // concurrent `stop_search` from waiting for a bestmove that will never
         // come from the dying process.
@@ -843,21 +1203,25 @@ impl EngineShared {
         // exits. The explicit handles are already detached from the shared
         // state, so no other command can write into the dying process.
         drop(stdin);
-        let Some(mut child) = child else { return };
+        let Some(mut child) = child else {
+            self.debug("shutdown: no process was running");
+            return;
+        };
+        let pid = child.id();
         let deadline = Instant::now() + grace;
-        loop {
+        let status = loop {
             match child.try_wait() {
-                Ok(Some(_)) => return,
+                Ok(Some(status)) => break Some(status),
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 _ => {
                     let _ = child.kill();
-                    let _ = child.wait();
-                    return;
+                    break child.wait().ok();
                 }
             }
-        }
+        };
+        self.debug(&format!("shutdown: pid={pid} exit={status:?}"));
     }
 
     /// Send options, the position and `go` for a search that will be tagged
@@ -875,13 +1239,22 @@ impl EngineShared {
         threads: u32,
         hash_mb: u32,
     ) -> Result<(), String> {
+        // A process whose last stop was not acknowledged is still running the
+        // old search. It must be replaced, not reused, or its late `bestmove`
+        // could be attributed to this search.
+        if self.needs_restart.load(Ordering::SeqCst) {
+            self.debug("analyse: engine is marked for restart");
+            return Err(DESYNC_ERROR.into());
+        }
         // Finish the previous search under its own token first. wait_search_end
         // only returns after its bestmove has been read and emitted, so no old
         // line can be mislabelled with the new search's identity.
-        self.stop_search();
+        if self.stop_search() == StopOutcome::TimedOut {
+            return Err(DESYNC_ERROR.into());
+        }
         self.gen.store(gen, Ordering::SeqCst);
         let epoch = self.spawn_epoch.load(Ordering::SeqCst);
-        EngineShared::debug(&format!(">> analyse gen={gen} fen={fen} epoch={epoch}"));
+        self.debug(&format!("analyse: start gen={gen} epoch={epoch} fen={fen}"));
 
         let multipv = effective_multipv(multipv);
         let threads = effective_threads(threads);
@@ -899,27 +1272,35 @@ impl EngineShared {
             self.write("ucinewgame")?;
             self.write("isready")?;
             // ucinewgame is a position reset; wait for the explicit sync before
-            // the new position goes out.
+            // the new position goes out. This is not the initial startup
+            // handshake, which the caller already completed.
             self.wait_ready(Duration::from_secs(5))?;
             self.inner.lock().unwrap().new_game_sent = true;
         }
         self.write(&format!("position fen {fen}"))?;
 
-        // Install the token and reset the end flag BEFORE `go`: a fast
-        // bestmove must not be overwritten by these writes.
-        *self.active.lock().unwrap() = Some(SearchToken {
-            gen,
-            fen: fen.to_string(),
-            epoch,
-        });
-        *self.search_ended.lock().unwrap() = false;
-        self.searching.store(true, Ordering::SeqCst);
-        self.write(&go_command_limits(movetime_ms, depth, nodes))?;
+        // Install the token and reset the end flag atomically with respect to
+        // the reader: it takes the token and sets the flag under the same lock
+        // order, so a bestmove can never land between these two operations.
+        {
+            let mut active = self.active.lock().unwrap();
+            *active = Some(SearchToken {
+                gen,
+                fen: fen.to_string(),
+                epoch,
+            });
+            *self.search_ended.lock().unwrap() = false;
+        }
+        if let Err(error) = self.write(&go_command_limits(movetime_ms, depth, nodes)) {
+            *self.active.lock().unwrap() = None;
+            *self.search_ended.lock().unwrap() = true;
+            return Err(error);
+        }
         Ok(())
     }
 }
 
-fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, epoch: u64) {
+fn reader_loop(shared: Arc<EngineShared>, stdout: ChildStdout, epoch: u64) {
     let reader = BufReader::new(stdout);
     let mut last_emit = Instant::now()
         .checked_sub(EMIT_INTERVAL)
@@ -936,36 +1317,40 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
         // restart bumps the epoch, everything this reader has left is stale,
         // even if the pipe still has buffered lines; stop reading it.
         if shared.spawn_epoch.load(Ordering::SeqCst) != epoch {
-            EngineShared::debug("<< reader superseded by a restart; dropping remaining output");
+            shared.debug("reader: superseded by a restart; dropping remaining output");
             break;
         }
-        let Ok(line) = line else { break };
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                shared.debug(&format!("!! stdout read error: {error}"));
+                break;
+            }
+        };
         match parse_line(&line) {
             Some(ParsedLine::UciOk) => {
+                shared.debug("<< uciok");
                 let mut identity_ready = shared.identity_ready.lock().unwrap();
                 let first = !*identity_ready;
                 *identity_ready = true;
                 shared.identity_cv.notify_all();
                 drop(identity_ready);
                 if first {
-                    EngineShared::debug("<< uciok -> isready");
+                    shared.debug("<< uciok -> isready");
                     let _ = shared.write("isready");
                 }
             }
             Some(ParsedLine::ReadyOk) => {
-                EngineShared::debug("<< readyok");
+                shared.debug("<< readyok");
                 *shared.handshake_ready.lock().unwrap() = true;
                 shared.handshake_cv.notify_all();
-                let gen = shared.gen.load(Ordering::SeqCst);
-                let _ = app.emit(
-                    ENGINE_EVENT,
-                    &EngineEvent::Status {
-                        gen,
-                        status: "ready".into(),
-                    },
-                );
+                shared.emit(EngineEvent::Status {
+                    gen: shared.gen.load(Ordering::SeqCst),
+                    status: "ready".into(),
+                });
             }
             Some(ParsedLine::Id { kind, value }) => {
+                shared.debug(&format!("<< id {kind} {value}"));
                 let mut identity = shared.identity.lock().unwrap();
                 match kind.as_str() {
                     "name" => identity.name = Some(value),
@@ -974,51 +1359,60 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
                 }
             }
             Some(ParsedLine::Bestmove { bestmove, ponder }) => {
-                {
-                    let (lock, cv) = (&shared.search_ended, &shared.search_ended_cv);
-                    *lock.lock().unwrap() = true;
-                    cv.notify_all();
+                // Taking the token and marking the search finished happen under
+                // the same lock order as `start_search` installs the next
+                // token. A duplicate or unsolicited bestmove therefore cannot
+                // end a newer search.
+                let token = {
+                    let mut active = shared.active.lock().unwrap();
+                    match active.take() {
+                        Some(token) => {
+                            let (lock, cv) = (&shared.search_ended, &shared.search_ended_cv);
+                            *lock.lock().unwrap() = true;
+                            cv.notify_all();
+                            Some(token)
+                        }
+                        None => None,
+                    }
+                };
+                if token.is_none() {
+                    shared.debug(&format!(
+                        "<< bestmove {:?} with no active search; ignored",
+                        bestmove
+                    ));
+                    continue;
                 }
-                shared.searching.store(false, Ordering::SeqCst);
+                let token = token.unwrap();
                 // Flush throttled evals (in arrival order) before announcing the end
                 // of the search, so the final MultiPV batch is never lost.
                 {
                     let batch: Vec<EngineEvent> = std::mem::take(&mut *pending.lock().unwrap());
                     for ev in batch {
-                        let _ = app.emit(ENGINE_EVENT, &ev);
+                        shared.emit(ev);
                     }
                 }
                 last_emit = Instant::now();
-                let token = shared.active_token();
-                let gen = token
-                    .as_ref()
-                    .map(|t| t.gen)
-                    .unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
-                EngineShared::debug(&format!(
-                    "<< bestmove gen={gen} move={:?} epoch={:?}",
-                    bestmove,
-                    token.as_ref().map(|t| t.epoch)
+                shared.debug(&format!(
+                    "<< bestmove gen={} move={:?} epoch={}",
+                    token.gen, bestmove, token.epoch
                 ));
-                *shared.active.lock().unwrap() = None;
-                let _ = app.emit(
-                    ENGINE_EVENT,
-                    &EngineEvent::Bestmove {
-                        gen,
-                        fen: token.map(|t| t.fen),
-                        bestmove,
-                        ponder,
-                    },
-                );
+                shared.emit(EngineEvent::Bestmove {
+                    gen: token.gen,
+                    fen: Some(token.fen),
+                    bestmove,
+                    ponder,
+                });
             }
             Some(ParsedLine::Info(info)) => {
-                let token = shared.active_token();
-                let gen = token
-                    .as_ref()
-                    .map(|t| t.gen)
-                    .unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
+                let Some(token) = shared.active_token() else {
+                    // Output that arrives after the search ended has no owner;
+                    // dropping it here keeps it out of the throttling machinery
+                    // entirely.
+                    continue;
+                };
                 let ev = EngineEvent::Info {
-                    gen,
-                    fen: token.map(|t| t.fen),
+                    gen: token.gen,
+                    fen: Some(token.fen),
                     depth: info.depth,
                     multipv: info.multipv,
                     score: info.score,
@@ -1029,7 +1423,7 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
                 let _guard = shared.emit_lock.lock().unwrap();
                 let elapsed = last_emit.elapsed();
                 if elapsed >= EMIT_INTERVAL {
-                    let _ = app.emit(ENGINE_EVENT, &ev);
+                    shared.emit(ev);
                     last_emit = Instant::now();
                     pending.lock().unwrap().clear();
                 } else {
@@ -1037,7 +1431,6 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
                     // and emits every line, so no MultiPV index is ever dropped.
                     pending.lock().unwrap().push(ev);
                     if !flusher_running.swap(true, Ordering::SeqCst) {
-                        let flush_app = app.clone();
                         let flush_shared = Arc::clone(&shared);
                         let flush_pending = Arc::clone(&pending);
                         let flush_running = Arc::clone(&flusher_running);
@@ -1056,7 +1449,7 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
                             let batch: Vec<EngineEvent> =
                                 std::mem::take(&mut *flush_pending.lock().unwrap());
                             for ev in batch {
-                                let _ = flush_app.emit(ENGINE_EVENT, &ev);
+                                flush_shared.emit(ev);
                             }
                             flush_running.store(false, Ordering::SeqCst);
                         });
@@ -1064,21 +1457,18 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
                 }
             }
             Some(ParsedLine::InfoString(text)) => {
+                shared.debug(&format!("<< info string {text}"));
                 if text.to_lowercase().contains("error") {
                     let token = shared.active_token();
                     let gen = token
                         .as_ref()
                         .map(|t| t.gen)
                         .unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
-                    EngineShared::debug(&format!("<< error gen={gen}: {text}"));
-                    let _ = app.emit(
-                        ENGINE_EVENT,
-                        &EngineEvent::Error {
-                            gen,
-                            fen: token.map(|t| t.fen),
-                            message: text,
-                        },
-                    );
+                    shared.emit(EngineEvent::Error {
+                        gen,
+                        fen: token.map(|t| t.fen),
+                        message: text,
+                    });
                 }
             }
             _ => {}
@@ -1096,7 +1486,8 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
             let died = inner.child.is_some();
             if let Some(mut child) = inner.child.take() {
                 inner.stdin = None;
-                let _ = child.wait();
+                let status = child.wait();
+                shared.debug(&format!("reader: EOF exit={status:?} epoch={epoch}"));
             }
             died
         }
@@ -1107,22 +1498,24 @@ fn reader_loop(app: AppHandle, shared: Arc<EngineShared>, stdout: ChildStdout, e
             .as_ref()
             .map(|t| t.gen)
             .unwrap_or_else(|| shared.gen.load(Ordering::SeqCst));
-        EngineShared::debug(&format!("engine process exited, gen={gen}, epoch={epoch}"));
-        let _ = app.emit(
-            ENGINE_EVENT,
-            &EngineEvent::Error {
-                gen,
-                fen: token.map(|t| t.fen),
-                message: "engine process exited unexpectedly".into(),
-            },
-        );
-        let _ = app.emit(
-            ENGINE_EVENT,
-            &EngineEvent::Status {
-                gen,
-                status: "failed".into(),
-            },
-        );
+        let suffix = shared.stderr_suffix();
+        shared.debug(&format!(
+            "!! engine process exited unexpectedly gen={gen} epoch={epoch}{suffix}"
+        ));
+        // A dead process can never acknowledge a stop; the next search must
+        // start from a fresh child.
+        shared.needs_restart.store(true, Ordering::SeqCst);
+        *shared.active.lock().unwrap() = None;
+        *shared.search_ended.lock().unwrap() = true;
+        shared.emit(EngineEvent::Error {
+            gen,
+            fen: token.map(|t| t.fen),
+            message: format!("engine process exited unexpectedly{suffix}"),
+        });
+        shared.emit(EngineEvent::Status {
+            gen,
+            status: "failed".into(),
+        });
     }
 }
 
@@ -1132,10 +1525,43 @@ pub struct EngineState {
     /// The user-selected configured engine, if any. Static (built-in)
     /// selections clear this so the environment/bundled lookup still applies.
     selected_path: Mutex<Option<PathBuf>>,
+    /// Opt-in browser-console diagnostics, toggled by the frontend.
+    debug_console: Arc<AtomicBool>,
 }
 
 impl EngineState {
-    fn get_or_create(&self, app: &AppHandle) -> Result<Arc<EngineShared>, String> {
+    /// Build the process manager without starting anything. The caller decides
+    /// whether it needs a live child (`get_or_create`) or is about to replace
+    /// the process itself (`shared_for_restart`).
+    fn new_shared(&self, selected: Option<PathBuf>, sink: EventSink) -> Arc<EngineShared> {
+        Arc::new(EngineShared {
+            inner: Mutex::new(Inner {
+                child: None,
+                stdin: None,
+                new_game_sent: false,
+            }),
+            gen: AtomicU64::new(0),
+            search_ended: Mutex::new(true),
+            search_ended_cv: Condvar::new(),
+            emit_lock: Mutex::new(()),
+            command_lock: Mutex::new(()),
+            lifecycle: Mutex::new(()),
+            active: Mutex::new(None),
+            needs_restart: AtomicBool::new(false),
+            identity: Mutex::new(IdentityState::default()),
+            identity_ready: Mutex::new(false),
+            identity_cv: Condvar::new(),
+            handshake_ready: Mutex::new(false),
+            handshake_cv: Condvar::new(),
+            spawn_epoch: AtomicU64::new(0),
+            stderr_tail: Mutex::new(VecDeque::new()),
+            selected_path: Mutex::new(selected),
+            sink,
+            debug_console: Arc::clone(&self.debug_console),
+        })
+    }
+
+    fn get_or_create(&self, sink: EventSink, fallback: &Path) -> Result<Arc<EngineShared>, String> {
         let mut slot = self.shared.lock().unwrap();
         let selected = self.selected_path.lock().unwrap().clone();
         if let Some(existing) = slot.as_ref() {
@@ -1145,38 +1571,55 @@ impl EngineState {
             // against a concurrent `quit_now`.
             let shared = Arc::clone(existing);
             *shared.selected_path.lock().unwrap() = selected;
-            EngineShared::ensure_spawned(app, &shared)?;
+            EngineShared::ensure_spawned(&shared, fallback)?;
             return Ok(shared);
         }
-        let shared = Arc::new(EngineShared {
-            inner: Mutex::new(Inner {
-                child: None,
-                stdin: None,
-                new_game_sent: false,
-            }),
-            gen: AtomicU64::new(0),
-            searching: AtomicBool::new(false),
-            search_ended: Mutex::new(false),
-            search_ended_cv: Condvar::new(),
-            emit_lock: Mutex::new(()),
-            command_lock: Mutex::new(()),
-            active: Mutex::new(None),
-            identity: Mutex::new(IdentityState::default()),
-            identity_ready: Mutex::new(false),
-            identity_cv: Condvar::new(),
-            handshake_ready: Mutex::new(false),
-            handshake_cv: Condvar::new(),
-            spawn_epoch: AtomicU64::new(0),
-            selected_path: Mutex::new(selected),
-        });
-        EngineShared::ensure_spawned(app, &shared)?;
+        let shared = self.new_shared(selected, sink);
+        EngineShared::ensure_spawned(&shared, fallback)?;
         *slot = Some(Arc::clone(&shared));
         Ok(shared)
+    }
+
+    /// Prepare for a full process replacement without spawning first.
+    ///
+    /// `engine_restart` used to call `get_or_create`, which spawned a child
+    /// and then immediately replaced it — two processes for every recovery.
+    /// Returning the slot guard lets the caller take `command_lock` while
+    /// still serialized against `quit_now`, then drop it before the restart.
+    fn shared_for_restart(
+        &self,
+        sink: EventSink,
+    ) -> (
+        Arc<EngineShared>,
+        std::sync::MutexGuard<'_, Option<Arc<EngineShared>>>,
+    ) {
+        let mut slot = self.shared.lock().unwrap();
+        let selected = self.selected_path.lock().unwrap().clone();
+        let shared = match slot.as_ref() {
+            Some(existing) => {
+                let shared = Arc::clone(existing);
+                *shared.selected_path.lock().unwrap() = selected;
+                shared
+            }
+            None => {
+                let shared = self.new_shared(selected, sink);
+                *slot = Some(Arc::clone(&shared));
+                shared
+            }
+        };
+        (shared, slot)
+    }
+
+    pub fn set_debug(&self, enabled: bool) {
+        self.debug_console.store(enabled, Ordering::Relaxed);
     }
 
     pub fn quit_now(&self) {
         let slot = self.shared.lock().unwrap();
         if let Some(shared) = slot.as_ref() {
+            // Serialize against an in-flight analyse/stop sequence so a search
+            // cannot write into a process that is being torn down.
+            let _command = shared.command_lock.lock().unwrap();
             shared.quit_now();
         }
     }
@@ -1187,6 +1630,11 @@ impl EngineState {
         let slot = self.shared.lock().unwrap();
         *self.selected_path.lock().unwrap() = path.clone();
         if let Some(shared) = slot.as_ref() {
+            let _command = shared.command_lock.lock().unwrap();
+            shared.debug(&format!(
+                "engine selection changed; shutting down (path={:?})",
+                path.as_ref().map(|p| p.display().to_string())
+            ));
             *shared.selected_path.lock().unwrap() = path;
             shared.shutdown_process(RESTART_WAIT);
         }
@@ -1272,11 +1720,14 @@ pub fn system_info() -> SystemInfo {
 
 /// Analyse `fen`. Lazily spawns the engine, applies options, and starts a
 /// `movetime` (or infinite, when `movetime_ms` is None) search.
+///
+/// This is the blocking implementation; the Tauri command wrapper below runs
+/// it on the blocking pool so the webview's main thread never waits on a
+/// handshake or a `stop`.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub fn engine_analyse(
-    app: AppHandle,
-    state: EngineHandle,
+pub fn analyse_blocking(
+    app: &AppHandle,
+    state: &EngineHandle,
     gen: u64,
     fen: String,
     multipv: u32,
@@ -1287,7 +1738,9 @@ pub fn engine_analyse(
     hash_mb: u32,
 ) -> Result<(), String> {
     EngineShared::validate_fen(&fen)?;
-    let shared = state.get_or_create(&app)?;
+    let sink = app_event_sink(app);
+    let fallback = resolve_engine_path_from(Some(app));
+    let shared = state.get_or_create(sink, &fallback)?;
     let _command = shared.command_lock.lock().unwrap();
     // Only genuinely stale commands are rejected. Equal generations are valid
     // because a batch analysis reuses one generation for every position it
@@ -1295,7 +1748,7 @@ pub fn engine_analyse(
     // of the sequence so it can never be behind live analysis.
     let latest = shared.gen.load(Ordering::SeqCst);
     if gen < latest {
-        EngineShared::debug(&format!(
+        shared.debug(&format!(
             "<< reject stale analyse gen={gen} latest={latest}"
         ));
         return Err(format!(
@@ -1303,9 +1756,10 @@ pub fn engine_analyse(
         ));
     }
     // A full UCI handshake must finish before any setoption/position/go.
-    shared
-        .wait_ready(Duration::from_secs(5))
-        .map_err(|error| format!("analyse stage=handshake: {error}"))?;
+    shared.wait_ready(STARTUP_TIMEOUT).map_err(|error| {
+        shared.debug(&format!("!! analyse handshake failed: {error}"));
+        format!("analyse stage=handshake: {error}")
+    })?;
 
     let search = |shared: &Arc<EngineShared>| -> Result<(), String> {
         shared.start_search(
@@ -1321,49 +1775,23 @@ pub fn engine_analyse(
     };
     match search(&shared) {
         Ok(()) => Ok(()),
-        Err(error) if error.contains("engine is not running") => {
-            // The child disappeared between the readiness check and the first
-            // write. Replace it completely instead of writing into a corpse.
-            restart_engine(&app, &shared)?;
+        // The previous `stop` was not acknowledged, so the old search may still
+        // emit a `bestmove` that could be mistaken for this one. Replace the
+        // process once and retry. Any further failure is reported; the
+        // frontend's explicit restart owns further recovery.
+        Err(error) if error == DESYNC_ERROR => {
+            shared.debug("analyse: engine desynchronised; restarting before the search");
+            restart_engine(app, &shared)?;
             search(&shared).map_err(|error| format!("analyse stage=search: {error}"))
         }
         Err(error) => Err(format!("analyse stage=search: {error}")),
     }
 }
 
-/// Stop any running search (no-op when idle). A stop whose generation is
-/// already behind the newest search must not kill that newer search.
-#[tauri::command]
-pub fn engine_stop(state: EngineHandle, gen: u64) -> Result<(), String> {
-    let slot = state.shared.lock().unwrap();
-    let Some(shared) = slot.as_ref() else {
-        return Ok(());
-    };
-    let _command = shared.command_lock.lock().unwrap();
-    let previous = shared.gen.load(Ordering::SeqCst);
-    if gen < previous {
-        EngineShared::debug(&format!("<< ignore stale stop gen={gen} latest={previous}"));
-        return Ok(());
-    }
-    // Finish the old search before publishing a newer generation. Its lines
-    // stay tagged with the old search token while it winds down.
-    shared.stop_search();
-    shared.gen.store(gen, Ordering::SeqCst);
-    EngineShared::debug(&format!(">> stop gen={gen} (current={previous})"));
-    Ok(())
-}
-
-/// Fully replace the engine process, then start a search on the same position.
-///
-/// This is the recovery primitive the frontend needs: `stop` only asks the
-/// current process to finish, which cannot help when the process itself is
-/// wedged. Restart closes the old streams, force-kills if necessary, spawns a
-/// fresh child, completes the UCI handshake, re-applies the search options and
-/// only then sends `position` + `go`. Every failure is tagged with the stage
-/// that failed so the original error is preserved.
+/// Analyse `fen` on the blocking pool.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn engine_restart(
+pub async fn engine_analyse(
     app: AppHandle,
     state: EngineHandle,
     gen: u64,
@@ -1375,12 +1803,105 @@ pub fn engine_restart(
     threads: u32,
     hash_mb: u32,
 ) -> Result<(), String> {
-    EngineShared::validate_fen(&fen)?;
-    let shared = state.get_or_create(&app)?;
+    run_blocking(
+        move || {
+            analyse_blocking(
+                &app,
+                &state,
+                gen,
+                fen,
+                multipv,
+                movetime_ms,
+                depth,
+                nodes,
+                threads,
+                hash_mb,
+            )
+        },
+        "engine analyse",
+    )
+    .await
+}
+
+/// Run a blocking engine operation off the Tauri main thread.
+///
+/// Tauri executes synchronous commands on the main thread, which also drives
+/// the webview. A handshake or a `stop` wait can take seconds on a cold Windows
+/// launch, so every engine command goes through here instead.
+async fn run_blocking<F, T>(task: F, stage: &str) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|error| format!("{stage} task failed: {error}"))?
+}
+
+/// Stop any running search (no-op when idle). A stop whose generation is
+/// already behind the newest search must not kill that newer search.
+pub fn stop_blocking(state: &EngineHandle, gen: u64) -> Result<(), String> {
+    let slot = state.shared.lock().unwrap();
+    let Some(shared) = slot.as_ref() else {
+        return Ok(());
+    };
     let _command = shared.command_lock.lock().unwrap();
+    let previous = shared.gen.load(Ordering::SeqCst);
+    if gen < previous {
+        shared.debug(&format!("<< ignore stale stop gen={gen} latest={previous}"));
+        return Ok(());
+    }
+    // Finish the old search before publishing a newer generation. Its lines
+    // stay tagged with the old search token while it winds down. An
+    // unacknowledged stop marks the process for restart; the next analyse
+    // replaces it before sending `go`.
+    if shared.stop_search() == StopOutcome::TimedOut {
+        shared.debug(&format!(
+            "!! stop gen={gen} was not acknowledged; restart required before the next search"
+        ));
+    }
+    shared.gen.store(gen, Ordering::SeqCst);
+    shared.debug(&format!(">> stop gen={gen} (current={previous})"));
+    Ok(())
+}
+
+/// Stop the active search on the blocking pool.
+#[tauri::command]
+pub async fn engine_stop(state: EngineHandle, gen: u64) -> Result<(), String> {
+    run_blocking(move || stop_blocking(&state, gen), "engine stop").await
+}
+
+/// Fully replace the engine process, then start a search on the same position.
+///
+/// This is the recovery primitive the frontend needs: `stop` only asks the
+/// current process to finish, which cannot help when the process itself is
+/// wedged. Restart closes the old streams, force-kills if necessary, spawns a
+/// fresh child, completes the UCI handshake, re-applies the search options and
+/// only then sends `position` + `go`. Every failure is tagged with the stage
+/// that failed so the original error is preserved.
+#[allow(clippy::too_many_arguments)]
+pub fn restart_blocking(
+    app: &AppHandle,
+    state: &EngineHandle,
+    gen: u64,
+    fen: String,
+    multipv: u32,
+    movetime_ms: Option<u64>,
+    depth: Option<u32>,
+    nodes: Option<u64>,
+    threads: u32,
+    hash_mb: u32,
+) -> Result<(), String> {
+    EngineShared::validate_fen(&fen)?;
+    let sink = app_event_sink(app);
+    // Do not ensure-spawn here: restart_engine is about to replace the process,
+    // and spawning one only to kill it would double every recovery.
+    let (shared, slot) = state.shared_for_restart(sink);
+    let _command = shared.command_lock.lock().unwrap();
+    drop(slot);
     let latest = shared.gen.load(Ordering::SeqCst);
     if gen < latest {
-        EngineShared::debug(&format!(
+        shared.debug(&format!(
             "<< reject stale restart gen={gen} latest={latest}"
         ));
         return Err(format!(
@@ -1388,7 +1909,7 @@ pub fn engine_restart(
         ));
     }
     shared.gen.store(gen, Ordering::SeqCst);
-    restart_engine(&app, &shared)?;
+    restart_engine(app, &shared)?;
     shared
         .start_search(
             gen,
@@ -1403,39 +1924,107 @@ pub fn engine_restart(
         .map_err(|error| format!("restart stage=search: {error}"))
 }
 
+/// Replace the process and restart the search on the blocking pool.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn engine_restart(
+    app: AppHandle,
+    state: EngineHandle,
+    gen: u64,
+    fen: String,
+    multipv: u32,
+    movetime_ms: Option<u64>,
+    depth: Option<u32>,
+    nodes: Option<u64>,
+    threads: u32,
+    hash_mb: u32,
+) -> Result<(), String> {
+    run_blocking(
+        move || {
+            restart_blocking(
+                &app,
+                &state,
+                gen,
+                fen,
+                multipv,
+                movetime_ms,
+                depth,
+                nodes,
+                threads,
+                hash_mb,
+            )
+        },
+        "engine restart",
+    )
+    .await
+}
+
 /// Tear the child down and bring a fresh one up. The caller must hold
 /// `command_lock`; this function deliberately does no generation handling so
 /// the command entry points own that policy.
 fn restart_engine(app: &AppHandle, shared: &Arc<EngineShared>) -> Result<(), String> {
-    EngineShared::debug(">> restart: shutting down old process");
-    shared.shutdown_process(RESTART_WAIT);
-    EngineShared::debug(">> restart: spawning fresh process");
-    EngineShared::ensure_spawned(app, shared)
+    shared.debug(">> restart: shutting down old process");
+    let fallback = resolve_engine_path_from(Some(app));
+    EngineShared::respawn(shared, &fallback, RESTART_WAIT)
         .map_err(|error| format!("restart stage=spawn: {error}"))?;
-    shared
-        .wait_ready(Duration::from_secs(5))
-        .map_err(|error| format!("restart stage=handshake: {error}"))
+    shared.wait_ready(STARTUP_TIMEOUT).map_err(|error| {
+        shared.debug(&format!("!! restart handshake failed: {error}"));
+        format!("restart stage=handshake: {error}")
+    })
 }
 
 /// Graceful shutdown; a later analyse respawns the engine.
-#[tauri::command]
-pub fn engine_quit(state: EngineHandle) -> Result<(), String> {
+pub fn quit_blocking(state: &EngineHandle) -> Result<(), String> {
     state.quit_now();
     Ok(())
+}
+
+/// Graceful shutdown on the blocking pool.
+#[tauri::command]
+pub async fn engine_quit(state: EngineHandle) -> Result<(), String> {
+    run_blocking(move || quit_blocking(&state), "engine quit").await
 }
 
 /// Select a configured engine executable for subsequent searches. Passing
 /// `None` clears the selection and restores the environment/bundled lookup.
 /// A path is validated before it is stored; the running process is shut down
 /// so the next search respawns against the new executable.
-#[tauri::command]
-pub fn engine_select_path(state: EngineHandle, path: Option<String>) -> Result<(), String> {
+pub fn select_path_blocking(state: &EngineHandle, path: Option<String>) -> Result<(), String> {
     let selected = match path {
         Some(raw) if !raw.trim().is_empty() => Some(validate_engine_path(&raw)?),
         _ => None,
     };
     state.set_selected_path(selected);
     Ok(())
+}
+
+/// Select the configured engine on the blocking pool.
+#[tauri::command]
+pub async fn engine_select_path(state: EngineHandle, path: Option<String>) -> Result<(), String> {
+    run_blocking(
+        move || select_path_blocking(&state, path),
+        "engine select path",
+    )
+    .await
+}
+
+/// Enable or disable forwarding diagnostics to the browser console.
+///
+/// This only controls the UI mirror; the file/stderr sinks stay governed by
+/// the environment variables. It is safe to toggle at any time.
+pub fn set_debug_blocking(state: &EngineHandle, enabled: bool) -> Result<(), String> {
+    state.set_debug(enabled);
+    Ok(())
+}
+
+/// Toggle browser-console diagnostics on the blocking pool.
+#[tauri::command]
+pub async fn engine_set_debug(state: EngineHandle, enabled: bool) -> Result<(), String> {
+    run_blocking(
+        move || set_debug_blocking(&state, enabled),
+        "engine set debug",
+    )
+    .await
 }
 
 /// Open the native executable picker and return the selected path unchanged.
@@ -1480,24 +2069,32 @@ pub async fn engine_browse(app: AppHandle) -> Result<Option<String>, String> {
 /// Probe an executable without touching the shared analysis process. This is
 /// the explicit Test action: it validates the path, performs the UCI
 /// handshake, and reports the engine's own identification.
-#[tauri::command]
-pub fn engine_probe(path: String) -> Result<EngineProbe, String> {
+pub fn probe_blocking(path: String) -> Result<EngineProbe, String> {
     probe_engine(&path)
+}
+
+/// Probe an executable on the blocking pool.
+#[tauri::command]
+pub async fn engine_probe(path: String) -> Result<EngineProbe, String> {
+    run_blocking(move || probe_blocking(path), "engine probe").await
 }
 
 /// Facts reported by the currently configured UCI engine. The engine process
 /// is shared with live analysis; this command only waits for the existing
 /// `uci` handshake and never starts a replacement engine.
-#[tauri::command]
-pub fn engine_identity(
-    app: AppHandle,
-    state: EngineHandle,
+pub fn identity_blocking(
+    app: &AppHandle,
+    state: &EngineHandle,
     expected_path: Option<String>,
 ) -> Result<EngineRuntimeIdentity, String> {
-    let shared = state.get_or_create(&app)?;
-    shared.wait_identity(Duration::from_secs(3))?;
+    let sink = app_event_sink(app);
+    let fallback = resolve_engine_path_from(Some(app));
+    let shared = state.get_or_create(sink, &fallback)?;
+    // A cold first launch may still be scanning a large executable; wait for
+    // the full startup budget instead of reporting a false identity failure.
+    shared.wait_identity(STARTUP_TIMEOUT)?;
     let selected = shared.selected_path.lock().unwrap().clone();
-    let path = selected.unwrap_or_else(|| resolve_engine_path_from(Some(&app)));
+    let path = selected.unwrap_or_else(|| resolve_engine_path_from(Some(app)));
     let path_matches = match expected_path.as_deref() {
         Some(expected) if !expected.trim().is_empty() => paths_match(Path::new(expected), &path),
         _ => true,
@@ -1511,6 +2108,20 @@ pub fn engine_identity(
     })
 }
 
+/// Read the running engine's identity on the blocking pool.
+#[tauri::command]
+pub async fn engine_identity(
+    app: AppHandle,
+    state: EngineHandle,
+    expected_path: Option<String>,
+) -> Result<EngineRuntimeIdentity, String> {
+    run_blocking(
+        move || identity_blocking(&app, &state, expected_path),
+        "engine identity",
+    )
+    .await
+}
+
 fn paths_match(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
@@ -1521,6 +2132,21 @@ fn paths_match(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests that write a mock engine and then execute it must not run
+    /// concurrently. On Linux a `fork` in another test can inherit a script's
+    /// write descriptor for the instant before `exec`, which makes the kernel
+    /// report `ETXTBSY` for the freshly written file. Serializing those tests
+    /// removes the race without changing what they exercise.
+    #[cfg(unix)]
+    static SPAWN_SERIAL: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
+    fn serialize_spawns() -> std::sync::MutexGuard<'static, ()> {
+        SPAWN_SERIAL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     #[test]
     fn parses_verified_info_lines() {
@@ -1720,6 +2346,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_reads_identification_and_cleans_up() {
+        let _serial = serialize_spawns();
         use std::os::unix::fs::PermissionsExt;
 
         let dir = std::env::temp_dir().join(format!(
@@ -1749,6 +2376,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_reports_a_process_that_cannot_handshake() {
+        let _serial = serialize_spawns();
         use std::os::unix::fs::PermissionsExt;
 
         let dir = std::env::temp_dir().join(format!(
@@ -1772,6 +2400,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_times_out_and_stops_an_unresponsive_engine() {
+        let _serial = serialize_spawns();
         use std::os::unix::fs::PermissionsExt;
 
         let dir = std::env::temp_dir().join(format!(
@@ -1874,5 +2503,553 @@ mod tests {
             "total_ram_mb: {}",
             info.total_ram_mb
         );
+    }
+
+    // ---------------------------------------------------- mock UCI engine
+    //
+    // These tests launch a real child process through the same code path the
+    // application uses. The mock engine is a POSIX shell script, so the suite
+    // is Unix-only; Windows behaviour (console suppression, real Stockfish)
+    // still needs manual verification on Windows.
+
+    #[cfg(unix)]
+    mod process_tests {
+        use super::*;
+
+        const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        const BLACK_FEN: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+        fn temp_dir(label: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "knightmare-engine-{label}-{}-{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::SeqCst)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn mock_engine(dir: &Path, body: &str) -> PathBuf {
+            let path = dir.join("mock-engine");
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        fn channel_sink() -> (EventSink, mpsc::Receiver<EngineEvent>) {
+            let (tx, rx) = mpsc::channel();
+            let sink: EventSink = Arc::new(move |event| {
+                let _ = tx.send(event);
+            });
+            (sink, rx)
+        }
+
+        fn shared_for(path: &Path, sink: EventSink) -> Arc<EngineShared> {
+            Arc::new(EngineShared {
+                inner: Mutex::new(Inner {
+                    child: None,
+                    stdin: None,
+                    new_game_sent: false,
+                }),
+                gen: AtomicU64::new(0),
+                search_ended: Mutex::new(true),
+                search_ended_cv: Condvar::new(),
+                emit_lock: Mutex::new(()),
+                command_lock: Mutex::new(()),
+                lifecycle: Mutex::new(()),
+                active: Mutex::new(None),
+                needs_restart: AtomicBool::new(false),
+                identity: Mutex::new(IdentityState::default()),
+                identity_ready: Mutex::new(false),
+                identity_cv: Condvar::new(),
+                handshake_ready: Mutex::new(false),
+                handshake_cv: Condvar::new(),
+                spawn_epoch: AtomicU64::new(0),
+                stderr_tail: Mutex::new(VecDeque::new()),
+                selected_path: Mutex::new(Some(path.to_path_buf())),
+                sink,
+                debug_console: Arc::new(AtomicBool::new(false)),
+            })
+        }
+
+        fn spawn_ready(shared: &Arc<EngineShared>, path: &Path) {
+            EngineShared::ensure_spawned(shared, path).expect("engine spawn");
+            shared
+                .wait_ready(Duration::from_secs(5))
+                .expect("engine handshake");
+        }
+
+        fn recv_until(
+            rx: &mpsc::Receiver<EngineEvent>,
+            pred: impl Fn(&EngineEvent) -> bool,
+            timeout: Duration,
+        ) -> EngineEvent {
+            let deadline = Instant::now() + timeout;
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                assert!(
+                    !remaining.is_zero(),
+                    "timed out waiting for the expected engine event"
+                );
+                let event = rx.recv_timeout(remaining).expect("engine event");
+                if pred(&event) {
+                    return event;
+                }
+            }
+        }
+
+        #[test]
+        fn probe_completes_the_handshake_and_reports_identity() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("probe-ok");
+            let path = mock_engine(
+                &dir,
+                r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo "id name Mockfish 1.0"; echo "id author Knightmare tests"; echo "uciok" ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+            );
+            let probe = probe_engine(path.to_str().unwrap()).expect("probe");
+            assert_eq!(probe.name.as_deref(), Some("Mockfish 1.0"));
+            assert_eq!(probe.version.as_deref(), Some("1.0"));
+            assert_eq!(probe.author.as_deref(), Some("Knightmare tests"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn probe_times_out_without_uciok_and_stops_the_process() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("probe-timeout");
+            let path = mock_engine(
+                &dir,
+                r#"
+while IFS= read -r line; do
+  [ "$line" = quit ] && exit 0
+done
+"#,
+            );
+            let started = Instant::now();
+            let error =
+                probe_engine_with_timeout(path.to_str().unwrap(), Duration::from_millis(250))
+                    .expect_err("an engine that never answers must fail");
+            assert!(
+                error.contains("did not complete the UCI handshake"),
+                "{error}"
+            );
+            assert!(error.contains("within"), "{error}");
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the probe must be bounded"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn probe_reports_an_engine_that_exits_before_the_handshake() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("probe-exit");
+            let path = mock_engine(&dir, "read line\nexit 3\n");
+            let error = probe_engine_with_timeout(path.to_str().unwrap(), Duration::from_secs(2))
+                .expect_err("an early exit must fail the probe");
+            assert!(
+                error.contains("exited before completing the UCI handshake"),
+                "{error}"
+            );
+            assert!(error.contains('3'), "exit status is missing: {error}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn probe_includes_stderr_in_the_failure() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("probe-stderr");
+            let path = mock_engine(
+                &dir,
+                r#"
+echo "mock engine cannot load its network" >&2
+sleep 0.2
+read line
+exit 2
+"#,
+            );
+            let error = probe_engine_with_timeout(path.to_str().unwrap(), Duration::from_secs(2))
+                .expect_err("the engine exits");
+            assert!(error.contains("stderr:"), "{error}");
+            assert!(error.contains("cannot load its network"), "{error}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn probe_drains_large_stdout_before_uciok() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("probe-buffering");
+            let path = mock_engine(
+                &dir,
+                r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci)
+      echo "id name Buffered 1.0"
+      i=0
+      while [ "$i" -lt 2000 ]; do
+        echo "info string xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx $i"
+        i=$((i+1))
+      done
+      echo "uciok"
+      ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+            );
+            let probe = probe_engine_with_timeout(path.to_str().unwrap(), Duration::from_secs(10))
+                .expect("a chatty engine must not deadlock the probe");
+            assert_eq!(probe.name.as_deref(), Some("Buffered 1.0"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn probe_rejects_a_non_executable_file() {
+            let dir = temp_dir("probe-invalid");
+            let path = dir.join("not-an-engine");
+            std::fs::write(&path, "not executable").unwrap();
+            let error = probe_engine(path.to_str().unwrap()).unwrap_err();
+            assert!(error.contains("not executable"), "{error}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn repeated_start_and_clean_shutdown_leave_no_process_behind() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("lifecycle");
+            let path = mock_engine(
+                &dir,
+                r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo uciok ;;
+    isready) echo readyok ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+            );
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            for round in 0..3 {
+                spawn_ready(&shared, &path);
+                assert!(
+                    shared.process_alive(),
+                    "round {round}: engine must be alive"
+                );
+                shared.quit_now();
+                assert!(
+                    !shared.process_alive(),
+                    "round {round}: quit must reap the child"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn respawn_replaces_the_process_and_leaves_the_old_one_dead() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("respawn");
+            let pids = dir.join("pids");
+            let body = format!(
+                r#"
+echo "$$" >> '{}'
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo uciok ;;
+    isready) echo readyok ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+                pids.display()
+            );
+            let path = mock_engine(&dir, &body);
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+
+            EngineShared::respawn(&shared, &path, RESTART_WAIT).expect("respawn");
+            shared
+                .wait_ready(Duration::from_secs(5))
+                .expect("handshake after respawn");
+            assert!(shared.process_alive());
+
+            let text = std::fs::read_to_string(&pids).unwrap_or_default();
+            let seen: Vec<u32> = text
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect();
+            assert_eq!(
+                seen.len(),
+                2,
+                "a controlled restart starts exactly one replacement: {text:?}"
+            );
+            #[cfg(target_os = "linux")]
+            {
+                assert!(
+                    !std::path::Path::new(&format!("/proc/{}", seen[0])).exists(),
+                    "the replaced process must not survive"
+                );
+                assert!(
+                    std::path::Path::new(&format!("/proc/{}", seen[1])).exists(),
+                    "the replacement must be the live process"
+                );
+            }
+
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn concurrent_ensure_spawned_creates_only_one_process() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("single-process");
+            let pids = dir.join("pids");
+            let body = format!(
+                r#"
+echo "$$" >> '{}'
+sleep 0.2
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo uciok ;;
+    isready) echo readyok ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+                pids.display()
+            );
+            let path = mock_engine(&dir, &body);
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+
+            let mut handles = Vec::new();
+            for _ in 0..8 {
+                let shared = Arc::clone(&shared);
+                let fallback = path.clone();
+                handles.push(std::thread::spawn(move || {
+                    EngineShared::ensure_spawned(&shared, &fallback)
+                }));
+            }
+            for handle in handles {
+                handle.join().unwrap().expect("ensure_spawned");
+            }
+
+            // The child writes its pid on startup; wait for that write.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline
+                && std::fs::read_to_string(&pids)
+                    .map(|text| text.trim().is_empty())
+                    .unwrap_or(true)
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let contents = std::fs::read_to_string(&pids).unwrap_or_default();
+            let pids_seen: Vec<_> = contents
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            assert_eq!(
+                pids_seen.len(),
+                1,
+                "only one managed process may exist: {contents:?}"
+            );
+
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn unexpected_exit_is_reported_and_marks_the_process_for_restart() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("crash");
+            let path = mock_engine(
+                &dir,
+                r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo uciok ;;
+    isready) echo readyok ;;
+    go*) exit 7 ;;
+  esac
+done
+"#,
+            );
+            let (sink, rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+            shared
+                .start_search(1, START_FEN, 1, None, None, None, 1, 16)
+                .expect("search starts");
+
+            let failed = recv_until(
+                &rx,
+                |event| matches!(event, EngineEvent::Status { status, .. } if status == "failed"),
+                Duration::from_secs(3),
+            );
+            match failed {
+                EngineEvent::Status { gen, .. } => assert_eq!(gen, 1),
+                other => panic!("unexpected event: {other:?}"),
+            }
+            assert!(
+                shared.needs_restart.load(Ordering::SeqCst),
+                "a crashed process must be replaced before the next search"
+            );
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn rapid_position_changes_attribute_each_result_to_its_own_search() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("rapid");
+            let path = mock_engine(
+                &dir,
+                r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo uciok ;;
+    isready) echo readyok ;;
+    go*) echo "info depth 3 multipv 1 score cp 5 nodes 1 time 1 pv e2e4" ;;
+    stop) echo "bestmove e2e4 ponder e7e5" ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+            );
+            let (sink, rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+
+            shared
+                .start_search(1, START_FEN, 1, None, None, None, 1, 16)
+                .expect("search 1");
+            recv_until(
+                &rx,
+                |event| matches!(event, EngineEvent::Info { gen: 1, fen: Some(fen), .. } if fen == START_FEN),
+                Duration::from_secs(3),
+            );
+
+            shared
+                .start_search(2, BLACK_FEN, 1, None, None, None, 1, 16)
+                .expect("search 2");
+            // The old search ends under its own token, never the new one.
+            let old = recv_until(
+                &rx,
+                |event| matches!(event, EngineEvent::Bestmove { gen: 1, .. }),
+                Duration::from_secs(3),
+            );
+            match old {
+                EngineEvent::Bestmove { fen, .. } => {
+                    assert_eq!(fen.as_deref(), Some(START_FEN));
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+            recv_until(
+                &rx,
+                |event| matches!(event, EngineEvent::Info { gen: 2, fen: Some(fen), .. } if fen == BLACK_FEN),
+                Duration::from_secs(3),
+            );
+
+            // Return to the starting position: it must behave like any other
+            // position, with its own generation and FEN.
+            shared
+                .start_search(3, START_FEN, 1, None, None, None, 1, 16)
+                .expect("search 3");
+            recv_until(
+                &rx,
+                |event| matches!(event, EngineEvent::Bestmove { gen: 2, .. }),
+                Duration::from_secs(3),
+            );
+            recv_until(
+                &rx,
+                |event| matches!(event, EngineEvent::Info { gen: 3, fen: Some(fen), .. } if fen == START_FEN),
+                Duration::from_secs(3),
+            );
+
+            assert_eq!(shared.stop_search(), StopOutcome::Stopped);
+            let last = recv_until(
+                &rx,
+                |event| matches!(event, EngineEvent::Bestmove { gen: 3, .. }),
+                Duration::from_secs(3),
+            );
+            match last {
+                EngineEvent::Bestmove { fen, .. } => {
+                    assert_eq!(fen.as_deref(), Some(START_FEN));
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn an_unacknowledged_stop_forces_a_restart_before_the_next_search() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("desync");
+            let path = mock_engine(
+                &dir,
+                r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo uciok ;;
+    isready) echo readyok ;;
+    go*) : ;;
+    stop) : ;;
+  esac
+done
+"#,
+            );
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+            shared
+                .start_search(1, START_FEN, 1, None, None, None, 1, 16)
+                .expect("search starts");
+
+            assert_eq!(shared.stop_search(), StopOutcome::TimedOut);
+            assert!(shared.needs_restart.load(Ordering::SeqCst));
+            let error = shared
+                .start_search(2, BLACK_FEN, 1, None, None, None, 1, 16)
+                .expect_err("a desynchronised process must not be reused");
+            assert_eq!(error, DESYNC_ERROR);
+
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn stderr_tail_is_bounded_and_included_in_failure_text() {
+            let dir = temp_dir("stderr-tail");
+            let path = mock_engine(&dir, "exit 0\n");
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            for index in 0..(STDERR_TAIL_LINES + 5) {
+                shared.push_stderr(format!("line {index}"));
+            }
+            let suffix = shared.stderr_suffix();
+            assert!(suffix.contains("stderr:"), "{suffix}");
+            assert!(
+                suffix.contains(&format!("line {}", STDERR_TAIL_LINES + 4)),
+                "{suffix}"
+            );
+            assert!(!suffix.contains("line 0"), "{suffix}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
