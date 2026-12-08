@@ -341,6 +341,23 @@ test('preview hides the whole layout-editor bar, not just its panels', () => {
   );
 });
 
+test('the desktop window leaves HTML5 drag and drop enabled on Windows', () => {
+  // Tauri installs its own WebView2 drag-drop handler by default, which stops
+  // HTML5 drag events and therefore breaks moving Layout Containers between
+  // columns. The app does not consume Tauri DragDropEvents, so it must stay off
+  // in every channel's window configuration.
+  for (const file of ['tauri.conf.json', 'tauri.dev.conf.json']) {
+    const config = JSON.parse(
+      readFileSync(`${process.cwd()}/src-tauri/${file}`, 'utf8'),
+    ) as { app?: { windows?: Array<{ dragDropEnabled?: boolean }> } };
+    assert.equal(
+      config.app?.windows?.[0]?.dragDropEnabled,
+      false,
+      `${file} must set dragDropEnabled to false so components can be dragged on Windows`,
+    );
+  }
+});
+
 test('the Engine/Explorer/Theory selector is standalone and compact', () => {
   const group = rule('.arrow-layer-selector');
   assert.match(group, /display:\s*inline-flex/);

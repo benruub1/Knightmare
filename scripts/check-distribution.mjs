@@ -56,6 +56,19 @@ check(
   'production window title must remain "Knightmare"',
 );
 
+// Tauri replaces WebView2's native drag-drop handler on Windows, which stops
+// HTML5 drag and drop (the layout editor's component reordering) from working.
+// The app does not consume Tauri DragDropEvents, so the handler must stay off.
+for (const [channel, config] of [
+  ['production', prod],
+  ['dev', dev],
+]) {
+  check(
+    config.app?.windows?.[0]?.dragDropEnabled === false,
+    `${channel} window must set dragDropEnabled to false so HTML5 drag and drop works on Windows`,
+  );
+}
+
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const prodUpgradeCode = prod.bundle?.windows?.wix?.upgradeCode;
