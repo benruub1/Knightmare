@@ -100,7 +100,10 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          LATEST=$(gh api "repos/$UPDATE_REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
+          # A repository without a stable release returns HTTP 404, and `gh`
+          # prints the JSON error body on stdout. Clear the variable on a
+          # failed lookup so the script sees "no previous stable release".
+          LATEST=$(gh api "repos/$UPDATE_REPO/releases/latest" --jq .tag_name 2>/dev/null) || LATEST=""
           node scripts/check-prod-version.mjs "$TAG" "$LATEST"
 
       - name: TypeScript checks
