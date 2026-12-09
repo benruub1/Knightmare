@@ -9,6 +9,7 @@ import { check } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 
 import { hasTauriRuntime } from './bridge';
+import { IS_LOCAL_DEV_BUILD } from './channel';
 
 const ATTEMPT_KEY = 'knightmare.update.lastAttempt';
 const LOG_KEY = 'knightmare.update.log';
@@ -31,6 +32,13 @@ interface LogEntry {
   message: string;
   detail?: string;
 }
+
+/** Tauri reports a missing channel manifest (for example before the first
+ *  stable release is published) with this message. It means "no update is
+ *  available yet", not a broken updater, so it must not be logged as an error. */
+export const isMissingUpdateManifestError = (error: unknown): boolean =>
+  error instanceof Error &&
+  /could not fetch a valid release json/i.test(error.message);
 
 const appendLog = (
   level: LogEntry['level'],
@@ -233,6 +241,15 @@ export async function checkForUpdatesOnStartup(): Promise<void> {
     return;
   }
 
+  // `pnpm tauri dev` produces a local development binary, not an installed
+  // release. It has no installer identity to update, and its channel manifest
+  // may not exist yet, so skip the check instead of showing a startup error.
+  if (IS_LOCAL_DEV_BUILD) {
+    appendLog('info', 'skipping update check in a development build');
+    hide();
+    return;
+  }
+
   // The updater artifacts are Windows-only in this distribution. Linux builds
   // are for development and must not fail startup because the manifest has no
   // Linux entry.
@@ -317,7 +334,15 @@ export async function checkForUpdatesOnStartup(): Promise<void> {
   } catch (error) {
     // Offline, server errors, interrupted downloads and invalid signatures
     // all land here. Log for diagnostics and continue with the installed app.
-    appendLog('error', 'startup update check failed', error);
+    if (isMissingUpdateManifestError(error)) {
+      appendLog(
+        'info',
+        'no update manifest is published for this channel yet; continuing',
+        error,
+      );
+    } else {
+      appendLog('error', 'startup update check failed', error);
+    }
     await waitForMinimum(startedAt);
     hide();
   }

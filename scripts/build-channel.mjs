@@ -8,7 +8,7 @@ import {
   devVersion,
   isPrerelease,
   isStable,
-  localDevRun,
+  localDevAttempt,
   stableBase,
 } from './version-lib.mjs';
 
@@ -81,7 +81,7 @@ if (updateRepo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(updateRepo)) {
 const base = stableBase(await baseVersion());
 const version =
   explicitVersion ??
-  (channel === 'dev' ? devVersion(base, localDevRun(), 1) : base);
+  (channel === 'dev' ? devVersion(base, 0, localDevAttempt()) : base);
 
 if (channel === 'dev' && !isPrerelease(version)) {
   console.error(`[build] dev version must be a SemVer prerelease: ${version}`);

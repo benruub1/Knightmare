@@ -18,11 +18,16 @@ export const devVersion = (base, run, attempt = 1) =>
   `${stableBase(base)}-dev.${run}.${attempt}`;
 
 /**
- * Local builds have no CI run number. Use whole days since 2020 so the value
- * stays inside WiX's 65535 limit; CI always passes GITHUB_RUN_NUMBER.
+ * Local builds have no CI run number. Use a run part of 0 and the UTC minute
+ * of the day as the attempt: the resulting `-dev.0.<minute>` version always
+ * sorts below a published CI build `-dev.<run>.<attempt>` (run >= 1), so a
+ * locally installed Dev build can still update from the Dev release channel.
+ * The attempt also stays inside WiX's 65535 limit (max 1440).
  */
-export const localDevRun = (now = Date.now()) =>
-  Math.floor((now - Date.UTC(2020, 0, 1)) / 86_400_000);
+export const localDevAttempt = (now = Date.now()) => {
+  const date = new Date(now);
+  return date.getUTCHours() * 60 + date.getUTCMinutes() + 1;
+};
 
 export const isStable = version =>
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(String(version));

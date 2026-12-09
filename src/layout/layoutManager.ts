@@ -4,6 +4,7 @@
 // switching pages or containers detaches and re-parents the same live nodes,
 // so board, engine, tree and editor state survive navigation and editing.
 
+import { beginDragGesture, layoutDragDebug } from './layoutDrag';
 import {
   COMPONENT_DEFS,
   COMPONENT_TYPES,
@@ -84,6 +85,7 @@ export class LayoutManager {
   private orientation: 'white' | 'black' = 'white';
   private draggingType: ComponentType | undefined;
   private placeholder: HTMLElement | undefined;
+  private containerDragActive = false;
   private readonly active = new Set<ComponentType>();
   private readonly observers = new Map<ComponentType, ResizeObserver>();
 
@@ -154,9 +156,11 @@ export class LayoutManager {
       grip.setAttribute('aria-label', `Move ${def.label}`);
       // Pointer-based dragging instead of HTML5 drag-and-drop: WebView2 on
       // Windows does not reliably deliver dragstart/drop events, which made
-      // components impossible to move there. Pointer events work everywhere
-      // and match the Content Area's existing move/resize interactions.
+      // components impossible to move there. Both pointer and mouse starts
+      // are accepted because embedded Chromium builds differ in which family
+      // they surface for a mouse drag.
       grip.addEventListener('pointerdown', event => this.startContainerDrag(event, type));
+      grip.addEventListener('mousedown', event => this.startContainerDrag(event, type));
       grip.textContent = '⠿';
 
       const collapse = document.createElement('button');
@@ -214,11 +218,13 @@ export class LayoutManager {
       chrome.append(settings);
       // The title/empty chrome is also a drag surface; the buttons inside keep
       // their own click behaviour.
-      chrome.addEventListener('pointerdown', event => {
+      const startFromChrome = (event: MouseEvent): void => {
         const target = event.target as Element | null;
         if (target?.closest('button')) return;
         this.startContainerDrag(event, type);
-      });
+      };
+      chrome.addEventListener('pointerdown', startFromChrome);
+      chrome.addEventListener('mousedown', startFromChrome);
       if (!def.mandatory) {
         const remove = document.createElement('button');
         remove.type = 'button';
@@ -564,69 +570,85 @@ export class LayoutManager {
     inner.style.marginBottom = '';
   }
 
-  private startContainerDrag(event: PointerEvent, type: ComponentType): void {
-    if (!this.editMode || event.button !== 0) return;
+  private startContainerDrag(event: MouseEvent, type: ComponentType): void {
+    if (!this.editMode || event.button !== 0 || this.containerDragActive) return;
     const component = this.components.get(type);
     if (!component) return;
-    event.preventDefault();
+    // Do not preventDefault() the press: cancelling pointerdown also cancels
+    // the compatibility mouse events that some WebView2 builds rely on. The
+    // gesture cancels the movement instead.
     event.stopPropagation();
+    this.containerDragActive = true;
+    let lastTarget = '';
 
-    const pointerId = event.pointerId;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let started = false;
-    let dropped = false;
-
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-    };
-
-    const move = (moveEvent: PointerEvent): void => {
-      if (moveEvent.pointerId !== pointerId) return;
-      if (!started) {
-        // A press that never travels is a click, not a move.
-        if (
-          Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4
-        ) {
-          return;
-        }
-        started = true;
-        this.draggingType = type;
-        component.element.classList.add('layout-item--dragging');
-        this.container.root.classList.add('layout-dragging');
-      }
-      moveEvent.preventDefault();
-      const column = this.columnAt(moveEvent.clientX, moveEvent.clientY);
-      if (!column) return;
-      this.autoScroll(column, moveEvent.clientY);
-      this.placePlaceholder(column, moveEvent.clientY);
-    };
-
-    const up = (upEvent: PointerEvent): void => {
-      if (upEvent.pointerId !== pointerId) return;
-      cleanup();
-      if (!started) return;
-      const target = this.columnAt(upEvent.clientX, upEvent.clientY);
-      const placeholder = this.placeholder;
-      if (target && placeholder?.parentElement === target) {
-        target.insertBefore(component.element, placeholder);
-        dropped = true;
-      }
-      this.endDrag();
-      if (dropped) this.emitChange();
-    };
-
-    const cancel = (cancelEvent: PointerEvent): void => {
-      if (cancelEvent.pointerId !== pointerId) return;
-      cleanup();
-      this.endDrag();
-    };
-
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', cancel);
+    beginDragGesture(
+      event,
+      {
+        onStart: () => {
+          this.draggingType = type;
+          component.element.classList.add('layout-item--dragging');
+          this.container.root.classList.add('layout-dragging');
+          layoutDragDebug('container:start', { type });
+        },
+        onMove: (clientX, clientY) => {
+          const column = this.columnAt(clientX, clientY);
+          if (!column) return;
+          this.autoScroll(column, clientY);
+          this.placePlaceholder(column, clientY);
+          const children = [...column.children];
+          const placeholderIndex = this.placeholder
+            ? children.indexOf(this.placeholder)
+            : -1;
+          const index =
+            placeholderIndex >= 0
+              ? children
+                  .slice(0, placeholderIndex)
+                  .filter(
+                    child =>
+                      child instanceof HTMLElement &&
+                      child.classList.contains('layout-item'),
+                  ).length
+              : -1;
+          const id = column.dataset.layoutColumn ?? '';
+          const key = `${id}:${index}`;
+          if (key !== lastTarget) {
+            lastTarget = key;
+            layoutDragDebug('container:target', { type, column: id, index });
+          }
+        },
+        onDrop: (clientX, clientY) => {
+          const target = this.columnAt(clientX, clientY);
+          let dropped = false;
+          if (target) {
+            // A release can arrive in a column that never received a move
+            // event (fast drag, or the pointer jumped across the divider).
+            // Always recompute the insertion point from the release position
+            // so the component lands where the pointer was let go.
+            this.placePlaceholder(target, clientY);
+            const placeholder = this.placeholder;
+            if (placeholder?.parentElement === target) {
+              target.insertBefore(component.element, placeholder);
+              dropped = true;
+            }
+          }
+          layoutDragDebug('container:drop', {
+            type,
+            target: target?.dataset.layoutColumn,
+            committed: dropped,
+          });
+          this.endDrag();
+          if (dropped) this.emitChange();
+        },
+        onCancel: () => {
+          layoutDragDebug('container:cancel', { type });
+          this.endDrag();
+        },
+        onEnd: () => {
+          this.containerDragActive = false;
+        },
+      },
+      { label: `container:${type}`, capture: this.container.root },
+    );
   }
 
   /** Column under the pointer. Geometry is used instead of elementFromPoint so
@@ -1352,7 +1374,20 @@ export class LayoutManager {
 
   private emitChange(): void {
     if (!this.currentPage) return;
-    this.opts.onChange?.(this.captureLayout());
+    const layout = this.captureLayout();
+    layoutDragDebug(
+      'layout:emit',
+      layout.map(entry => `${entry.type}@${entry.column}:${entry.order}`),
+    );
+    this.opts.onChange?.(layout);
+  }
+
+  /** Adopt a layout captured from the DOM after an in-place drag. Components
+   *  already sit in their final positions, so this only refreshes the model;
+   *  it deliberately does not re-parent or re-sort anything. */
+  adoptLayout(layout: LayoutItem[]): void {
+    if (!this.currentPage) return;
+    this.currentPage = { ...this.currentPage, layout };
   }
 
   destroy(): void {

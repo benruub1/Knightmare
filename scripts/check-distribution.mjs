@@ -56,18 +56,28 @@ check(
   'production window title must remain "Knightmare"',
 );
 
-// Tauri replaces WebView2's native drag-drop handler on Windows, which stops
-// HTML5 drag and drop (the layout editor's component reordering) from working.
-// The app does not consume Tauri DragDropEvents, so the handler must stay off.
+// Tauri replaces WebView2's native drag-drop handler on Windows. The layout
+// editor uses pointer/mouse gestures rather than HTML5 drag events, and the app
+// does not consume Tauri DragDropEvents, so the handler stays off as a
+// defensive setting.
 for (const [channel, config] of [
   ['production', prod],
   ['dev', dev],
 ]) {
   check(
     config.app?.windows?.[0]?.dragDropEnabled === false,
-    `${channel} window must set dragDropEnabled to false so HTML5 drag and drop works on Windows`,
+    `${channel} window must set dragDropEnabled to false so pointer-driven layout dragging is not intercepted`,
   );
 }
+
+// `tauri dev` serves frontendDist directly. Without a beforeDevCommand it runs
+// whatever stale dist/app.js happens to exist, which makes source fixes look
+// broken during manual Windows verification.
+check(
+  typeof prod.build?.beforeDevCommand === 'string' &&
+    prod.build.beforeDevCommand.includes('scripts/build.mjs'),
+  'tauri dev must rebuild the frontend before launching',
+);
 
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -168,6 +178,13 @@ check(
 check(
   dev.bundle?.active === true,
   'dev bundle must remain active',
+);
+
+const buildScript = await readFile('scripts/build.mjs', 'utf8');
+check(
+  buildScript.includes('__KNIGHTMARE_LOCAL_DEV__') &&
+    buildScript.includes('TAURI_ENV_DEBUG'),
+  'the frontend build must mark tauri dev bundles so the updater can skip them',
 );
 
 // Release workflows must keep their signing credentials isolated and must

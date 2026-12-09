@@ -76,9 +76,13 @@ and the platform dependencies required by Tauri 2.
 
 ```sh
 pnpm install
-pnpm build
 pnpm tauri dev
 ```
+
+`pnpm tauri dev` rebuilds the frontend before launching. `pnpm build` produces
+the `dist/` bundle on its own when you only need to inspect the build output.
+Local development bundles skip the startup update check; test the updater with
+an installed Knightmare Dev build.
 
 Useful commands:
 

@@ -5,6 +5,7 @@
 // restored when the editor closes, so no board/engine/tree state is lost.
 
 import { confirmDialog, dialogShell } from '../dialogs';
+import { beginDragGesture, layoutDragDebug } from './layoutDrag';
 import {
   COLUMN_LABELS,
   COMPONENT_CATEGORIES,
@@ -89,6 +90,7 @@ export class LayoutEditor {
   /** Swallows the click that follows a library drag, so it cannot also add
    *  the component to its default column. */
   private suppressLibraryClick = false;
+  private libraryDragActive = false;
 
   constructor(opts: LayoutEditorOptions) {
     this.opts = opts;
@@ -315,13 +317,24 @@ export class LayoutEditor {
 
   handleLayoutChange(layout: LayoutItem[]): void {
     if (!this.openState || !this.draft) return;
+    layoutDragDebug(
+      'editor:layout',
+      layout.map(entry => `${entry.type}@${entry.column}:${entry.order}`),
+    );
     const next = { ...this.draft, layout };
-    if (layoutFingerprint(next) === layoutFingerprint(this.draft)) return;
+    if (layoutFingerprint(next) === layoutFingerprint(this.draft)) {
+      layoutDragDebug('editor:layout-unchanged');
+      return;
+    }
     this.undoStack.push(clone(this.draft));
     if (this.undoStack.length > 100) this.undoStack.shift();
     this.redoStack = [];
     this.draft = next;
+    // Keep the manager's model in step with the DOM it just captured, so a
+    // second drag or a settings change starts from the moved layout.
+    this.layout.adoptLayout(layout);
     this.afterDraftChange(false);
+    layoutDragDebug('editor:layout-applied');
   }
 
   private commit(next: AnalysisPage): void {
@@ -512,8 +525,11 @@ export class LayoutEditor {
         button.append(name, description);
         // Pointer-based dragging, like the layout container grip. HTML5 drag
         // events are not dependable inside WebView2 on Windows, which left the
-        // library unusable for placing a component in a chosen column.
+        // library unusable for placing a component in a chosen column. Both
+        // pointer and mouse starts are accepted for the same reason as the
+        // container grip.
         button.addEventListener('pointerdown', event => this.startLibraryDrag(event, type));
+        button.addEventListener('mousedown', event => this.startLibraryDrag(event, type));
         body.append(button);
       }
       section.append(body);
@@ -558,101 +574,105 @@ export class LayoutEditor {
     this.commit({ ...next, layout });
   }
 
-  /** Drag a component from the library into a column. Pointer events are used
-   *  for the same reason as the container grip: WebView2 on Windows does not
-   *  reliably deliver HTML5 drag events. */
-  private startLibraryDrag(event: PointerEvent, type: ComponentType): void {
+  /** Drag a component from the library into a column. Pointer and mouse events
+   *  are both accepted for the same reason as the container grip: WebView2 on
+   *  Windows does not reliably deliver HTML5 drag events. */
+  private startLibraryDrag(event: MouseEvent, type: ComponentType): void {
     if (!this.openState || this.preview || !this.draft) return;
-    if (event.button !== 0) return;
+    if (event.button !== 0 || this.libraryDragActive) return;
     const button = event.currentTarget as HTMLButtonElement | null;
     if (!button || button.disabled) return;
+    this.libraryDragActive = true;
     this.suppressLibraryClick = false;
-    const pointerId = event.pointerId;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let started = false;
     let placeholder: HTMLElement | undefined;
     let target: { column: LayoutColumn; index: number } | undefined;
+    let lastKey = '';
 
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-    };
-
-    const finish = (): void => {
-      cleanup();
-      button.classList.remove('layout-library__component--dragging');
-      this.root.classList.remove('layout-library-dragging');
-      placeholder?.remove();
-      placeholder = undefined;
-      // A drop may not produce a trailing click at all, so clear the guard on
-      // the next task instead of leaving the following library click ignored.
-      if (this.suppressLibraryClick) {
-        window.setTimeout(() => {
+    beginDragGesture(
+      event,
+      {
+        onStart: () => {
+          // A press that never travels stays a normal click-to-add.
+          this.suppressLibraryClick = true;
+          button.classList.add('layout-library__component--dragging');
+          this.root.classList.add('layout-library-dragging');
+          layoutDragDebug('library:start', { type });
+        },
+        onMove: (clientX, clientY) => {
+          const column = this.columnAt(clientX, clientY);
+          if (!column) return;
+          const columnRect = column.element.getBoundingClientRect();
+          if (clientY < columnRect.top + 52) column.element.scrollTop -= 24;
+          else if (clientY > columnRect.bottom - 52) column.element.scrollTop += 24;
+          if (!placeholder) {
+            placeholder = document.createElement('div');
+            placeholder.className = 'layout-placeholder';
+            placeholder.setAttribute('aria-hidden', 'true');
+          }
+          const before = this.itemBefore(column.element, clientY, placeholder);
+          if (before) column.element.insertBefore(placeholder, before);
+          else column.element.append(placeholder);
+          const children = [...column.element.children];
+          target = {
+            column: column.id,
+            index: children
+              .slice(0, children.indexOf(placeholder))
+              .filter(
+                child =>
+                  child instanceof HTMLElement &&
+                  child.classList.contains('layout-item'),
+              ).length,
+          };
+          const key = `${target.column}:${target.index}`;
+          if (key !== lastKey) {
+            lastKey = key;
+            layoutDragDebug('library:target', { type, ...target });
+          }
+        },
+        onDrop: (clientX, clientY) => {
+          const column = this.columnAt(clientX, clientY);
+          let dropped: { column: LayoutColumn; index: number } | undefined;
+          if (column) {
+            // Derive the insertion index from the release position. A release
+            // can arrive without a preceding move event in this column.
+            const before = this.itemBefore(
+              column.element,
+              clientY,
+              placeholder ?? column.element,
+            );
+            const items = [...column.element.children].filter(
+              (child): child is HTMLElement =>
+                child instanceof HTMLElement &&
+                child.classList.contains('layout-item'),
+            );
+            const index = before ? items.indexOf(before) : items.length;
+            dropped = { column: column.id, index: Math.max(0, index) };
+            target = dropped;
+          }
+          layoutDragDebug('library:drop', {
+            type,
+            column: column?.id,
+            target,
+            committed: dropped,
+          });
+          if (dropped) this.addComponentAt(type, dropped.column, dropped.index);
+        },
+        onCancel: () => {
+          layoutDragDebug('library:cancel', { type });
+          // A cancelled gesture does not produce a trailing click; make sure
+          // the guard cannot swallow the next real click.
           this.suppressLibraryClick = false;
-        }, 0);
-      }
-    };
-
-    const move = (moveEvent: PointerEvent): void => {
-      if (moveEvent.pointerId !== pointerId) return;
-      if (!started) {
-        // A press that never travels stays a normal click-to-add.
-        if (
-          Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4
-        ) {
-          return;
-        }
-        started = true;
-        this.suppressLibraryClick = true;
-        button.classList.add('layout-library__component--dragging');
-        this.root.classList.add('layout-library-dragging');
-      }
-      moveEvent.preventDefault();
-      const column = this.columnAt(moveEvent.clientX, moveEvent.clientY);
-      if (!column) return;
-      const columnRect = column.element.getBoundingClientRect();
-      if (moveEvent.clientY < columnRect.top + 52) column.element.scrollTop -= 24;
-      else if (moveEvent.clientY > columnRect.bottom - 52) column.element.scrollTop += 24;
-      if (!placeholder) {
-        placeholder = document.createElement('div');
-        placeholder.className = 'layout-placeholder';
-        placeholder.setAttribute('aria-hidden', 'true');
-      }
-      const before = this.itemBefore(column.element, moveEvent.clientY, placeholder);
-      if (before) column.element.insertBefore(placeholder, before);
-      else column.element.append(placeholder);
-      const children = [...column.element.children];
-      target = {
-        column: column.id,
-        index: children
-          .slice(0, children.indexOf(placeholder))
-          .filter(
-            child =>
-              child instanceof HTMLElement && child.classList.contains('layout-item'),
-          ).length,
-      };
-    };
-
-    const up = (upEvent: PointerEvent): void => {
-      if (upEvent.pointerId !== pointerId) return;
-      const column = this.columnAt(upEvent.clientX, upEvent.clientY);
-      const dropped =
-        started && column && target?.column === column.id ? target : undefined;
-      finish();
-      if (!dropped) return;
-      this.addComponentAt(type, dropped.column, dropped.index);
-    };
-
-    const cancel = (cancelEvent: PointerEvent): void => {
-      if (cancelEvent.pointerId !== pointerId) return;
-      finish();
-    };
-
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', cancel);
+        },
+        onEnd: () => {
+          this.libraryDragActive = false;
+          button.classList.remove('layout-library__component--dragging');
+          this.root.classList.remove('layout-library-dragging');
+          placeholder?.remove();
+          placeholder = undefined;
+        },
+      },
+      { label: `library:${type}`, capture: this.root },
+    );
   }
 
   private columnAt(clientX: number, clientY: number): EditorColumn | undefined {

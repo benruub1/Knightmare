@@ -14,15 +14,21 @@ const rule = (selector: string): string => {
   return css.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
 };
 
-test('the Analysis navigation icon is a filled pawn silhouette', () => {
+test('the Analysis navigation icon is the supplied pawn silhouette', () => {
   const nav = html.match(/<a[^>]+data-nav-group="analysis"[\s\S]*?<\/a>/)?.[0] ?? '';
   assert.match(nav, /<svg[^>]*fill="currentColor"/);
   assert.doesNotMatch(nav, /fill="none"/);
-  // Conventional pawn: a round head, a tapered body and a wide base, in normal
-  // 24x24 proportions rather than a stretched or squashed outline.
-  assert.match(nav, /<svg[^>]*viewBox="0 0 24 24"/);
-  assert.match(nav, /<circle cx="12" cy="6\.7" r="3\.5"/);
-  assert.match(nav, /<rect x="4\.6" y="17\.6" width="14\.8" height="2\.7"/);
+  // The path is traced from the supplied artwork, which is a tall pawn
+  // (roughly 1000x1790) rather than a 24x24 square glyph.
+  assert.match(nav, /<svg[^>]*viewBox="0 0 1000 1790"/);
+  const path = nav.match(/<path d="([^"]+)"/)?.[1] ?? '';
+  assert.ok(path.length > 1000, 'the traced silhouette path is present');
+  assert.match(path, /^M/);
+  assert.match(path, /Z$/);
+  // The head is a wide rounded dome, so the topmost points straddle the
+  // center line before the contour sweeps down the collar and body.
+  assert.match(path, /M5\d\d(\.\d)? 0/);
+  assert.doesNotMatch(nav, /<(rect|circle|ellipse|polygon)\b/);
 });
 
 test('the Game Analysis layer starts collapsed, leaving only its header strip', () => {
@@ -341,11 +347,11 @@ test('preview hides the whole layout-editor bar, not just its panels', () => {
   );
 });
 
-test('the desktop window leaves HTML5 drag and drop enabled on Windows', () => {
-  // Tauri installs its own WebView2 drag-drop handler by default, which stops
-  // HTML5 drag events and therefore breaks moving Layout Containers between
-  // columns. The app does not consume Tauri DragDropEvents, so it must stay off
-  // in every channel's window configuration.
+test('the desktop window does not let Tauri intercept layout dragging', () => {
+  // Tauri installs its own WebView2 drag-drop handler by default, which
+  // intercepts in-page drag gestures. The layout editor uses pointer/mouse
+  // events and the app does not consume Tauri DragDropEvents, so the native
+  // handler must stay off in every channel's window configuration.
   for (const file of ['tauri.conf.json', 'tauri.dev.conf.json']) {
     const config = JSON.parse(
       readFileSync(`${process.cwd()}/src-tauri/${file}`, 'utf8'),
@@ -356,6 +362,17 @@ test('the desktop window leaves HTML5 drag and drop enabled on Windows', () => {
       `${file} must set dragDropEnabled to false so components can be dragged on Windows`,
     );
   }
+
+  // `tauri dev` serves dist/ as-is. Without a build hook it runs stale assets,
+  // making source fixes appear broken during Windows verification.
+  const prod = JSON.parse(
+    readFileSync(`${process.cwd()}/src-tauri/tauri.conf.json`, 'utf8'),
+  ) as { build?: { beforeDevCommand?: string } };
+  assert.match(
+    prod.build?.beforeDevCommand ?? '',
+    /scripts\/build\.mjs/,
+    'tauri dev must rebuild the frontend before launching',
+  );
 });
 
 test('the Engine/Explorer/Theory selector is standalone and compact', () => {

@@ -5,6 +5,7 @@
   "identifier": "com.github.benruub1.knightmare",
   "build": {
     "frontendDist": "../dist",
+    "beforeDevCommand": "node scripts/build.mjs",
     "beforeBuildCommand": "node scripts/build.mjs --release"
   },
   "app": {

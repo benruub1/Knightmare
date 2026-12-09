@@ -79,6 +79,10 @@ are not required.
 - Dev versions are derived from the stable base:
   `<base>-dev.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>`. The suffix is a valid
   SemVer prerelease and increases monotonically for each workflow run.
+- Local Dev builds have no CI run number. They use
+  `<base>-dev.0.<UTC minute of day>` so a locally installed Dev build always
+  compares *below* a published CI build (`run >= 1`) and can still update from
+  the Dev release channel.
 - WiX does not accept a SemVer prerelease as the MSI `ProductVersion`, so the
   build sets `bundle.windows.wix.version` to the numeric
   `<major>.<minor>.<run>.<attempt>`. The application version, updater
@@ -428,7 +432,10 @@ containing the new public key.
 The frontend runs `checkForUpdatesOnStartup()` before `redraw()` and before
 `engine.init()`:
 
-1. Skip the check outside the Tauri runtime, and on non-Windows platforms.
+1. Skip the check outside the Tauri runtime, on non-Windows platforms, and in
+   local development bundles produced by `pnpm tauri dev`. A development
+   binary has no installer identity to update and its channel manifest may not
+   exist yet.
 2. Show a small overlay and call the updater with a 5 second check timeout.
 3. If no update exists, hide the overlay and continue normal startup.
 4. If an update exists, show the new version and offer **Install and restart**
@@ -438,7 +445,9 @@ The frontend runs `checkForUpdatesOnStartup()` before `redraw()` and before
 6. On **Later** (or Escape), hide the overlay and continue with the installed
    version. The prompt is shown again on the next launch.
 7. Offline, server, signature, download and install errors are caught. The
-   error is logged and the installed version starts normally.
+   error is logged and the installed version starts normally. A missing
+   channel manifest (for example before the first Stable release exists) is
+   recorded as an informational "no update available" event, not an error.
 
 A failed install cannot create an endless restart loop. Before downloading,
 the updater records the attempted version and timestamp in
@@ -455,16 +464,24 @@ build, the local-storage entry is the durable record.
 Windows behaviour must be verified on real Windows hardware or Windows CI;
 a Linux build cannot prove it.
 
-### Basic update
+### Basic update (Dev channel)
 
-1. Install an older signed build, for example stable `1.0.0`.
-2. Publish a newer build through the relevant workflow.
+The Stable channel has no `latest.json` until the first stable release is
+published, so use **Knightmare Dev** to test the update pipeline before then.
+`pnpm tauri dev` is a local development binary; it intentionally skips the
+updater and cannot install updates.
+
+1. Install an older signed Knightmare Dev build.
+2. Publish a newer build with the Dev workflow.
 3. Launch the application.
 4. Confirm the update prompt appears with **Install and restart** and
    **Later**. Choose **Install and restart**.
 5. Confirm the download progress completes, the passive installer runs, and
    the application restarts at the new version.
-6. Confirm the database still opens and the library is intact.
+6. Confirm the Analysis pawn in the top navigation now matches the current
+   artwork (large head, thin collar, wide stepped base). This is the visual
+   marker that the new frontend bundle actually loaded.
+7. Confirm the database still opens and the library is intact.
 
 ### Postpone
 
@@ -528,10 +545,16 @@ into the Dev directory.
   curl -L https://github.com/<owner>/<repo>/releases/download/dev/latest.json
   ```
 
+- A 404 on the Stable URL before the first stable release is expected. The
+  startup log records it as "no update manifest is published for this channel
+  yet", not as a failure. Test the update pipeline with Knightmare Dev.
+- `pnpm tauri dev` skips the updater by design; use an installed build to test
+  updates.
 - Confirm the repository is public, or that `UPDATE_REPO` points at a public
   releases repository.
 - Confirm the manifest `version` is greater than the running version. SemVer
-  prereleases sort below the corresponding stable version.
+  prereleases sort below the corresponding stable version, and a local Dev
+  build uses `-dev.0.<minute>` so published CI builds remain newer.
 - Confirm the manifest has an entry for the installed bundle type:
   `windows-x86_64-nsis` for NSIS, `windows-x86_64-msi` for MSI, and the
   `windows-x86_64` fallback.

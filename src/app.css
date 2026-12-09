@@ -289,6 +289,7 @@ main.analyse {
   right: 0;
   bottom: calc(100% + 0.15rem);
   z-index: 7;
+  user-select: none;
 }
 
 .layout-item__grip {
@@ -447,8 +448,10 @@ main.analyse {
   opacity: 0.45;
 }
 
-.layout-library-dragging {
+.layout-library-dragging,
+.layout-dragging {
   cursor: grabbing;
+  user-select: none;
 }
 
 .layout-item--resizing {
@@ -457,10 +460,11 @@ main.analyse {
 
 .layout-placeholder {
   flex: none;
-  min-height: 80px;
-  border: 2px dashed var(--c-primary);
-  border-radius: 6px;
-  background: rgb(54 146 231 / 0.08);
+  height: 0.3rem;
+  min-height: 0.3rem;
+  border-radius: 999px;
+  background: var(--c-primary);
+  box-shadow: 0 0 0 1px rgb(54 146 231 / 0.25);
 }
 
 .analyse__component-store[hidden] {
