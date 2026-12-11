@@ -1303,7 +1303,7 @@ fn resolve_player_update(
 /// creates and deliberate "import anyway" copies) never collides.
 /// `source_platform`/`external_game_id`/`imported_via_account_id` are the
 /// provenance of an online game; the PGN import path leaves them empty.
-struct ImportMeta {
+pub(crate) struct ImportMeta {
     source: Option<String>,
     content_hash: Option<String>,
     source_platform: Option<String>,
@@ -1335,7 +1335,7 @@ impl ImportMeta {
     }
 }
 
-fn insert_game(
+pub(crate) fn insert_game(
     conn: &Connection,
     collection_id: Option<&str>,
     input: &GameInput,
@@ -1538,6 +1538,22 @@ pub fn create_game_with_options(
 }
 
 pub fn update_game(conn: &Connection, input: &GameUpdateInput) -> Result<Game, String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start game update: {e}"))?;
+    let game = update_game_in_tx(&tx, input)?;
+    tx.commit()
+        .map_err(|e| format!("cannot commit game update: {e}"))?;
+    Ok(game)
+}
+
+/// Same update rules as [`update_game`], but without owning the transaction.
+/// The explicit game/analysis save needs to commit the game and all of its
+/// evaluations atomically.
+pub(crate) fn update_game_in_tx(
+    conn: &Connection,
+    input: &GameUpdateInput,
+) -> Result<Game, String> {
     let game = get_game(conn, &input.id)?;
     let white = resolve_player_update(
         conn,
@@ -1630,10 +1646,7 @@ pub fn update_game(conn: &Connection, input: &GameUpdateInput) -> Result<Game, S
             pgn: pgn.clone(),
         },
     )?;
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| format!("cannot start game update: {e}"))?;
-    tx.execute(
+    conn.execute(
         "UPDATE games SET white_id = ?1, black_id = ?2, white_name = ?3, black_name = ?4,
                         white_elo = ?5, black_elo = ?6,
                         result = ?7, date = ?8, event = ?9, site = ?10, round = ?11,
@@ -1664,17 +1677,15 @@ pub fn update_game(conn: &Connection, input: &GameUpdateInput) -> Result<Game, S
     )
     .map_err(|e| e.to_string())?;
     if let Some(ids) = &input.collection_ids {
-        set_game_collections(&tx, &input.id, ids)?;
+        set_game_collections(conn, &input.id, ids)?;
         // Memberships are authoritative once replaced; clear the legacy
         // single-folder pointer so the game does not linger in both places.
-        tx.execute(
+        conn.execute(
             "UPDATE games SET collection_id = NULL WHERE id = ?1",
             params![input.id],
         )
         .map_err(|e| e.to_string())?;
     }
-    tx.commit()
-        .map_err(|e| format!("cannot commit game update: {e}"))?;
     get_game(conn, &input.id)
 }
 

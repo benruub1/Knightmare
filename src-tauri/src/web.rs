@@ -813,6 +813,28 @@ fn dispatch_command(
             })
         }
 
+        // ---------------------------------------- occurrence-based analyses
+        "db_game_analysis_save" => {
+            call!(args, db::db_game_analysis_save, (db.clone(),), {
+                input: db::GameAnalysisSaveInput,
+            })
+        }
+        "db_game_analyses_load" => {
+            call!(args, db::db_game_analyses_load, (db.clone(),), {
+                game_id: String,
+            })
+        }
+        "db_game_analysis_load" => {
+            call!(args, db::db_game_analysis_load, (db.clone(),), {
+                analysis_id: String,
+            })
+        }
+        "db_game_analysis_reusable_prefix" => {
+            call!(args, db::db_game_analysis_reusable_prefix, (db.clone(),), {
+                input: db::ReusablePrefixInput,
+            })
+        }
+
         // -------------------------------------------- position evaluations
         "db_position_evaluation_save" => {
             call!(args, db::db_position_evaluation_save, (db.clone(),), {

@@ -43,6 +43,11 @@ export interface GameAnalysisRequest {
   datasetId?: string;
   mainline?: GameMainline;
   onDerived?: (analysis: DerivedAnalysis) => void;
+  /** Optional in-memory reuse source (for example the working overlay) so a
+   *  new run can keep deeper accepted results without reading legacy tables. */
+  reuse?: (
+    positionKey: string,
+  ) => EvaluationCheckpoint | null | undefined | Promise<EvaluationCheckpoint | null | undefined>;
 }
 
 export type AnalysisRunStatus = 'completed' | 'cancelled' | 'failed';
@@ -273,6 +278,30 @@ export class GameAnalysisOrchestrator {
                 acceptance: 'accepted',
                 acceptanceReason: 'reused from a compatible analysis dataset',
               };
+      }
+
+      // Working/loaded results are another in-memory source. They are kept
+      // separate from legacy storage and only reused when the identity,
+      // completion state and policy match.
+      const working = request.reuse
+        ? await request.reuse(position.positionKey)
+        : null;
+      if (
+        working &&
+        working.engineProfileId === resolved.profile.id &&
+        working.searchCompleted &&
+        working.acceptance !== 'rejected' &&
+        checkpointSatisfiesPolicy(request.policy, working) &&
+        (!checkpoint || working.depth > checkpoint.depth)
+      ) {
+        checkpoint = working.isAccepted
+          ? working
+          : {
+              ...working,
+              isAccepted: true,
+              acceptance: 'accepted',
+              acceptanceReason: 'reused from the working analysis',
+            };
       }
 
       if (checkpoint) {

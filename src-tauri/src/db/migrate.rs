@@ -686,9 +686,97 @@ CREATE TABLE engines (
 CREATE UNIQUE INDEX engines_name_version_idx ON engines(name_norm, version_key);
 "#;
 
+/// Schema v16: occurrence-based analysis persistence.
+///
+/// Strictly additive. The legacy position-keyed tables remain untouched and
+/// every existing dataset is marked `legacy`, so old analyses stay readable
+/// without pretending their position keys are occurrence identities.
+///
+/// A game revision is the exact pair (starting FEN, ordered main-line UCI
+/// moves). Analyses point at one revision; evaluations are keyed by
+/// `(analysis_id, ply)`. `fen` and `position_key` remain diagnostic columns
+/// only, and no transposition or board-position reuse is implied.
+const V16: &str = r#"
+CREATE TABLE game_revisions (
+  id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  game_id      TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  revision_key TEXT NOT NULL CHECK (length(revision_key) = 64),
+  start_fen    TEXT NOT NULL CHECK (length(trim(start_fen)) > 0),
+  mainline_json TEXT NOT NULL CHECK (length(trim(mainline_json)) > 0),
+  created_at   INTEGER NOT NULL,
+  UNIQUE (game_id, revision_key)
+);
+CREATE INDEX game_revisions_game_idx ON game_revisions(game_id, created_at DESC);
+
+CREATE TABLE analysis_positions (
+  id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  analysis_id  TEXT NOT NULL REFERENCES analysis_datasets(id) ON DELETE CASCADE,
+  game_id      TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  ply          INTEGER NOT NULL CHECK (ply >= 0),
+  fen          TEXT NOT NULL CHECK (length(trim(fen)) > 0),
+  position_key TEXT NOT NULL CHECK (length(trim(position_key)) > 0),
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  UNIQUE (analysis_id, ply)
+);
+CREATE INDEX analysis_positions_analysis_idx ON analysis_positions(analysis_id, ply);
+CREATE INDEX analysis_positions_game_idx ON analysis_positions(game_id, ply);
+
+CREATE TABLE analysis_evaluation_checkpoints (
+  id                TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  analysis_id       TEXT NOT NULL REFERENCES analysis_datasets(id) ON DELETE CASCADE,
+  position_id       TEXT NOT NULL REFERENCES analysis_positions(id) ON DELETE CASCADE,
+  game_id           TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  engine_profile_id TEXT NOT NULL REFERENCES engine_profiles(id) ON DELETE RESTRICT,
+  ply               INTEGER NOT NULL CHECK (ply >= 0),
+  fen               TEXT NOT NULL CHECK (length(trim(fen)) > 0),
+  position_key      TEXT NOT NULL CHECK (length(trim(position_key)) > 0),
+  score_type        TEXT NOT NULL CHECK (score_type IN ('cp', 'mate')),
+  cp                INTEGER,
+  mate              INTEGER,
+  perspective       TEXT NOT NULL DEFAULT 'white' CHECK (perspective = 'white'),
+  depth             INTEGER NOT NULL CHECK (depth >= 0),
+  sel_depth         INTEGER CHECK (sel_depth IS NULL OR sel_depth >= 0),
+  nodes             INTEGER CHECK (nodes IS NULL OR nodes >= 0),
+  time_ms           INTEGER CHECK (time_ms IS NULL OR time_ms >= 0),
+  multipv           INTEGER NOT NULL DEFAULT 1 CHECK (multipv >= 1),
+  bestmove          TEXT,
+  pv_json           TEXT NOT NULL DEFAULT '[]',
+  search_completed  INTEGER NOT NULL DEFAULT 0 CHECK (search_completed IN (0, 1)),
+  acceptance        TEXT NOT NULL
+                    CHECK (acceptance IN
+                      ('accepted', 'below-target', 'interrupted', 'rejected', 'superseded')),
+  acceptance_reason TEXT,
+  reused_from_checkpoint_id TEXT,
+  is_latest         INTEGER NOT NULL DEFAULT 0 CHECK (is_latest IN (0, 1)),
+  is_accepted       INTEGER NOT NULL DEFAULT 0 CHECK (is_accepted IN (0, 1)),
+  created_at        INTEGER NOT NULL,
+  CHECK (
+    (score_type = 'cp' AND cp IS NOT NULL AND mate IS NULL) OR
+    (score_type = 'mate' AND mate IS NOT NULL AND cp IS NULL)
+  )
+);
+CREATE INDEX analysis_checkpoints_history_idx
+  ON analysis_evaluation_checkpoints(analysis_id, ply, created_at DESC);
+CREATE INDEX analysis_checkpoints_profile_idx
+  ON analysis_evaluation_checkpoints(engine_profile_id, ply, created_at DESC);
+CREATE UNIQUE INDEX analysis_checkpoints_one_latest_idx
+  ON analysis_evaluation_checkpoints(position_id) WHERE is_latest = 1;
+CREATE UNIQUE INDEX analysis_checkpoints_one_accepted_idx
+  ON analysis_evaluation_checkpoints(position_id) WHERE is_accepted = 1;
+
+ALTER TABLE analysis_datasets
+  ADD COLUMN game_revision_id TEXT REFERENCES game_revisions(id) ON DELETE CASCADE;
+ALTER TABLE analysis_datasets
+  ADD COLUMN identity_model TEXT NOT NULL DEFAULT 'legacy'
+  CHECK (identity_model IN ('legacy', 'occurrence'));
+CREATE INDEX analysis_datasets_revision_idx
+  ON analysis_datasets(game_revision_id, created_at DESC);
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

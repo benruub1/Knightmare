@@ -46,7 +46,13 @@ export interface GameAnalysisViewOptions {
   onEngineChange?: (engineId: string) => void;
   onTimeChange?: (movetimeMs: number) => void;
   onLiveChange?: (enabled: boolean) => void;
+  onAnalysisChange?: (analysisId: string) => void;
   onNavigateMistake?: (judgement: Judgement, color: Color) => void;
+}
+
+export interface SavedAnalysisOption {
+  id: string;
+  label: string;
 }
 
 export interface GameAnalysisView {
@@ -64,6 +70,8 @@ export interface GameAnalysisView {
   /** Rebuild the engine select after configured engines change. */
   refreshEngines: () => void;
   setLiveEnabled: (enabled: boolean) => void;
+  /** Populate the stored-analysis selector; an empty id selects working data. */
+  setAnalysisOptions: (options: readonly SavedAnalysisOption[], selectedId: string) => void;
 }
 
 const svgEl = <K extends keyof SVGElementTagNameMap>(name: K): SVGElementTagNameMap[K] =>
@@ -231,6 +239,7 @@ export const initGameAnalysisView = (
   const liveBtn = container.querySelector<HTMLButtonElement>('.game-analysis__live')!;
   const cancelBtn = container.querySelector<HTMLButtonElement>('.game-analysis__cancel')!;
   const engineEl = container.querySelector<HTMLSelectElement>('.game-analysis__profile')!;
+  const analysisEl = container.querySelector<HTMLSelectElement>('.game-analysis__analysis');
   const timeEl = container.querySelector<HTMLSelectElement>('.game-analysis__movetime')!;
   const progressEl = container.querySelector<HTMLElement>('.game-analysis__progress')!;
   const tooltipEl = container.querySelector<HTMLElement>('.game-analysis__tooltip')!;
@@ -265,6 +274,10 @@ export const initGameAnalysisView = (
   renderEngineOptions();
   engineEl.addEventListener('change', () => {
     options.onEngineChange?.(engineEl.value);
+  });
+
+  analysisEl?.addEventListener('change', () => {
+    options.onAnalysisChange?.(analysisEl.value);
   });
 
   if (timeEl.options.length === 0) {
@@ -608,6 +621,7 @@ export const initGameAnalysisView = (
     analyzeBtn.hidden = running;
     cancelBtn.hidden = !running;
     engineEl.disabled = running || ENGINE_REGISTRY.length === 0;
+    if (analysisEl) analysisEl.disabled = running;
     timeEl.disabled = running;
     progressEl.textContent = '';
   };
@@ -644,6 +658,23 @@ export const initGameAnalysisView = (
     setLiveEnabled(enabled) {
       liveEnabled = enabled;
       renderLive();
+    },
+    setAnalysisOptions(nextOptions, selectedId) {
+      if (!analysisEl) return;
+      analysisEl.replaceChildren();
+      const working = document.createElement('option');
+      working.value = '';
+      working.textContent = 'Working analysis';
+      analysisEl.append(working);
+      for (const option of nextOptions) {
+        const item = document.createElement('option');
+        item.value = option.id;
+        item.textContent = option.label;
+        analysisEl.append(item);
+      }
+      const wanted = nextOptions.some(option => option.id === selectedId) ? selectedId : '';
+      analysisEl.value = wanted;
+      analysisEl.disabled = nextOptions.length === 0;
     },
   };
 };

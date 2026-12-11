@@ -27,12 +27,15 @@ import {
   initGameAnalysisView,
   type GameAnalysisView,
   type GraphSelection,
+  type SavedAnalysisOption,
 } from './gameAnalysisView';
 import type { AnalysisPolicy } from './analysis/analysisPolicy';
+import type { AnalysisDataset } from './analysis/analysisDatasetRepository';
 import { createAnalysisPipeline } from './analysis/analysisPipeline';
 import { onAnalysisEvent } from './analysis/analysisEvents';
 import { DerivedGameAnalysisService, type DerivedAnalysis } from './analysis/derivedGameAnalysis';
 import {
+  BUILTIN_PROFILE_PREFIX,
   EngineProfileResolver,
   TauriEngineIdentityClient,
   builtinEngineProfile,
@@ -42,13 +45,23 @@ import {
   engineProfileRepository,
   type EngineProfile,
 } from './analysis/engineProfileRepository';
-import { analysisDatasetRepository } from './analysis/analysisDatasetRepository';
 import {
   positionEvaluationRepository,
-  type EvaluationCheckpoint,
 } from './analysis/positionEvaluationRepository';
 import { mainlineFromTree } from './analysis/gameAnalysisSource';
 import { positionKeyFromFen } from './analysis/positionIdentity';
+import { occurrenceAnalysisRepository } from './analysis/occurrencePersistence';
+import {
+  analysesForRevision,
+  buildOccurrenceSaveInput,
+  revisionFromMainline,
+  revisionKeyOf,
+  sameRevision,
+  toEvaluationCheckpoint,
+  WorkingAnalysisOverlay,
+  workingCheckpointsFromSelected,
+  type WorkingCheckpointInput,
+} from './analysis/workingAnalysis';
 import { studyTheory } from './analysis/studyTheory';
 import { openTheorySettings } from './analysis/theorySettingsDialog';
 import {
@@ -56,7 +69,6 @@ import {
   UnifiedEvaluationHistory,
 } from './analysis/evaluationHistory';
 import { SessionAnalysisStore, isSessionGameId } from './analysis/sessionAnalysisStore';
-import { transferSessionAnalysis } from './analysis/sessionTransfer';
 import {
   sessionGameId,
   UnsavedSessionRegistry,
@@ -99,6 +111,7 @@ import {
   hashCapMb,
   hashSliderValues,
   loadExpandedLines,
+  movetimeLabel,
   saveExpandedLines,
   threadsMax,
   type SystemLimits,
@@ -231,15 +244,25 @@ let currentPolicy: AnalysisPolicy = {
 let currentHistory = new UnifiedEvaluationHistory();
 const mistakeNavigator = new MistakeNavigator();
 let pipelineRunning = false;
-const liveDatasets = new Map<string, Promise<string>>();
+const workingAnalysis = new WorkingAnalysisOverlay();
+const analysisPolicies = new Map<string, AnalysisPolicy>();
+let activeAnalysisRevision: ReturnType<typeof revisionFromMainline> | undefined;
+let activeAnalysisMainline: ReturnType<typeof mainlineFromTree> | undefined;
 const sessionAnalysis = new SessionAnalysisStore();
 const unsavedSessions = new UnsavedSessionRegistry();
 let currentUnsavedSessionId: string | undefined;
 let lastLiveKey: string | undefined;
 let lastEngineState: ClientState | undefined;
-const liveFens = new Map<string, string>();
-const pendingLiveByGame = new Map<string, EvaluationCheckpoint[]>();
 const derivedAnalysis = new DerivedGameAnalysisService();
+/** Profile of the stored analysis being displayed. Undefined means the current
+ *  working/session engine, so Live and saved-analysis views never mix. */
+let displayAnalysisProfile: EngineProfile | undefined;
+/** `undefined` chooses the newest stored analysis on load; `null` explicitly
+ *  selects working results; a string selects that stored analysis. */
+let selectedAnalysisId: string | null | undefined;
+let savedAnalyses: AnalysisDataset[] = [];
+let loadedRevisionKey: string | undefined;
+let savedHistorySeq = 0;
 
 // ---------------------------------------------------------------- engine
 // Local Stockfish, owned by the Rust side; the client just marshals gens,
@@ -317,6 +340,60 @@ const builtinSessionProfile = (): EngineProfile => {
  * registry-backed engine itself. */
 const sessionProfile = (): EngineProfile => selectedProfile ?? builtinSessionProfile();
 
+/** Engine profile whose data the graph and performance panel display. A
+ *  selected stored analysis owns the display, so Live results from a different
+ *  installed engine can never be mixed into that graph. */
+const displayProfile = (): EngineProfile => displayAnalysisProfile ?? sessionProfile();
+
+const profileForAnalysis = (engineProfileId: string): EngineProfile => {
+  const known =
+    profiles.find(item => item.id === engineProfileId) ??
+    (selectedProfile?.id === engineProfileId ? selectedProfile : undefined);
+  if (known) return known;
+  return {
+    id: engineProfileId,
+    engineId: engineProfileId,
+    engineName: engineProfileId,
+    engineVersion: null,
+    engineType: 'custom',
+    executableRef: '',
+    backend: null,
+    networkIdentity: null,
+    networkPath: null,
+    options: {},
+    fingerprint: engineProfileId,
+    metadata: null,
+    availabilityStatus: 'unknown',
+    availabilityDetail: null,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+};
+
+const analysisPolicyLabel = (policy: AnalysisPolicy): string => {
+  if (policy.requestedTimeMs) return movetimeLabel(policy.requestedTimeMs);
+  if (policy.requestedDepth) return `depth ${policy.requestedDepth}`;
+  if (policy.requestedNodes) return `${policy.requestedNodes} nodes`;
+  if (policy.minDepth) return `min depth ${policy.minDepth}`;
+  return policy.name;
+};
+
+const analysisOptionLabel = (analysis: AnalysisDataset): string => {
+  const profile = profileForAnalysis(analysis.engineProfileId);
+  const engine = profile.engineVersion
+    ? `${profile.engineName} ${profile.engineVersion}`
+    : profile.engineName;
+  return `${engine} · ${analysisPolicyLabel(analysis.policy)}`;
+};
+
+const refreshAnalysisOptions = (): void => {
+  const options: SavedAnalysisOption[] = savedAnalyses.map(analysis => ({
+    id: analysis.id,
+    label: analysisOptionLabel(analysis),
+  }));
+  gameAnalysisView?.setAnalysisOptions(options, selectedAnalysisId ?? '');
+};
+
 /** Give the built-in engine a real database profile. Without this its analysis
  *  would only exist in RAM (built-in ids are deliberately not DB ids), so
  *  reopening a game could never restore its evaluations. The fingerprint is
@@ -389,17 +466,18 @@ const policyForTime = (movetimeMs: number): AnalysisPolicy => ({
 
 const unifiedAnalysis = (): { derived: DerivedAnalysis; states: GraphPositionState[] } => {
   const mainline = mainlineFromTree(app.tree.root);
-  const profile = sessionProfile();
+  const profile = displayProfile();
+  const visible = currentHistory.visibleMap(profile.id);
   const derived = derivedAnalysis.calculate(
     mainline,
     profile,
     currentPolicy,
-    currentHistory.visibleMap(),
+    visible,
     { includeProvisional: true },
   );
   const states = mainline.positions.map(position => ({
     ply: position.ply,
-    state: currentHistory.state(position.positionKey, currentPolicy),
+    state: currentHistory.state(position.positionKey, currentPolicy, profile.id),
   }));
   return { derived, states };
 };
@@ -428,23 +506,116 @@ const refreshAnalyzeAvailability = (): void => {
   gameAnalysisView?.setAnalyzeAvailability(!reason, reason);
 };
 
+const applyWorkingDisplay = (revisionKey: string): void => {
+  currentHistory.clearPersisted();
+  const profile = sessionProfile();
+  currentHistory.mergePersisted(
+    workingAnalysis.displayCheckpoints(revisionKey, profile.id),
+  );
+};
+
 const loadSavedHistory = async (): Promise<void> => {
+  const request = ++savedHistorySeq;
+  if (!app) return;
+  if (!currentGameId) {
+    savedAnalyses = [];
+    selectedAnalysisId = undefined;
+    displayAnalysisProfile = undefined;
+    refreshAnalysisOptions();
+    return;
+  }
   const gameId = currentGameId;
-  const profile = selectedProfile;
-  if (!app || !gameId || !profile) return;
   const root = app.tree.root;
-  const keys = [...new Set(mainlineFromTree(root).positions.map(position => position.positionKey))];
-  if (keys.length === 0) return;
+  const mainline = mainlineFromTree(root);
+  const revision = revisionFromMainline(mainline);
+  const revisionKey = revisionKeyOf(revision);
+  loadedRevisionKey = revisionKey;
+  const stale = (): boolean =>
+    request !== savedHistorySeq ||
+    currentGameId !== gameId ||
+    app.tree.root !== root ||
+    revisionKeyOf(revisionFromMainline(mainlineFromTree(root))) !== revisionKey;
   try {
-    const checkpoints = await positionEvaluationRepository.bestForGameBatch(
-      gameId,
-      profile.id,
-      keys,
+    const bundle = await occurrenceAnalysisRepository.loadGame(gameId);
+    if (stale()) return;
+    const occurrenceAnalyses = bundle.analyses.filter(
+      analysis => analysis.identityModel === 'occurrence',
     );
-    if (currentGameId !== gameId || selectedProfile?.id !== profile.id || app.tree.root !== root) {
+
+    if (occurrenceAnalyses.length === 0) {
+      // Legacy position-keyed fallback for games saved before occurrence
+      // persistence existed. It is only consulted when the game has no
+      // occurrence analyses at all, so the identity models cannot be mixed.
+      savedAnalyses = [];
+      selectedAnalysisId = null;
+      displayAnalysisProfile = undefined;
+      refreshAnalysisOptions();
+      const profile = sessionProfile();
+      const keys = [...new Set(mainline.positions.map(position => position.positionKey))];
+      currentHistory.clearPersisted();
+      if (keys.length === 0) {
+        renderUnified();
+        return;
+      }
+      const checkpoints = await positionEvaluationRepository.bestForGameBatch(
+        gameId,
+        profile.id,
+        keys,
+      );
+      if (stale()) return;
+      currentHistory.mergePersisted(checkpoints);
+      renderUnified();
       return;
     }
-    currentHistory.mergePersisted(checkpoints);
+
+    // The occurrence model owns this game. Offer only analyses belonging to
+    // this exact revision, including analyses from other installed engines.
+    const storedRevision = bundle.revisions.find(item =>
+      sameRevision({ startFen: item.startFen, moves: item.moves }, revision),
+    );
+    const choices = analysesForRevision(occurrenceAnalyses, storedRevision?.id);
+    savedAnalyses = choices;
+
+    // `null` is an explicit request for working results; `undefined` picks
+    // the newest stored analysis once one exists.
+    if (selectedAnalysisId === null) {
+      displayAnalysisProfile = undefined;
+      refreshAnalysisOptions();
+      applyWorkingDisplay(revisionKey);
+      renderUnified();
+      return;
+    }
+
+    const chosen =
+      choices.find(analysis => analysis.id === selectedAnalysisId) ?? choices[0];
+    if (!chosen) {
+      selectedAnalysisId = null;
+      displayAnalysisProfile = undefined;
+      refreshAnalysisOptions();
+      applyWorkingDisplay(revisionKey);
+      renderUnified();
+      return;
+    }
+
+    selectedAnalysisId = chosen.id;
+    displayAnalysisProfile = profileForAnalysis(chosen.engineProfileId);
+    refreshAnalysisOptions();
+
+    const loaded = await occurrenceAnalysisRepository.loadSelected(chosen.id);
+    if (stale()) return;
+    if (
+      !loaded.revision ||
+      !sameRevision(
+        { startFen: loaded.revision.startFen, moves: loaded.revision.moves },
+        revision,
+      )
+    ) {
+      return;
+    }
+    const working = workingCheckpointsFromSelected(loaded, gameId);
+    currentHistory.clearPersisted();
+    currentHistory.mergePersisted(working.map(toEvaluationCheckpoint));
+    workingAnalysis.replacePersisted(revisionKey, chosen.engineProfileId, working);
     renderUnified();
   } catch (error) {
     console.error('Could not load saved analysis history', error);
@@ -456,6 +627,9 @@ const resetAnalysisSession = (): void => {
   lastAnalysedFen = undefined;
   lastLiveKey = undefined;
   lastEngineState = engine.getState();
+  loadedRevisionKey = revisionKeyOf(
+    revisionFromMainline(mainlineFromTree(app.tree.root)),
+  );
   if (currentGameId && !isBuiltinEngineProfileId(sessionProfile().id)) {
     currentHistory = new UnifiedEvaluationHistory();
   } else {
@@ -466,75 +640,104 @@ const resetAnalysisSession = (): void => {
   void loadSavedHistory();
 };
 
-const persistLiveCheckpoint = async (
-  checkpoint: EvaluationCheckpoint,
-  gameId = currentGameId,
-  profile = selectedProfile,
-): Promise<void> => {
-  if (!gameId || !profile) return;
-  const fen = liveFens.get(checkpoint.positionKey);
-  if (!fen) return;
-  const key = `${gameId}|${profile.id}`;
+/** User choice in the saved-analysis selector. An empty id means working
+ *  results for the live engine rather than any stored analysis. */
+const selectStoredAnalysis = (analysisId: string): void => {
+  selectedAnalysisId = analysisId ? analysisId : null;
+  void loadSavedHistory();
+};
+
+/**
+ * Record a Live result against every main-line occurrence with this position.
+ * A position reached only through a sideline has no main-line ply and stays in
+ * the graph alone, so it can never be persisted with the game analysis.
+ */
+const recordWorkingLive = (state: ClientState, completed: boolean): void => {
+  if (!app || !state.fen || !state.eval) return;
+  const profile = sessionProfile();
+  const pv = state.eval.pvs[0];
+  if (!pv) return;
+  const cp = 'cp' in pv.score ? pv.score.cp : null;
+  const mate = 'mate' in pv.score ? pv.score.mate : null;
+  if (cp === null && mate === null) return;
+
+  let positionKey: string;
   try {
-    let dataset = liveDatasets.get(key);
-    if (!dataset) {
-      dataset = analysisDatasetRepository
-        .create({
-          gameId,
-          engineProfileId: profile.id,
-          policy: { name: 'custom' },
-          label: 'Live analysis',
-        })
-        .then(created => created.id)
-        .catch(error => {
-          liveDatasets.delete(key);
-          throw error;
-        });
-      liveDatasets.set(key, dataset);
-    }
-    const saved = await positionEvaluationRepository.saveCheckpoint({
-      analysisId: await dataset,
-      positionKey: checkpoint.positionKey,
-      fen,
-      cp: checkpoint.cp,
-      mate: checkpoint.mate,
-      depth: checkpoint.depth,
-      selDepth: checkpoint.selDepth,
-      nodes: checkpoint.nodes,
-      timeMs: checkpoint.timeMs,
-      multipv: checkpoint.multipv,
-      pv: checkpoint.pv,
-      searchCompleted: checkpoint.searchCompleted,
-    });
-    if (currentGameId === gameId && selectedProfile?.id === profile.id) {
-      currentHistory.mergePersisted([saved]);
-      renderUnified();
-    }
-  } catch (error) {
-    console.error('Could not persist live evaluation', error);
+    positionKey = positionKeyFromFen(state.fen);
+  } catch {
+    return;
+  }
+  const mainline = mainlineFromTree(app.tree.root);
+  const revision = revisionFromMainline(mainline);
+  const revisionKey = revisionKeyOf(revision);
+  const gameId = currentGameId ?? analysisTargetId(profile);
+  for (const occurrence of mainline.positions) {
+    if (occurrence.positionKey !== positionKey) continue;
+    const input: WorkingCheckpointInput = {
+      gameId,
+      revisionKey,
+      engineProfileId: profile.id,
+      ply: occurrence.ply,
+      fen: state.fen,
+      positionKey,
+      cp,
+      mate,
+      depth: state.eval.depth,
+      nodes: state.eval.nodes,
+      timeMs: state.eval.millis,
+      pv: pv.moves,
+      searchCompleted: completed,
+    };
+    workingAnalysis.recordLive(input);
   }
 };
 
-/** Persist the current RAM session into the existing M4 tables. Errors
- *  propagate so saveGameFromTree leaves the session intact. */
-const promoteSessionAnalysis = async (
-  targetGameId: string,
-  profile: EngineProfile,
-): Promise<number> => {
-  const fenByKey = new Map<string, string>();
-  for (const position of mainlineFromTree(app.tree.root).positions) {
-    fenByKey.set(position.positionKey, position.fen);
+/** Record one accepted completed position from the button analysis pipeline. */
+const recordWorkingEvaluation = (event: {
+  gameId: string;
+  engineProfileId: string;
+  ply: number;
+  positionKey: string;
+  evaluation: {
+    cp: number | null;
+    mate: number | null;
+    depth: number;
+    selDepth: number | null;
+    nodes: number | null;
+    timeMs: number | null;
+    multipv: number;
+    pv: string[];
+    searchCompleted: boolean;
+    acceptance: string;
+    isAccepted: boolean;
+  };
+}): void => {
+  const evaluation = event.evaluation;
+  if (
+    !evaluation.searchCompleted ||
+    !evaluation.isAccepted ||
+    evaluation.acceptance === 'rejected'
+  ) {
+    return;
   }
-  for (const [key, fen] of liveFens) {
-    if (!fenByKey.has(key)) fenByKey.set(key, fen);
-  }
-  return transferSessionAnalysis(sessionAnalysis, {
-    sourceGameId: analysisTargetId(),
-    targetGameId,
-    profile,
-    fenByKey,
-    datasets: analysisDatasetRepository,
-    evaluations: positionEvaluationRepository,
+  const position = activeAnalysisMainline?.positions.find(item => item.ply === event.ply);
+  if (!position || !activeAnalysisRevision) return;
+  workingAnalysis.recordCompleted({
+    gameId: event.gameId,
+    revisionKey: revisionKeyOf(activeAnalysisRevision),
+    engineProfileId: event.engineProfileId,
+    ply: event.ply,
+    fen: position.fen,
+    positionKey: event.positionKey,
+    cp: evaluation.cp,
+    mate: evaluation.mate,
+    depth: evaluation.depth,
+    selDepth: evaluation.selDepth,
+    nodes: evaluation.nodes,
+    timeMs: evaluation.timeMs,
+    multipv: evaluation.multipv,
+    pv: evaluation.pv,
+    searchCompleted: true,
   });
 };
 
@@ -563,9 +766,8 @@ const recordLiveCompletion = (state: ClientState): void => {
     timeMs: state.eval.millis,
     pv: pv.moves,
   });
-  liveFens.set(positionKey, state.fen);
   currentHistory.recordLive(checkpoint);
-  if (currentGameId && selectedProfile) void persistLiveCheckpoint(checkpoint);
+  recordWorkingLive(state, true);
   renderUnified();
 };
 
@@ -582,7 +784,6 @@ const recordLiveProvisional = (state: ClientState): boolean => {
   const cp = 'cp' in pv.score ? pv.score.cp : null;
   const mate = 'mate' in pv.score ? pv.score.mate : null;
   if (cp === null && mate === null) return false;
-  liveFens.set(positionKey, state.fen);
   currentHistory.recordProvisional(
     liveCheckpoint({
       gameId: analysisTargetId(),
@@ -598,6 +799,7 @@ const recordLiveProvisional = (state: ClientState): boolean => {
       searchCompleted: false,
     }),
   );
+  recordWorkingLive(state, false);
   return true;
 };
 
@@ -625,12 +827,13 @@ function handleLiveEngineState(state: ClientState): void {
 
   if (completed && previous) recordLiveCompletion(previous);
 
+  const profileId = sessionProfile().id;
   if (currentKey && lastLiveKey && currentKey !== lastLiveKey) {
-    currentHistory.setRunning(lastLiveKey, false);
+    currentHistory.setRunning(lastLiveKey, false, profileId);
   }
   if (currentKey) {
     const running = state.status === 'computing' || state.status === 'starting';
-    currentHistory.setRunning(currentKey, running);
+    currentHistory.setRunning(currentKey, running, profileId);
     if (running) {
       lastLiveKey = currentKey;
       if (recordLiveProvisional(state)) renderUnified();
@@ -639,7 +842,7 @@ function handleLiveEngineState(state: ClientState): void {
       renderUnified();
     }
   } else if (lastLiveKey) {
-    currentHistory.setRunning(lastLiveKey, false);
+    currentHistory.setRunning(lastLiveKey, false, profileId);
     lastLiveKey = undefined;
     renderUnified();
   }
@@ -657,11 +860,11 @@ const adoptLiveState = (state: ClientState): void => {
     return;
   }
   if (state.status === 'computing' || state.status === 'starting') {
-    currentHistory.setRunning(positionKey, true);
+    currentHistory.setRunning(positionKey, true, sessionProfile().id);
     lastLiveKey = positionKey;
     if (recordLiveProvisional(state)) renderUnified();
   } else {
-    currentHistory.setRunning(positionKey, false);
+    currentHistory.setRunning(positionKey, false, sessionProfile().id);
     lastLiveKey = undefined;
     recordLiveCompletion(state);
   }
@@ -669,9 +872,13 @@ const adoptLiveState = (state: ClientState): void => {
 
 const finishGameAnalysis = async (errorText?: string): Promise<void> => {
   pipelineRunning = false;
+  activeAnalysisRevision = undefined;
+  activeAnalysisMainline = undefined;
   gameAnalysisView?.setRunning(false);
   if (errorText) errorEl.textContent = errorText;
-  await loadSavedHistory();
+  // Keep the just-completed working results visible. Reloading the saved
+  // history here would discard unsaved Live/button improvements; only an
+  // explicit save turns them into a persisted analysis.
   renderUnified();
   // Full-game analysis temporarily leases the engine process. Resume normal
   // engine tracing whenever the engine was on; Live only decides whether the
@@ -695,10 +902,21 @@ const startGameAnalysis = (movetimeMs: number): void => {
   const profile = sessionProfile();
   const policy = currentPolicy;
   const mainline = mainlineFromTree(app.tree.root);
+  const revision = revisionFromMainline(mainline);
+  const revisionKey = revisionKeyOf(revision);
   const gameId = analysisTargetId(profile);
+  activeAnalysisRevision = revision;
+  activeAnalysisMainline = mainline;
+  analysisPolicies.set(profile.id, policy);
   if (isSessionGameId(gameId)) {
     currentHistory = sessionAnalysis.historyFor(gameId);
   }
+  // Starting a run switches the display to working results for this engine;
+  // it must not keep showing a different stored analysis while evaluating.
+  selectedAnalysisId = null;
+  displayAnalysisProfile = undefined;
+  applyWorkingDisplay(revisionKey);
+  refreshAnalysisOptions();
   pipelineRunning = true;
   currentHistory.clearRunning();
   lastLiveKey = undefined;
@@ -713,6 +931,8 @@ const startGameAnalysis = (movetimeMs: number): void => {
       engineProfileId: profile.id,
       policy,
       mainline,
+      reuse: positionKey =>
+        workingAnalysis.acceptedAtPosition(revisionKey, profile.id, positionKey),
     })
     .then(
       async result => {
@@ -748,6 +968,20 @@ const setLiveEnabled = (enabled: boolean): void => {
   liveEnabled = enabled;
   gameAnalysisView?.setLiveEnabled(enabled);
   if (enabled) {
+    // Live feeds the working analysis. If a stored analysis from another
+    // engine is on display, switch to working data so the live graph is
+    // actually visible; the stored analysis remains untouched.
+    if (displayAnalysisProfile) {
+      const revisionKey = revisionKeyOf(
+        revisionFromMainline(mainlineFromTree(app.tree.root)),
+      );
+      selectedAnalysisId = null;
+      displayAnalysisProfile = undefined;
+      currentHistory.clearPersisted();
+      applyWorkingDisplay(revisionKey);
+      refreshAnalysisOptions();
+      renderUnified();
+    }
     if (!pipelineRunning) {
       const state = engine.getState();
       if (state.enabled && state.fen === app.node.fen && state.eval) {
@@ -846,7 +1080,26 @@ const redraw = (): void => {
     analysisRoot = app.tree.root;
     mistakeNavigator.reset();
     if (pipelineRunning) cancelGameAnalysis();
+    // A different tree is a different game/revision. Drop working results
+    // (saved occurrence data is untouched) before loading this tree's saved
+    // history through the occurrence repository.
+    selectedAnalysisId = undefined;
+    displayAnalysisProfile = undefined;
+    workingAnalysis.clear();
     resetAnalysisSession();
+  } else if (currentGameId) {
+    // Editing the main line creates a new occurrence revision. Stored analyses
+    // from the previous revision are not compatible; reload for this exact
+    // move order (restoring the old sequence reloads its own analyses).
+    const revisionKey = revisionKeyOf(
+      revisionFromMainline(mainlineFromTree(app.tree.root)),
+    );
+    if (loadedRevisionKey !== undefined && revisionKey !== loadedRevisionKey) {
+      selectedAnalysisId = undefined;
+      displayAnalysisProfile = undefined;
+      currentHistory.clearPersisted();
+      void loadSavedHistory();
+    }
   }
   const unified = unifiedAnalysis();
   syncGameHeader();
@@ -962,6 +1215,7 @@ gameAnalysisView = initGameAnalysisView(gameAnalysisEl, {
     renderUnified();
   },
   onLiveChange: enabled => setLiveEnabled(enabled),
+  onAnalysisChange: analysisId => selectStoredAnalysis(analysisId),
   onNavigateMistake: (judgement, color) => navigateToMistake(judgement, color),
 });
 renderUnified();
@@ -1333,13 +1587,6 @@ const selectEngine = async (engineId: string): Promise<void> => {
   const profileChanged = previousId !== sessionProfile().id;
   if (profileChanged) resetAnalysisSession();
 
-  const pending = currentGameId ? pendingLiveByGame.get(currentGameId) : undefined;
-  if (currentGameId && selectedProfile && pending) {
-    pendingLiveByGame.delete(currentGameId);
-    for (const checkpoint of pending) {
-      void persistLiveCheckpoint(checkpoint, currentGameId, selectedProfile);
-    }
-  }
   if (!pipelineRunning && (profileChanged || settingsChanged)) {
     analyseCurrent(true);
   }
@@ -1425,8 +1672,7 @@ void onAnalysisEvent(event => {
       gameAnalysisView?.setProgress(0, event.totalPositions);
       break;
     case 'position-started':
-      liveFens.set(event.positionKey, event.fen);
-      currentHistory.setRunning(event.positionKey, true);
+      currentHistory.setRunning(event.positionKey, true, event.engineProfileId);
       renderUnified();
       break;
     case 'evaluation-updated': {
@@ -1456,12 +1702,13 @@ void onAnalysisEvent(event => {
           createdAt: Date.now(),
         },
       ]);
-      currentHistory.setRunning(event.positionKey, false);
+      recordWorkingEvaluation(event);
+      currentHistory.setRunning(event.positionKey, false, event.engineProfileId);
       renderUnified();
       break;
     }
     case 'position-completed':
-      currentHistory.setRunning(event.positionKey, false);
+      currentHistory.setRunning(event.positionKey, false, event.engineProfileId);
       renderUnified();
       break;
     case 'progress-updated':
@@ -2005,6 +2252,39 @@ const withPgnHeaders = (pgn: string, patch: Record<string, string>): string => {
   return `${lines.join('\n')}\n\n${body}`;
 };
 
+/** Give a built-in engine result a stable database identity at explicit save
+ *  time. Normal startup already registers the selected built-in, so this is a
+ *  safety net rather than a second registration per run. */
+const registerBuiltinWorkingProfile = async (
+  builtinId: string,
+): Promise<EngineProfile | undefined> => {
+  if (!isBuiltinEngineProfileId(builtinId)) return undefined;
+  const engineId = builtinId.slice(BUILTIN_PROFILE_PREFIX.length);
+  const def = ENGINE_REGISTRY.find(item => item.id === engineId);
+  if (!def || engine.getState().settings.engineId !== def.id) return undefined;
+  return ensurePersistentProfile();
+};
+
+/** Remap pending built-in results to their registered identity before saving.
+ *  Returns the built-in ids that could not be resolved (never silently
+ *  persisted under an unknown profile). */
+const persistBuiltinWorkingProfiles = async (revisionKey: string): Promise<string[]> => {
+  const unresolved: string[] = [];
+  for (const builtinId of workingAnalysis
+    .pendingEngines(revisionKey)
+    .filter(isBuiltinEngineProfileId)) {
+    const profile = await registerBuiltinWorkingProfile(builtinId);
+    if (!profile) {
+      unresolved.push(builtinId);
+      continue;
+    }
+    workingAnalysis.remapEngineProfile(revisionKey, builtinId, profile.id);
+    const policy = analysisPolicies.get(builtinId);
+    if (policy) analysisPolicies.set(profile.id, policy);
+  }
+  return unresolved;
+};
+
 const saveGameFromTree = async (): Promise<void> => {
   if (pipelineRunning) {
     errorEl.textContent = 'Cancel the running analysis before saving this game.';
@@ -2039,11 +2319,12 @@ const saveGameFromTree = async (): Promise<void> => {
     ...(values.whiteElo ? { WhiteElo: String(values.whiteElo) } : {}),
     ...(values.blackElo ? { BlackElo: String(values.blackElo) } : {}),
   });
-  const live = currentHistory.liveCheckpoints();
-  const profile = selectedProfile;
-  const wasUnsaved = !currentGameId;
-  const created = await library.createGame(
-    {
+  const mainline = mainlineFromTree(app.tree.root);
+  const revisionKey = revisionKeyOf(revisionFromMainline(mainline));
+  const unresolvedBuiltins = await persistBuiltinWorkingProfiles(revisionKey);
+  const input = buildOccurrenceSaveInput({
+    gameId: currentGameId ?? null,
+    game: {
       whiteName: values.whiteName || null,
       blackName: values.blackName || null,
       whiteElo: values.whiteElo,
@@ -2054,39 +2335,30 @@ const saveGameFromTree = async (): Promise<void> => {
       comments: values.comments || null,
       pgn,
     },
-    null,
-    {
-      providerId: values.providerId,
-      collectionIds: values.collectionIds,
-    },
-  );
-  try {
-    if (profile && wasUnsaved) {
-      await promoteSessionAnalysis(created.id, profile);
-    }
-  } catch (error) {
-    // Keep the RAM session authoritative. Removing the just-created empty
-    // game makes a retry clean; if cleanup fails, duplicate checkpoints are
-    // still avoided by the per-position accepted-depth check.
-    try {
-      await library.deleteGame(created.id);
-    } catch (cleanupError) {
-      console.error('Could not clean up failed save target', cleanupError);
-    }
-    throw error;
+    providerId: values.providerId,
+    collectionIds: values.collectionIds,
+    mainline,
+    overlay: workingAnalysis,
+    defaultPolicy: currentPolicy,
+    policies: analysisPolicies,
+    label: 'Analysis',
+  });
+  if (unresolvedBuiltins.length > 0) {
+    input.analyses = (input.analyses ?? []).filter(
+      analysis => !isBuiltinEngineProfileId(analysis.engineProfileId),
+    );
+    showAppMessage(
+      'Some built-in engine results could not be registered and were not saved.',
+      'error',
+    );
   }
-  currentGameId = created.id;
-  if (profile) {
-    resetAnalysisSession();
-    if (!wasUnsaved) {
-      for (const checkpoint of live) {
-        void persistLiveCheckpoint(checkpoint, created.id, profile);
-      }
-    }
-  } else {
-    if (live.length > 0) pendingLiveByGame.set(created.id, live);
-    refreshAnalyzeAvailability();
-  }
+  const saved = await occurrenceAnalysisRepository.save(input);
+  currentGameId = saved.game.id;
+  workingAnalysis.markRevisionPersisted(revisionKey);
+  // Let the next load choose the analysis that was just created.
+  selectedAnalysisId = undefined;
+  displayAnalysisProfile = undefined;
+  resetAnalysisSession();
   redraw();
   flashSaveLabel();
   void gamesView.refresh();

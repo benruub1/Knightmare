@@ -55,6 +55,7 @@ mod folders;
 pub(crate) mod game_sources;
 mod library_tree;
 mod migrate;
+pub(crate) mod occurrence_analyses;
 pub(crate) mod online_accounts;
 pub(crate) mod players;
 mod position_evaluations;
@@ -1868,6 +1869,40 @@ pub fn db_analysis_dataset_delete(state: DbHandle, id: String) -> Result<(), Str
     state.with(|conn| analysis_datasets::delete(conn, &id))
 }
 
+// ------------------------------------------------- occurrence-based analyses
+
+#[tauri::command]
+pub fn db_game_analysis_save(
+    state: DbHandle,
+    input: GameAnalysisSaveInput,
+) -> Result<GameAnalysisSaveResult, String> {
+    state.with(|conn| occurrence_analyses::save_game_with_analyses(conn, &input))
+}
+
+#[tauri::command]
+pub fn db_game_analyses_load(
+    state: DbHandle,
+    game_id: String,
+) -> Result<GameAnalysesBundle, String> {
+    state.with(|conn| occurrence_analyses::load_game_analyses(conn, &game_id))
+}
+
+#[tauri::command]
+pub fn db_game_analysis_load(
+    state: DbHandle,
+    analysis_id: String,
+) -> Result<SelectedGameAnalysis, String> {
+    state.with(|conn| occurrence_analyses::load_selected_analysis(conn, &analysis_id))
+}
+
+#[tauri::command]
+pub fn db_game_analysis_reusable_prefix(
+    state: DbHandle,
+    input: ReusablePrefixInput,
+) -> Result<ReusableAnalysisPrefix, String> {
+    state.with(|conn| occurrence_analyses::reusable_prefix(conn, &input))
+}
+
 // ----------------------------------------------------- position evaluations
 
 #[tauri::command]
@@ -2217,6 +2252,7 @@ mod tests {
             ".backup-v13",
             ".backup-v14",
             ".backup-v15",
+            ".backup-v16",
         ] {
             let mut os = path.as_os_str().to_owned();
             os.push(suffix);
@@ -3145,7 +3181,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                15
+                16
             );
         }
         cleanup(&path);
@@ -3171,11 +3207,11 @@ mod tests {
             let conn = Connection::open(&path).expect("reopen");
             conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
             conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
-            migrate::run_app_migrations(&conn, &path).expect("v15");
+            migrate::run_app_migrations(&conn, &path).expect("v16");
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                15
+                16
             );
             let count: i64 = conn
                 .query_row("SELECT COUNT(*) FROM engines", [], |row| row.get(0))

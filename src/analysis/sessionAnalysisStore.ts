@@ -103,7 +103,7 @@ export class SessionAnalysisStore {
     engineProfileId: string,
     positionKey: string,
   ): EvaluationCheckpoint | null {
-    const checkpoint = this.historyFor(gameId).best(positionKey);
+    const checkpoint = this.historyFor(gameId).best(positionKey, engineProfileId);
     if (!checkpoint || checkpoint.engineProfileId !== engineProfileId) return null;
     return checkpoint;
   }

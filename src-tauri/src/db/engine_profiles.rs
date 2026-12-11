@@ -70,6 +70,33 @@ fn normalize_options(
     Ok(out)
 }
 
+fn is_resource_option(key: &str) -> bool {
+    matches!(
+        key,
+        "threads"
+            | "threadcount"
+            | "hash"
+            | "hashsize"
+            | "memory"
+            | "memorymb"
+            | "ram"
+            | "ramsize"
+            | "cpucores"
+            | "cores"
+    )
+}
+
+/// Options that can materially change which analysis identity owns a result.
+/// Threads/hash and other resource settings are deliberately excluded: they
+/// tune how a search runs, not which installed engine produced it.
+fn identity_options(options: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    options
+        .iter()
+        .filter(|(key, _)| !is_resource_option(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
 fn normalized_input(mut input: EngineProfileInput) -> Result<EngineProfileInput, String> {
     input.engine_id = input.engine_id.trim().to_string();
     input.engine_name = input.engine_name.trim().to_string();
@@ -115,22 +142,25 @@ fn hash_hex(bytes: &[u8]) -> String {
 pub fn profile_fingerprint(input: &EngineProfileInput) -> Result<String, String> {
     let normalized = normalized_input(input.clone())?;
     let canonical = json!({
-        "version": 1,
+        "version": 2,
         "engineId": normalized.engine_id,
         "engineVersion": normalized.engine_version,
         "engineType": normalized.engine_type.as_str(),
         "executableRef": normalized.executable_ref,
         "backend": normalized.backend,
         "networkIdentity": normalized.network_identity,
-        "options": normalized.options,
+        "options": identity_options(&normalized.options),
     });
     Ok(hash_hex(canonical.to_string().as_bytes()))
 }
 
-/// Hash of the evaluation-affecting options only (used when comparing an
-/// observed running engine with the stored profile).
+/// Hash of the identity-affecting options only (used when comparing an
+/// observed running engine with the stored profile). Resource settings such as
+/// threads and hash are excluded.
 pub fn options_fingerprint(options: &BTreeMap<String, String>) -> Result<String, String> {
-    Ok(options_hash(&normalize_options(options)?))
+    Ok(options_hash(&identity_options(&normalize_options(
+        options,
+    )?)))
 }
 
 fn parse_options(raw: &str) -> Result<BTreeMap<String, String>, String> {
@@ -210,10 +240,24 @@ pub fn get(conn: &Connection, id: &str) -> Result<EngineProfile, String> {
 
 /// Register an explicitly configured engine. Re-registering the same
 /// fingerprint is idempotent and returns the existing stable profile id.
+/// Resource-only changes (threads/hash) update the stored runtime tuning
+/// without changing that identity.
 pub fn register(conn: &Connection, input: &EngineProfileInput) -> Result<EngineProfile, String> {
     let normalized = normalized_input(input.clone())?;
     let fingerprint = profile_fingerprint(&normalized)?;
     if let Some(existing) = get_by_fingerprint(conn, &fingerprint)? {
+        if existing.options != normalized.options {
+            let options_json = serde_json::to_string(&normalized.options)
+                .map_err(|e| format!("cannot serialize engine options: {e}"))?;
+            conn.execute(
+                "UPDATE engine_profiles
+                    SET options_json = ?1, updated_at = ?2
+                  WHERE id = ?3",
+                params![options_json, now_ms(), existing.id],
+            )
+            .map_err(|e| e.to_string())?;
+            return get(conn, &existing.id);
+        }
         return Ok(existing);
     }
     let id = format!("ep_{fingerprint}");
@@ -486,14 +530,22 @@ mod tests {
     #[test]
     fn materially_different_configurations_have_distinct_fingerprints() {
         let base = profile_fingerprint(&input()).unwrap();
+
+        // Resource settings tune a search but do not create a new analysis
+        // identity, even though they are kept on the profile for the runtime.
         let mut threads = input();
         threads.options.insert("threads".into(), "4".into());
-        assert_ne!(base, profile_fingerprint(&threads).unwrap());
+        assert_eq!(base, profile_fingerprint(&threads).unwrap());
+        let mut hash = input();
+        hash.options.insert("hash".into(), "512".into());
+        assert_eq!(base, profile_fingerprint(&hash).unwrap());
 
         let mut version = input();
         version.engine_version = Some("18".into());
         assert_ne!(base, profile_fingerprint(&version).unwrap());
 
+        // Two separately installed custom engines stay independent even when
+        // they share type and version.
         let mut custom_a = input();
         custom_a.engine_type = EngineType::Custom;
         custom_a.engine_id = "custom".into();
@@ -537,6 +589,32 @@ mod tests {
                 .availability_status,
             AvailabilityStatus::Available
         );
+    }
+
+    #[test]
+    fn resource_settings_share_one_registered_profile() {
+        let conn = open_test_db();
+        let mut base = input();
+        base.executable_ref = temp_executable("resources");
+        let first = register(&conn, &base).unwrap();
+        let mut tuned = base.clone();
+        tuned.options = BTreeMap::from([
+            ("Threads".into(), "8".into()),
+            ("Hash".into(), "512".into()),
+        ]);
+        let second = register(&conn, &tuned).unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(list(&conn).unwrap().len(), 1);
+        // Resource tuning is updated on the same identity rather than forking it.
+        assert_eq!(second.options.get("threads").map(String::as_str), Some("8"));
+        assert_eq!(second.options.get("hash").map(String::as_str), Some("512"));
+
+        // A different installed executable with the same engine/version/type
+        // remains a separate analysis identity.
+        let mut other_install = base.clone();
+        other_install.executable_ref = temp_executable("resources-other");
+        let third = register(&conn, &other_install).unwrap();
+        assert_ne!(first.id, third.id);
     }
 
     #[test]
@@ -597,6 +675,23 @@ mod tests {
                 backend: None,
                 network_identity: None,
                 options: BTreeMap::from([("threads".into(), "8".into())]),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            observed.availability_status,
+            AvailabilityStatus::Available,
+            "resource settings do not change analysis identity"
+        );
+
+        let observed = observe(
+            &conn,
+            &profile.id,
+            &EngineObservation {
+                engine_version: item.engine_version.clone(),
+                backend: None,
+                network_identity: None,
+                options: BTreeMap::from([("Skill Level".into(), "20".into())]),
             },
         )
         .unwrap();

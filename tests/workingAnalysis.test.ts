@@ -1,0 +1,463 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { policyFor } from '../src/analysis/analysisPolicy';
+import type { AnalysisDataset } from '../src/analysis/analysisDatasetRepository';
+import { mainlineFromPgn } from '../src/analysis/gameAnalysisSource';
+import {
+  analysesForRevision,
+  buildOccurrenceSaveInput,
+  mergeSelectedOccurrenceAnalysis,
+  revisionFromMainline,
+  revisionKeyOf,
+  sameRevision,
+  WorkingAnalysisOverlay,
+} from '../src/analysis/workingAnalysis';
+import {
+  OccurrenceAnalysisRepository,
+  type OccurrenceCheckpointInput,
+  type OccurrenceEvaluationCheckpoint,
+  type SelectedGameAnalysis,
+} from '../src/analysis/occurrencePersistence';
+import type { AnalysisInvoke } from '../src/analysis/engineProfileRepository';
+import type { GameInput } from '../src/libraryDb';
+
+const PGN = '1. e4 e5 2. Nf3 Nc6';
+const mainline = mainlineFromPgn(PGN);
+const revision = revisionFromMainline(mainline);
+const revisionKey = revisionKeyOf(revision);
+const profileA = 'ep_engine_a';
+const profileB = 'ep_engine_b';
+const gameId = 'game-1';
+
+const working = (
+  ply: number,
+  depth: number,
+  overrides: Partial<ReturnType<typeof base>> = {},
+  engineProfileId = profileA,
+) => ({ ...base(ply, depth, engineProfileId), ...overrides });
+
+const base = (ply: number, depth: number, engineProfileId = profileA) => ({
+  gameId,
+  revisionKey,
+  engineProfileId,
+  ply,
+  fen: mainline.positions.find(position => position.ply === ply)?.fen ?? mainline.positions[0]!.fen,
+  positionKey:
+    mainline.positions.find(position => position.ply === ply)?.positionKey ??
+    mainline.positions[0]!.positionKey,
+  cp: 20,
+  mate: null,
+  depth,
+  selDepth: null,
+  nodes: depth * 100,
+  timeMs: depth * 10,
+  multipv: 1,
+  bestmove: 'e2e4',
+  pv: ['e2e4'],
+  searchCompleted: true,
+  createdAt: depth,
+});
+
+const dataset = (id: string, engineProfileId: string, revisionId: string): AnalysisDataset => ({
+  id,
+  gameId,
+  engineProfileId,
+  label: null,
+  policy: policyFor('standard'),
+  configurationKey: `${id}-config`,
+  status: 'completed',
+  createdAt: 1,
+  updatedAt: 2,
+  completedAt: 2,
+  gameRevisionId: revisionId,
+  identityModel: 'occurrence',
+});
+
+const occurrence = (
+  analysisId: string,
+  engineProfileId: string,
+  ply: number,
+  depth: number,
+  overrides: Partial<OccurrenceEvaluationCheckpoint> = {},
+): OccurrenceEvaluationCheckpoint => ({
+  id: `${analysisId}-${ply}-${depth}`,
+  analysisId,
+  positionId: `position-${ply}`,
+  gameId,
+  engineProfileId,
+  ply,
+  fen: mainline.positions.find(position => position.ply === ply)?.fen ?? '',
+  positionKey:
+    mainline.positions.find(position => position.ply === ply)?.positionKey ?? '',
+  cp: 20,
+  mate: null,
+  perspective: 'white',
+  depth,
+  selDepth: null,
+  nodes: depth * 100,
+  timeMs: depth * 10,
+  multipv: 1,
+  bestmove: 'e2e4',
+  pv: ['e2e4'],
+  searchCompleted: true,
+  acceptance: 'accepted',
+  acceptanceReason: null,
+  reusedFromCheckpointId: null,
+  isLatest: true,
+  isAccepted: true,
+  createdAt: depth,
+  ...overrides,
+});
+
+const selected = (
+  engineProfileId: string,
+  revisionId: string,
+  checkpoints: OccurrenceEvaluationCheckpoint[],
+  id = 'analysis-1',
+): SelectedGameAnalysis => ({
+  analysis: dataset(id, engineProfileId, revisionId),
+  revision: {
+    id: revisionId,
+    gameId,
+    revisionKey: `stored-${revisionId}`,
+    startFen: revision.startFen,
+    moves: revision.moves,
+    createdAt: 1,
+  },
+  checkpoints,
+  legacyCheckpoints: [],
+});
+
+const gameInput = (): GameInput => ({ pgn: '[Event "test"]\n\n1. e4 e5 2. Nf3 Nc6 *' });
+
+const saveInput = (overlay: WorkingAnalysisOverlay, overrides: { gameId?: string | null } = {}) =>
+  buildOccurrenceSaveInput({
+    gameId: overrides.gameId ?? null,
+    game: gameInput(),
+    mainline,
+    overlay,
+    defaultPolicy: policyFor('standard'),
+    policies: new Map([[profileB, { name: 'custom', requestedDepth: 30 }]]),
+  });
+
+test('main-line revision identity uses the exact start position and UCI moves', () => {
+  assert.equal(revision.startFen, mainline.positions[0]!.fen.trim());
+  assert.deepEqual(revision.moves, ['e2e4', 'e7e5', 'g1f3', 'b8c6']);
+  assert.ok(sameRevision(revision, { ...revision }));
+  assert.equal(
+    sameRevision(revision, { ...revision, moves: [...revision.moves.slice(0, 3), 'b8a6'] }),
+    false,
+  );
+});
+
+test('existing completed analysis loads into the overlay and graph history', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  const loaded = mergeSelectedOccurrenceAnalysis(
+    overlay,
+    selected(profileA, 'rev-1', [occurrence('analysis-1', profileA, 0, 24)]),
+    gameId,
+  );
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0]!.depth, 24);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 24);
+  assert.equal(overlay.hasPending(revisionKey), false, 'loaded data is already persisted');
+});
+
+test('live evaluations appear in the working overlay without becoming persisted', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.recordLive(working(0, 12));
+  overlay.recordLive(working(0, 15, { searchCompleted: false, cp: 44 }));
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 12);
+  assert.equal(overlay.bestForDisplay(revisionKey, profileA, 0)?.depth, 15);
+  assert.equal(overlay.checkpointInputs(revisionKey, profileA)[0]!.depth, 12);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA]);
+});
+
+test('shallower live results cannot replace a deeper saved evaluation', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 24)]);
+  overlay.recordLive(working(0, 18, { cp: 99 }));
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 24);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.cp, 20);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), []);
+});
+
+test('a deeper accepted result improves the saved evaluation', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 15)]);
+  overlay.recordCompleted(working(0, 22, { cp: 80 }));
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 22);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.cp, 80);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA]);
+});
+
+test('an equal-depth completed result never silently overwrites an accepted one', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 20, { cp: 20 })]);
+  overlay.recordCompleted(working(0, 20, { cp: 500, nodes: 999999 }));
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.cp, 20);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), []);
+});
+
+test('a persisted equal-depth result resolves an otherwise duplicate working save', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.recordCompleted(working(0, 20, { cp: 20 }));
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA]);
+  overlay.mergePersisted([working(0, 20, { cp: 20 })]);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), []);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.cp, 20);
+});
+
+test('multiple installed engine identities remain independent', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.recordCompleted(working(0, 20, {}, profileA));
+  overlay.recordCompleted(working(0, 30, { cp: 60 }, profileB));
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA, profileB]);
+  assert.equal(overlay.checkpointInputs(revisionKey, profileA)[0]!.depth, 20);
+  assert.equal(overlay.checkpointInputs(revisionKey, profileB)[0]!.depth, 30);
+
+  const input = saveInput(overlay);
+  const analyses = input.analyses ?? [];
+  assert.equal(analyses.length, 2);
+  assert.deepEqual(
+    analyses.map(analysis => analysis.engineProfileId).sort(),
+    [profileA, profileB],
+  );
+  assert.equal(analyses.find(analysis => analysis.engineProfileId === profileB)!.policy.requestedDepth, 30);
+});
+
+test('temporary sidelines are never included in the save payload', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.recordCompleted(working(0, 20));
+  overlay.recordCompleted(working(2, 21));
+  // A caller could record a position outside the main line; the builder still
+  // filters by main-line ply.
+  overlay.recordCompleted(working(99, 40));
+  const input = saveInput(overlay);
+  const analyses = input.analyses ?? [];
+  assert.deepEqual(
+    analyses[0]!.checkpoints!.map((checkpoint: OccurrenceCheckpointInput) => checkpoint.ply),
+    [0, 2],
+  );
+});
+
+test('partial analyses save and load without inventing missing plies', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.recordCompleted(working(0, 20));
+  overlay.recordCompleted(working(2, 22));
+  const input = saveInput(overlay);
+  const analyses = input.analyses ?? [];
+  assert.deepEqual(
+    analyses[0]!.checkpoints!.map((checkpoint: OccurrenceCheckpointInput) => checkpoint.ply),
+    [0, 2],
+  );
+
+  const loaded = new WorkingAnalysisOverlay();
+  mergeSelectedOccurrenceAnalysis(
+    loaded,
+    selected(profileA, 'rev-1', [
+      occurrence('analysis-1', profileA, 0, 20),
+      occurrence('analysis-1', profileA, 2, 22),
+    ]),
+    gameId,
+  );
+  assert.deepEqual(
+    loaded.checkpointInputs(revisionKey, profileA).map(checkpoint => checkpoint.ply),
+    [0, 2],
+  );
+});
+
+test('explicit confirmation saves the working results once and clears pending state', async () => {
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const invoke: AnalysisInvoke = async (command, args) => {
+    calls.push({ command, args });
+    return {
+      game: { id: 'game-1' },
+      revision: { id: 'rev-1' },
+      analyses: [dataset('analysis-1', profileA, 'rev-1')],
+      reusedCheckpoints: 0,
+    };
+  };
+  const repository = new OccurrenceAnalysisRepository(invoke);
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.recordCompleted(working(0, 20, {}, profileA));
+  overlay.recordCompleted(working(0, 26, {}, profileB));
+
+  const input = saveInput(overlay, { gameId: gameId });
+  assert.equal(input.gameId, gameId, 'an existing game keeps its id');
+  await repository.save(input);
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.command, 'db_game_analysis_save');
+  const sent = calls[0]!.args?.input as { gameId: string; analyses: unknown[] };
+  assert.equal(sent.gameId, gameId);
+  assert.equal(sent.analyses.length, 2);
+
+  overlay.markRevisionPersisted(revisionKey);
+  assert.equal(overlay.hasPending(revisionKey), false);
+});
+
+test('discarding working changes never calls the persistence repository', async () => {
+  const calls: string[] = [];
+  const repository = new OccurrenceAnalysisRepository(async command => {
+    calls.push(command);
+    throw new Error('should not be called');
+  });
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 20)]);
+  overlay.recordCompleted(working(0, 25));
+
+  overlay.clearRevision(revisionKey);
+
+  assert.equal(overlay.hasPending(revisionKey), false);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0), undefined);
+  assert.deepEqual(calls, []);
+  assert.ok(repository, 'repository is only used by explicit save');
+});
+
+test('a failed explicit save leaves the working results pending for retry', async () => {
+  const repository = new OccurrenceAnalysisRepository(async () => {
+    throw new Error('database rejected the save');
+  });
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.recordCompleted(working(0, 20));
+  const input = saveInput(overlay);
+
+  await assert.rejects(repository.save(input), /database rejected the save/);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA]);
+  assert.equal(overlay.checkpointInputs(revisionKey, profileA).length, 1);
+});
+
+test('loading one selected analysis never merges another engine or dataset', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  mergeSelectedOccurrenceAnalysis(
+    overlay,
+    selected(
+      profileA,
+      'rev-1',
+      [
+        occurrence('analysis-a', profileA, 0, 20),
+        occurrence('analysis-b', profileB, 0, 40),
+      ],
+      'analysis-a',
+    ),
+    gameId,
+  );
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 20);
+  assert.equal(overlay.acceptedFor(revisionKey, profileB, 0), undefined);
+});
+
+test('stored analyses for one revision are listed independently, newest first', () => {
+  const older = dataset('analysis-old', profileA, 'rev-1');
+  const newer = dataset('analysis-new', profileB, 'rev-1');
+  newer.updatedAt = 50;
+  const otherRevision = dataset('analysis-other', profileA, 'rev-2');
+  const legacy: AnalysisDataset = {
+    ...dataset('legacy', profileA, 'rev-1'),
+    gameRevisionId: null,
+    identityModel: 'legacy',
+  };
+  const choices = analysesForRevision(
+    [older, newer, otherRevision, legacy],
+    'rev-1',
+  );
+  assert.deepEqual(
+    choices.map(choice => choice.id),
+    ['analysis-new', 'analysis-old'],
+  );
+  assert.deepEqual(analysesForRevision([older, newer], undefined), []);
+});
+
+test('switching stored analyses replaces the baseline instead of merging them', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 30), working(2, 20)]);
+  overlay.recordCompleted(working(2, 25, { cp: 75 }));
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA]);
+
+  // A different stored analysis happens to be shallower for ply 0 and does not
+  // contain ply 2. The old baseline must disappear while the unsaved ply 2
+  // improvement remains working data.
+  overlay.replacePersisted(revisionKey, profileA, [working(0, 10, { cp: 5 })]);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 10);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 2)?.depth, 25);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 2)?.cp, 75);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA]);
+});
+
+test('a deeper selected baseline resolves a duplicate working improvement', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 20)]);
+  overlay.recordCompleted(working(0, 25, { cp: 60 }));
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA]);
+
+  overlay.replacePersisted(revisionKey, profileA, [working(0, 30, { cp: 90 })]);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 30);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), []);
+});
+
+test('display values keep working/provisional data separate from saved candidates', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 20)]);
+  overlay.recordLive(working(0, 28, { searchCompleted: false, cp: 88 }));
+
+  const display = overlay.displayCheckpoints(revisionKey, profileA);
+  assert.equal(display[0]?.depth, 28, 'the deeper in-progress snapshot leads the graph');
+  const accepted = overlay.acceptedAtPosition(
+    revisionKey,
+    profileA,
+    mainline.positions[0]!.positionKey,
+  );
+  assert.equal(accepted?.depth, 20, 'persistence/reuse only sees the completed value');
+  assert.equal(overlay.checkpointInputs(revisionKey, profileA)[0]!.depth, 20);
+});
+
+test('an interrupted deeper result never replaces the completed saved value', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 20)]);
+  overlay.recordLive(working(0, 32, { searchCompleted: false, cp: 120 }));
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 20);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), []);
+  assert.equal(overlay.checkpointInputs(revisionKey, profileA)[0]!.depth, 20);
+});
+
+test('a built-in engine result is remapped to its stable registered identity', () => {
+  const builtin = 'builtin:stockfish';
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.recordCompleted(working(0, 20, {}, builtin));
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [builtin]);
+
+  overlay.remapEngineProfile(revisionKey, builtin, profileA);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 20);
+  assert.equal(overlay.acceptedFor(revisionKey, builtin, 0), undefined);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA]);
+  assert.equal(overlay.checkpointInputs(revisionKey, profileA).length, 1);
+});
+
+test('remapping two built-in values onto one identity keeps the deeper result', () => {
+  const builtin = 'builtin:stockfish';
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 24, {}, profileA)]);
+  overlay.recordCompleted(working(0, 30, { cp: 70 }, builtin));
+  overlay.remapEngineProfile(revisionKey, builtin, profileA);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 30);
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [profileA]);
+});
+
+test('editing the move order cannot reuse an analysis from the old revision', () => {
+  const edited = {
+    startFen: revision.startFen,
+    moves: [...revision.moves.slice(0, 3), 'b8a6'],
+  };
+  const editedKey = revisionKeyOf(edited);
+  assert.notEqual(editedKey, revisionKey);
+  assert.equal(sameRevision(revision, edited), false);
+
+  const stored = dataset('analysis-1', profileA, 'rev-1');
+  assert.equal(analysesForRevision([stored], 'rev-1').length, 1);
+  assert.equal(analysesForRevision([stored], 'rev-2').length, 0);
+
+  // Restoring the exact original sequence matches the original revision again.
+  assert.equal(sameRevision(revision, { ...revision, moves: [...revision.moves] }), true);
+  assert.equal(analysesForRevision([stored], 'rev-1')[0]!.id, 'analysis-1');
+});

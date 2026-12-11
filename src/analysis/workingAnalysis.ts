@@ -1,0 +1,559 @@
+// In-memory working overlay for occurrence-based analysis.
+//
+// Nothing here writes to SQLite. Results from the existing Live pipeline and
+// the existing button-triggered pipeline are recorded by game revision, engine
+// profile and main-line ply. Only accepted, completed results are eligible for
+// explicit persistence; provisional Live snapshots stay visible but are never
+// saved. The overlay is keyed by the exact main-line revision so an edited game
+// can never mix evaluations from another move order.
+
+import type { AnalysisPolicy } from './analysisPolicy';
+import type { AnalysisDataset } from './analysisDatasetRepository';
+import type { GameMainline } from './gameAnalysisSource';
+import type { GameInput } from '../libraryDb';
+import type {
+  GameAnalysisSaveInput,
+  NewGameAnalysisInput,
+  OccurrenceCheckpointInput,
+  OccurrenceEvaluationCheckpoint,
+  SelectedGameAnalysis,
+} from './occurrencePersistence';
+import type {
+  CheckpointAcceptance,
+  EvaluationCheckpoint,
+} from './positionEvaluationRepository';
+
+export interface GameRevisionIdentity {
+  startFen: string;
+  moves: string[];
+}
+
+export interface WorkingCheckpoint {
+  gameId: string;
+  revisionKey: string;
+  engineProfileId: string;
+  ply: number;
+  fen: string;
+  positionKey: string;
+  cp: number | null;
+  mate: number | null;
+  depth: number;
+  selDepth: number | null;
+  nodes: number | null;
+  timeMs: number | null;
+  multipv: number;
+  bestmove: string | null;
+  pv: string[];
+  searchCompleted: boolean;
+  createdAt: number;
+}
+
+export type WorkingCheckpointInput = Partial<WorkingCheckpoint> &
+  Pick<
+    WorkingCheckpoint,
+    'gameId' | 'revisionKey' | 'engineProfileId' | 'ply' | 'fen' | 'positionKey' | 'depth'
+  > & { searchCompleted: boolean };
+
+type EntrySource = 'persisted' | 'working';
+
+interface AcceptedEntry extends WorkingCheckpoint {
+  source: EntrySource;
+}
+
+/** Exact revision identity: starting FEN plus ordered main-line UCI moves. */
+export const revisionFromMainline = (mainline: GameMainline): GameRevisionIdentity => ({
+  startFen: (mainline.positions[0]?.fen ?? '').trim(),
+  moves: mainline.moves.map(move => move.uci ?? ''),
+});
+
+export const revisionKeyOf = (revision: GameRevisionIdentity): string =>
+  `${revision.startFen.trim()}\n${revision.moves.join(' ')}`;
+
+export const sameRevision = (
+  left: GameRevisionIdentity,
+  right: GameRevisionIdentity,
+): boolean =>
+  left.startFen.trim() === right.startFen.trim() &&
+  left.moves.length === right.moves.length &&
+  left.moves.every((move, index) => move === right.moves[index]);
+
+const keyOf = (checkpoint: Pick<
+  WorkingCheckpoint,
+  'revisionKey' | 'engineProfileId' | 'ply'
+>): string => `${checkpoint.revisionKey}\u0000${checkpoint.engineProfileId}\u0000${checkpoint.ply}`;
+
+const normalize = (input: WorkingCheckpointInput): WorkingCheckpoint => ({
+  gameId: input.gameId,
+  revisionKey: input.revisionKey,
+  engineProfileId: input.engineProfileId,
+  ply: input.ply,
+  fen: input.fen,
+  positionKey: input.positionKey,
+  cp: input.cp ?? null,
+  mate: input.mate ?? null,
+  depth: input.depth,
+  selDepth: input.selDepth ?? null,
+  nodes: input.nodes ?? null,
+  timeMs: input.timeMs ?? null,
+  multipv: input.multipv ?? 1,
+  bestmove: input.bestmove ?? null,
+  pv: input.pv ?? [],
+  searchCompleted: input.searchCompleted,
+  createdAt: input.createdAt ?? Date.now(),
+});
+
+/**
+ * A completed candidate replaces the current accepted result only when it is
+ * strictly deeper. Equal-depth completed results keep the first accepted value:
+ * neither nodes nor elapsed time alone prove a better result, so there is no
+ * silent equal-depth overwrite. A completed result may replace an interrupted
+ * one because interrupted snapshots live outside the accepted map.
+ */
+const completedIsBetter = (candidate: WorkingCheckpoint, current: WorkingCheckpoint): boolean =>
+  candidate.depth > current.depth;
+
+export class WorkingAnalysisOverlay {
+  /** Best accepted completed result per revision/engine/ply. */
+  private readonly accepted = new Map<string, AcceptedEntry>();
+  /** Last persisted value per revision/engine/ply, used to detect real changes. */
+  private readonly persisted = new Map<string, WorkingCheckpoint>();
+  /** Latest in-progress Live snapshot, kept separate from accepted results. */
+  private readonly provisional = new Map<string, WorkingCheckpoint>();
+  private readonly dirty = new Set<string>();
+
+  /** Merge accepted completed results loaded from persistence. Never marks them dirty. */
+  mergePersisted(checkpoints: Iterable<WorkingCheckpointInput>): void {
+    for (const raw of checkpoints) {
+      const checkpoint = normalize(raw);
+      if (!checkpoint.searchCompleted) continue;
+      const key = keyOf(checkpoint);
+
+      const currentPersisted = this.persisted.get(key);
+      if (!currentPersisted || completedIsBetter(checkpoint, currentPersisted)) {
+        this.persisted.set(key, checkpoint);
+      }
+
+      const current = this.accepted.get(key);
+      if (!current || completedIsBetter(checkpoint, current)) {
+        this.accepted.set(key, { ...checkpoint, source: 'persisted' });
+        // A persisted result at least as deep as the working value resolves
+        // any pending change. A deeper working value remains dirty.
+        this.dirty.delete(key);
+      } else if (checkpoint.depth >= current.depth) {
+        // Equal-depth completed results never overwrite, but the persisted
+        // row now represents the same result, so it is no longer a change.
+        this.dirty.delete(key);
+      }
+    }
+  }
+
+  /** Record a completed or in-progress Live result. */
+  recordLive(input: WorkingCheckpointInput): boolean {
+    if (!input.searchCompleted) {
+      const checkpoint = normalize(input);
+      const key = keyOf(checkpoint);
+      const current = this.provisional.get(key);
+      if (current && checkpoint.depth < current.depth) return false;
+      this.provisional.set(key, checkpoint);
+      return true;
+    }
+    return this.recordCompleted(input);
+  }
+
+  /** Record an accepted completed result from Live or button analysis. */
+  recordCompleted(input: WorkingCheckpointInput): boolean {
+    const checkpoint = normalize(input);
+    if (!checkpoint.searchCompleted) return false;
+    const key = keyOf(checkpoint);
+    const current = this.accepted.get(key);
+    if (current && !completedIsBetter(checkpoint, current)) return false;
+
+    this.accepted.set(key, { ...checkpoint, source: 'working' });
+    const persisted = this.persisted.get(key);
+    if (!persisted || checkpoint.depth > persisted.depth) this.dirty.add(key);
+    else this.dirty.delete(key);
+
+    // A deeper in-progress snapshot may still lead the graph, but once the
+    // accepted result reaches it there is nothing provisional left to show.
+    const provisional = this.provisional.get(key);
+    if (provisional && checkpoint.depth >= provisional.depth) this.provisional.delete(key);
+    return true;
+  }
+
+  acceptedFor(
+    revisionKey: string,
+    engineProfileId: string,
+    ply: number,
+  ): WorkingCheckpoint | undefined {
+    return this.accepted.get(keyOf({ revisionKey, engineProfileId, ply }));
+  }
+
+  /**
+   * Best value for display: a deeper in-progress snapshot may lead an accepted
+   * result, matching the graph's existing provisional behaviour. This is not
+   * the value that persistence uses.
+   */
+  bestForDisplay(
+    revisionKey: string,
+    engineProfileId: string,
+    ply: number,
+  ): WorkingCheckpoint | undefined {
+    const key = keyOf({ revisionKey, engineProfileId, ply });
+    const accepted = this.accepted.get(key);
+    const provisional = this.provisional.get(key);
+    if (provisional && (!accepted || provisional.depth > accepted.depth)) return provisional;
+    return accepted?.searchCompleted ? accepted : undefined;
+  }
+
+  /** Engine profiles that have accepted results not yet represented in storage. */
+  pendingEngines(revisionKey: string): string[] {
+    const engines = new Set<string>();
+    for (const key of this.dirty) {
+      const entry = this.accepted.get(key);
+      if (entry && entry.revisionKey === revisionKey) engines.add(entry.engineProfileId);
+    }
+    return [...engines].sort();
+  }
+
+  hasPending(revisionKey: string): boolean {
+    return this.pendingEngines(revisionKey).length > 0;
+  }
+
+  /**
+   * Every accepted completed result for one engine/revision, sorted by ply.
+   * A new analysis is self-contained instead of containing only the changed
+   * plies, so loading it does not hide the unchanged positions.
+   */
+  checkpointInputs(revisionKey: string, engineProfileId: string): OccurrenceCheckpointInput[] {
+    return [...this.accepted.values()]
+      .filter(
+        entry => entry.revisionKey === revisionKey && entry.engineProfileId === engineProfileId,
+      )
+      .sort((left, right) => left.ply - right.ply)
+      .map(entry => ({
+        ply: entry.ply,
+        fen: entry.fen,
+        positionKey: entry.positionKey,
+        cp: entry.cp,
+        mate: entry.mate,
+        depth: entry.depth,
+        selDepth: entry.selDepth,
+        nodes: entry.nodes,
+        timeMs: entry.timeMs,
+        multipv: entry.multipv,
+        bestmove: entry.bestmove,
+        pv: entry.pv,
+        searchCompleted: true,
+      }));
+  }
+
+  /** After a successful save, treat every current accepted value as persisted. */
+  markRevisionPersisted(revisionKey: string): void {
+    for (const [key, entry] of this.accepted) {
+      if (entry.revisionKey !== revisionKey) continue;
+      this.persisted.set(key, entry);
+      this.dirty.delete(key);
+    }
+  }
+
+  /**
+   * Replace the persisted baseline for one revision/engine with exactly the
+   * selected stored analysis. Working entries are kept: they remain separate
+   * from persisted data and become pending again only when they are deeper than
+   * the new baseline. This is what makes switching between stored analyses safe.
+   */
+  replacePersisted(
+    revisionKey: string,
+    engineProfileId: string,
+    checkpoints: Iterable<WorkingCheckpointInput>,
+  ): void {
+    const belongs = (value: WorkingCheckpoint): boolean =>
+      value.revisionKey === revisionKey && value.engineProfileId === engineProfileId;
+    for (const [key, value] of this.persisted) {
+      if (belongs(value)) this.persisted.delete(key);
+    }
+    for (const [key, value] of this.accepted) {
+      if (belongs(value) && value.source === 'persisted') this.accepted.delete(key);
+    }
+    this.mergePersisted(checkpoints);
+    this.rebuildDirty();
+  }
+
+  /**
+   * Move every result for one revision/engine to another engine identity. Used
+   * when a built-in engine receives its stable database profile at explicit
+   * save time, so its results are persisted under that identity rather than
+   * silently dropped. Colliding values keep the deeper result.
+   */
+  remapEngineProfile(revisionKey: string, fromId: string, toId: string): void {
+    if (fromId === toId) return;
+    const remap = <T extends WorkingCheckpoint>(map: Map<string, T>): void => {
+      for (const [key, value] of [...map]) {
+        if (value.revisionKey !== revisionKey || value.engineProfileId !== fromId) continue;
+        map.delete(key);
+        const next = { ...value, engineProfileId: toId } as T;
+        const nextKey = keyOf(next);
+        const existing = map.get(nextKey);
+        if (!existing || next.depth > existing.depth) map.set(nextKey, next);
+      }
+    };
+    remap(this.accepted);
+    remap(this.persisted);
+    remap(this.provisional);
+    this.rebuildDirty();
+  }
+
+  private rebuildDirty(): void {
+    this.dirty.clear();
+    for (const [key, entry] of this.accepted) {
+      if (entry.source !== 'working') continue;
+      const persisted = this.persisted.get(key);
+      if (!persisted || entry.depth > persisted.depth) this.dirty.add(key);
+    }
+  }
+
+  /** Display values (including a deeper in-progress snapshot) for one engine. */
+  displayCheckpoints(
+    revisionKey: string,
+    engineProfileId: string,
+  ): EvaluationCheckpoint[] {
+    const plies = new Set<number>();
+    for (const entry of this.accepted.values()) {
+      if (entry.revisionKey === revisionKey && entry.engineProfileId === engineProfileId) {
+        plies.add(entry.ply);
+      }
+    }
+    for (const entry of this.provisional.values()) {
+      if (entry.revisionKey === revisionKey && entry.engineProfileId === engineProfileId) {
+        plies.add(entry.ply);
+      }
+    }
+    return [...plies]
+      .sort((left, right) => left - right)
+      .flatMap(ply => {
+        const checkpoint = this.bestForDisplay(revisionKey, engineProfileId, ply);
+        return checkpoint ? [toEvaluationCheckpoint(checkpoint)] : [];
+      });
+  }
+
+  /** Best accepted value for a repeated pre-move position, used as a reuse
+   *  source without reading legacy position-keyed tables. */
+  acceptedAtPosition(
+    revisionKey: string,
+    engineProfileId: string,
+    positionKey: string,
+  ): EvaluationCheckpoint | undefined {
+    let best: WorkingCheckpoint | undefined;
+    for (const entry of this.accepted.values()) {
+      if (
+        entry.revisionKey !== revisionKey ||
+        entry.engineProfileId !== engineProfileId ||
+        entry.positionKey !== positionKey ||
+        !entry.searchCompleted
+      ) {
+        continue;
+      }
+      if (!best || entry.depth > best.depth) best = entry;
+    }
+    return best ? toEvaluationCheckpoint(best) : undefined;
+  }
+
+  hasData(): boolean {
+    return this.accepted.size > 0 || this.provisional.size > 0;
+  }
+
+  /** Discard working results for a revision without touching stored analysis. */
+  clearRevision(revisionKey: string): void {
+    const belongs = (value: WorkingCheckpoint): boolean => value.revisionKey === revisionKey;
+    for (const map of [this.accepted, this.persisted, this.provisional]) {
+      for (const [key, value] of map) {
+        if (belongs(value)) map.delete(key);
+      }
+    }
+    for (const key of this.dirty) {
+      if (!this.accepted.has(key)) this.dirty.delete(key);
+    }
+  }
+
+  clear(): void {
+    this.accepted.clear();
+    this.persisted.clear();
+    this.provisional.clear();
+    this.dirty.clear();
+  }
+}
+
+/** Convert a working value to the existing graph checkpoint model. */
+export const toEvaluationCheckpoint = (checkpoint: WorkingCheckpoint): EvaluationCheckpoint => {
+  const accepted = checkpoint.searchCompleted;
+  const acceptance: CheckpointAcceptance = accepted ? 'accepted' : 'below-target';
+  return {
+    id: `working:${checkpoint.revisionKey}:${checkpoint.engineProfileId}:${checkpoint.ply}:${
+      accepted ? 'completed' : 'live'
+    }`,
+    analysisId: `working:${checkpoint.revisionKey}:${checkpoint.engineProfileId}`,
+    evaluationId: `working:${checkpoint.revisionKey}:${checkpoint.engineProfileId}:${checkpoint.ply}`,
+    gameId: checkpoint.gameId,
+    engineProfileId: checkpoint.engineProfileId,
+    positionKey: checkpoint.positionKey,
+    cp: checkpoint.cp,
+    mate: checkpoint.mate,
+    perspective: 'white',
+    depth: checkpoint.depth,
+    selDepth: checkpoint.selDepth,
+    nodes: checkpoint.nodes,
+    timeMs: checkpoint.timeMs,
+    multipv: checkpoint.multipv,
+    pv: checkpoint.pv,
+    searchCompleted: checkpoint.searchCompleted,
+    acceptance,
+    acceptanceReason: accepted ? 'accepted working analysis' : 'live analysis in progress',
+    isLatest: true,
+    isAccepted: accepted,
+    createdAt: checkpoint.createdAt,
+  };
+};
+
+const occurrenceToWorking = (
+  checkpoint: OccurrenceEvaluationCheckpoint,
+  revisionKey: string,
+): WorkingCheckpoint => ({
+  gameId: checkpoint.gameId,
+  revisionKey,
+  engineProfileId: checkpoint.engineProfileId,
+  ply: checkpoint.ply,
+  fen: checkpoint.fen,
+  positionKey: checkpoint.positionKey,
+  cp: checkpoint.cp,
+  mate: checkpoint.mate,
+  depth: checkpoint.depth,
+  selDepth: checkpoint.selDepth,
+  nodes: checkpoint.nodes,
+  timeMs: checkpoint.timeMs,
+  multipv: checkpoint.multipv,
+  bestmove: checkpoint.bestmove,
+  pv: checkpoint.pv,
+  searchCompleted: checkpoint.searchCompleted,
+  createdAt: checkpoint.createdAt,
+});
+
+/**
+ * Convert one selected persisted occurrence analysis into working checkpoints.
+ * Only rows that belong to the selected analysis are considered, so two stored
+ * analyses can never be merged into one display.
+ */
+export const workingCheckpointsFromSelected = (
+  selected: SelectedGameAnalysis,
+  fallbackGameId: string,
+): WorkingCheckpoint[] => {
+  if (!selected.revision) return [];
+  const revisionKey = revisionKeyOf({
+    startFen: selected.revision.startFen,
+    moves: selected.revision.moves,
+  });
+  return selected.checkpoints
+    .filter(
+      checkpoint =>
+        checkpoint.searchCompleted &&
+        checkpoint.isAccepted &&
+        checkpoint.acceptance !== 'rejected' &&
+        checkpoint.analysisId === selected.analysis.id,
+    )
+    .map(checkpoint => occurrenceToWorking(checkpoint, revisionKey))
+    .map(checkpoint => ({
+      ...checkpoint,
+      gameId: checkpoint.gameId || fallbackGameId,
+    }));
+};
+
+/**
+ * Initialize the overlay and the graph history from one selected persisted
+ * analysis. The caller must already have checked the engine identity and
+ * revision compatibility; only that analysis's rows are merged here.
+ */
+export const mergeSelectedOccurrenceAnalysis = (
+  overlay: WorkingAnalysisOverlay,
+  selected: SelectedGameAnalysis,
+  fallbackGameId: string,
+): EvaluationCheckpoint[] => {
+  const working = workingCheckpointsFromSelected(selected, fallbackGameId);
+  overlay.mergePersisted(working);
+  return working.map(toEvaluationCheckpoint);
+};
+
+/**
+ * Stored occurrence analyses that belong to one exact game revision, newest
+ * first. Analyses from other revisions and legacy position-keyed datasets are
+ * never offered, because selecting them would show another move order or a
+ * different identity model.
+ */
+export const analysesForRevision = (
+  analyses: readonly AnalysisDataset[],
+  revisionId: string | undefined,
+): AnalysisDataset[] => {
+  if (!revisionId) return [];
+  return analyses
+    .filter(
+      analysis =>
+        analysis.identityModel === 'occurrence' && analysis.gameRevisionId === revisionId,
+    )
+    .sort(
+      (left, right) =>
+        right.updatedAt - left.updatedAt ||
+        right.createdAt - left.createdAt ||
+        left.id.localeCompare(right.id),
+    );
+};
+
+export interface OccurrenceSaveBuildOptions {
+  game: GameInput;
+  gameId?: string | null;
+  providerId?: string | null;
+  classification?: 'otb' | 'online' | null;
+  provider?: 'lichess' | 'chesscom' | null;
+  collectionIds?: string[] | null;
+  mainline: GameMainline;
+  overlay: WorkingAnalysisOverlay;
+  defaultPolicy: AnalysisPolicy;
+  policies?: ReadonlyMap<string, AnalysisPolicy>;
+  label?: string | null;
+}
+
+/**
+ * Build the explicit-save payload from the current revision. Temporary
+ * sidelines are absent because the revision is derived from the main line
+ * only, and only accepted completed results are eligible. With no pending
+ * engine results this still saves the game but creates no analysis rows.
+ */
+export const buildOccurrenceSaveInput = (
+  options: OccurrenceSaveBuildOptions,
+): GameAnalysisSaveInput => {
+  const revision = revisionFromMainline(options.mainline);
+  const revisionKey = revisionKeyOf(revision);
+  const mainlinePlies = new Set(options.mainline.positions.map(position => position.ply));
+  const analyses: NewGameAnalysisInput[] = options.overlay
+    .pendingEngines(revisionKey)
+    .map(engineProfileId => ({
+      engineProfileId,
+      label: options.label ?? 'Analysis',
+      policy: options.policies?.get(engineProfileId) ?? options.defaultPolicy,
+      checkpoints: options.overlay
+        .checkpointInputs(revisionKey, engineProfileId)
+        .filter(checkpoint => mainlinePlies.has(checkpoint.ply)),
+    }))
+    .filter(analysis => analysis.checkpoints.length > 0);
+
+  return {
+    gameId: options.gameId ?? null,
+    game: options.game,
+    providerId: options.providerId ?? null,
+    classification: options.classification ?? null,
+    provider: options.provider ?? null,
+    collectionIds: options.collectionIds ?? null,
+    revision: {
+      startFen: revision.startFen,
+      moves: revision.moves,
+    },
+    analyses,
+  };
+};

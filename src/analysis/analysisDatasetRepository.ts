@@ -36,6 +36,9 @@ export interface AnalysisDataset {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /** Set for occurrence analyses; null for legacy position-keyed datasets. */
+  gameRevisionId?: string | null;
+  identityModel?: 'legacy' | 'occurrence';
 }
 
 const tauriInvoke: AnalysisInvoke = (command, args) => invoke(command, args);

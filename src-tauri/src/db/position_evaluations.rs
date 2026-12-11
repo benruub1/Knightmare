@@ -221,6 +221,11 @@ pub fn save_checkpoint(
     }
     validate_score(input)?;
     let dataset = analysis_datasets::get(conn, &input.analysis_id)?;
+    if dataset.identity_model != "legacy" {
+        return Err(
+            "occurrence analyses must be saved through the explicit game-analysis save".into(),
+        );
+    }
     let decision = acceptance_for(
         &dataset.policy,
         input.depth,
@@ -402,6 +407,25 @@ pub fn best_for_game_positions(
         }
     }
     Ok(out)
+}
+
+/// Every legacy position-keyed checkpoint for one analysis, in creation order.
+/// This is the read-only compatibility path for analyses created before
+/// occurrence-based persistence. It is never converted into ply-keyed data.
+pub fn for_analysis(
+    conn: &Connection,
+    analysis_id: &str,
+) -> Result<Vec<EvaluationCheckpoint>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "{CHECKPOINT_SELECT} WHERE analysis_id = ?1 ORDER BY created_at, rowid"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![analysis_id], row_to_checkpoint)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 pub fn history(

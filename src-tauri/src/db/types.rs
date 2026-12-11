@@ -1674,6 +1674,174 @@ pub struct AnalysisDataset {
     pub created_at: i64,
     pub updated_at: i64,
     pub completed_at: Option<i64>,
+    /// Occurrence-based analyses belong to a main-line revision. Legacy
+    /// position-keyed datasets keep this NULL.
+    pub game_revision_id: Option<String>,
+    /// `legacy` for the old position-keyed tables, `occurrence` for the new
+    /// per-ply architecture. The two are never merged.
+    pub identity_model: String,
+}
+
+/// One exact game main-line revision: starting position plus ordered UCI moves.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameRevision {
+    pub id: String,
+    pub game_id: String,
+    pub revision_key: String,
+    pub start_fen: String,
+    pub moves: Vec<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameRevisionInput {
+    pub start_fen: String,
+    pub moves: Vec<String>,
+}
+
+/// One evaluation snapshot for one main-line occurrence.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceCheckpointInput {
+    pub ply: u32,
+    pub fen: String,
+    pub position_key: String,
+    #[serde(default)]
+    pub cp: Option<i32>,
+    #[serde(default)]
+    pub mate: Option<i32>,
+    pub depth: u32,
+    #[serde(default)]
+    pub sel_depth: Option<u32>,
+    #[serde(default)]
+    pub nodes: Option<u64>,
+    #[serde(default)]
+    pub time_ms: Option<u64>,
+    #[serde(default)]
+    pub multipv: Option<u32>,
+    #[serde(default)]
+    pub bestmove: Option<String>,
+    #[serde(default)]
+    pub pv: Vec<String>,
+    /// False for an interrupted/partial working result. Completed results are
+    /// eligible for acceptance; interrupted results are stored but not chosen.
+    #[serde(default)]
+    pub search_completed: bool,
+}
+
+/// A new, independently selectable analysis created by an explicit save.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewGameAnalysisInput {
+    pub engine_profile_id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub policy: AnalysisPolicy,
+    #[serde(default)]
+    pub checkpoints: Vec<OccurrenceCheckpointInput>,
+}
+
+/// Explicit save payload: the game metadata/PGN, its current revision, and the
+/// working analyses to commit. Omit `game_id` to create a new game.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameAnalysisSaveInput {
+    #[serde(default)]
+    pub game_id: Option<String>,
+    pub game: GameInput,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub classification: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub collection_ids: Option<Vec<String>>,
+    pub revision: GameRevisionInput,
+    #[serde(default)]
+    pub analyses: Vec<NewGameAnalysisInput>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameAnalysisSaveResult {
+    pub game: Game,
+    pub revision: GameRevision,
+    pub analyses: Vec<AnalysisDataset>,
+    /// Number of checkpoints copied from an unchanged prefix of an earlier
+    /// compatible revision during this save.
+    pub reused_checkpoints: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceEvaluationCheckpoint {
+    pub id: String,
+    pub analysis_id: String,
+    pub position_id: String,
+    pub game_id: String,
+    pub engine_profile_id: String,
+    pub ply: u32,
+    pub fen: String,
+    pub position_key: String,
+    pub cp: Option<i32>,
+    pub mate: Option<i32>,
+    pub perspective: String,
+    pub depth: u32,
+    pub sel_depth: Option<u32>,
+    pub nodes: Option<u64>,
+    pub time_ms: Option<u64>,
+    pub multipv: u32,
+    pub bestmove: Option<String>,
+    pub pv: Vec<String>,
+    pub search_completed: bool,
+    pub acceptance: String,
+    pub acceptance_reason: Option<String>,
+    pub reused_from_checkpoint_id: Option<String>,
+    pub is_latest: bool,
+    pub is_accepted: bool,
+    pub created_at: i64,
+}
+
+/// One selected analysis. Legacy datasets return their old position-keyed
+/// rows in `legacy_checkpoints` and leave `checkpoints` empty, so callers can
+/// never mistake a position key for a ply.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedGameAnalysis {
+    pub analysis: AnalysisDataset,
+    pub revision: Option<GameRevision>,
+    pub checkpoints: Vec<OccurrenceEvaluationCheckpoint>,
+    pub legacy_checkpoints: Vec<EvaluationCheckpoint>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameAnalysesBundle {
+    pub game: Game,
+    pub revisions: Vec<GameRevision>,
+    pub analyses: Vec<AnalysisDataset>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReusablePrefixInput {
+    pub game_id: String,
+    pub engine_profile_id: String,
+    pub policy: AnalysisPolicy,
+    pub start_fen: String,
+    pub moves: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReusableAnalysisPrefix {
+    pub source_analysis_id: Option<String>,
+    pub source_revision_id: Option<String>,
+    pub common_prefix_moves: usize,
+    pub checkpoints: Vec<OccurrenceEvaluationCheckpoint>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

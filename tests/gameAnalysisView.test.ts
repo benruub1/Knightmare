@@ -707,3 +707,42 @@ test('refreshEngines exposes configured engines and preserves the selection', ()
     ['stockfish-19'],
   );
 });
+
+test('saved-analysis selector offers working data plus each stored analysis', () => {
+  const el = host();
+  const select = doc.createElement('select');
+  select.className = 'game-analysis__analysis';
+  el.querySelector('.game-analysis__settings-menu')!.append(select);
+  const changes: string[] = [];
+  const view = initGameAnalysisView(el, {
+    onJumpPly: () => {},
+    onAnalysisChange: id => changes.push(id),
+  });
+
+  view.setAnalysisOptions(
+    [
+      { id: 'analysis-a', label: 'Stockfish 17 · 3+0' },
+      { id: 'analysis-b', label: 'Lc0 0.31 · depth 20' },
+    ],
+    'analysis-b',
+  );
+  assert.deepEqual(
+    [...select.options].map(option => [option.value, option.textContent]),
+    [
+      ['', 'Working analysis'],
+      ['analysis-a', 'Stockfish 17 · 3+0'],
+      ['analysis-b', 'Lc0 0.31 · depth 20'],
+    ],
+  );
+  assert.equal(select.value, 'analysis-b');
+  assert.equal(select.disabled, false);
+
+  select.value = '';
+  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  assert.deepEqual(changes, ['']);
+
+  view.setAnalysisOptions([], 'analysis-a');
+  assert.equal(select.options.length, 1);
+  assert.equal(select.value, '');
+  assert.equal(select.disabled, true);
+});

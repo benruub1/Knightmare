@@ -13,7 +13,8 @@ use super::types::{
 use super::{engine_profiles, now_ms};
 
 const DATASET_SELECT: &str = "SELECT id, game_id, engine_profile_id, label, policy_json,
-  configuration_key, status, created_at, updated_at, completed_at
+  configuration_key, status, created_at, updated_at, completed_at,
+  game_revision_id, identity_model
   FROM analysis_datasets";
 
 fn hash_hex(bytes: &[u8]) -> String {
@@ -26,7 +27,10 @@ fn hash_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn configuration_key(profile: &EngineProfile, policy: &AnalysisPolicy) -> Result<String, String> {
+pub(crate) fn configuration_key(
+    profile: &EngineProfile,
+    policy: &AnalysisPolicy,
+) -> Result<String, String> {
     let canonical = json!({
         "version": 1,
         "profileFingerprint": profile.fingerprint,
@@ -65,6 +69,8 @@ fn row_to_dataset(row: &rusqlite::Row<'_>) -> rusqlite::Result<AnalysisDataset> 
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
         completed_at: row.get(9)?,
+        game_revision_id: row.get(10)?,
+        identity_model: row.get(11)?,
     })
 }
 
@@ -146,6 +152,7 @@ pub fn create(conn: &Connection, input: &AnalysisDatasetInput) -> Result<Analysi
                 &format!(
                     "{DATASET_SELECT}
                      WHERE game_id = ?1 AND engine_profile_id = ?2 AND configuration_key = ?3
+                       AND identity_model = 'legacy'
                      ORDER BY created_at, id LIMIT 1"
                 ),
                 params![input.game_id, input.engine_profile_id, config_key],

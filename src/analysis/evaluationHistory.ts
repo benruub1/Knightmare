@@ -23,6 +23,38 @@ const isBetter = (
   return candidate.createdAt >= current.createdAt;
 };
 
+const profileMatches = (
+  checkpoint: EvaluationCheckpoint,
+  engineProfileId: string | undefined,
+): boolean => engineProfileId === undefined || checkpoint.engineProfileId === engineProfileId;
+
+const historyKey = (engineProfileId: string, positionKey: string): string =>
+  `${engineProfileId}\u0000${positionKey}`;
+
+const runningKey = (positionKey: string, engineProfileId?: string): string =>
+  `${engineProfileId ?? ''}\u0000${positionKey}`;
+
+const atPosition = (
+  map: Map<string, EvaluationCheckpoint>,
+  positionKey: string,
+  engineProfileId?: string,
+): EvaluationCheckpoint[] =>
+  [...map.values()].filter(
+    checkpoint =>
+      checkpoint.positionKey === positionKey &&
+      profileMatches(checkpoint, engineProfileId),
+  );
+
+const deepest = (
+  checkpoints: Iterable<EvaluationCheckpoint>,
+): EvaluationCheckpoint | undefined => {
+  let best: EvaluationCheckpoint | undefined;
+  for (const checkpoint of checkpoints) {
+    if (!best || isBetter(checkpoint, best)) best = checkpoint;
+  }
+  return best;
+};
+
 export class UnifiedEvaluationHistory {
   private readonly persisted = new Map<string, EvaluationCheckpoint>();
   private readonly live = new Map<string, EvaluationCheckpoint>();
@@ -32,19 +64,27 @@ export class UnifiedEvaluationHistory {
   mergePersisted(checkpoints: Iterable<EvaluationCheckpoint>): void {
     for (const checkpoint of checkpoints) {
       if (checkpoint.acceptance === 'rejected') continue;
-      const current = this.persisted.get(checkpoint.positionKey);
-      if (isBetter(checkpoint, current)) this.persisted.set(checkpoint.positionKey, checkpoint);
+      const key = historyKey(checkpoint.engineProfileId, checkpoint.positionKey);
+      const current = this.persisted.get(key);
+      if (isBetter(checkpoint, current)) this.persisted.set(key, checkpoint);
     }
+  }
+
+  /** Replace only the persisted baseline. Live/provisional working results stay
+   *  visible so switching the selected stored analysis never erases Live. */
+  clearPersisted(): void {
+    this.persisted.clear();
   }
 
   recordLive(checkpoint: EvaluationCheckpoint): void {
     if (checkpoint.acceptance === 'rejected') return;
-    const current = this.live.get(checkpoint.positionKey);
-    if (isBetter(checkpoint, current)) this.live.set(checkpoint.positionKey, checkpoint);
+    const key = historyKey(checkpoint.engineProfileId, checkpoint.positionKey);
+    const current = this.live.get(key);
+    if (isBetter(checkpoint, current)) this.live.set(key, checkpoint);
     if (checkpoint.searchCompleted) {
-      const provisional = this.provisional.get(checkpoint.positionKey);
+      const provisional = this.provisional.get(key);
       if (!provisional || checkpoint.depth >= provisional.depth) {
-        this.provisional.delete(checkpoint.positionKey);
+        this.provisional.delete(key);
       }
     }
   }
@@ -53,28 +93,34 @@ export class UnifiedEvaluationHistory {
    *  snapshot stays provisional after interruption and is never persisted. */
   recordProvisional(checkpoint: EvaluationCheckpoint): void {
     if (checkpoint.acceptance === 'rejected' || checkpoint.searchCompleted) return;
-    const current = this.provisional.get(checkpoint.positionKey);
-    if (current && current.engineProfileId !== checkpoint.engineProfileId) return;
+    const key = historyKey(checkpoint.engineProfileId, checkpoint.positionKey);
+    const current = this.provisional.get(key);
     if (current && checkpoint.depth < current.depth) return;
-    this.provisional.set(checkpoint.positionKey, checkpoint);
+    this.provisional.set(key, checkpoint);
   }
 
   clearProvisional(positionKey?: string): void {
-    if (positionKey) this.provisional.delete(positionKey);
-    else this.provisional.clear();
+    if (!positionKey) {
+      this.provisional.clear();
+      return;
+    }
+    for (const [key, checkpoint] of this.provisional) {
+      if (checkpoint.positionKey === positionKey) this.provisional.delete(key);
+    }
   }
 
   clearRunning(): void {
     this.running.clear();
   }
 
-  setRunning(positionKey: string, running: boolean): void {
-    if (running) this.running.add(positionKey);
-    else this.running.delete(positionKey);
+  setRunning(positionKey: string, running: boolean, engineProfileId?: string): void {
+    const key = runningKey(positionKey, engineProfileId);
+    if (running) this.running.add(key);
+    else this.running.delete(key);
   }
 
-  isRunning(positionKey: string): boolean {
-    return this.running.has(positionKey);
+  isRunning(positionKey: string, engineProfileId?: string): boolean {
+    return this.running.has(runningKey(positionKey, engineProfileId));
   }
 
   liveCheckpoints(): EvaluationCheckpoint[] {
@@ -92,51 +138,64 @@ export class UnifiedEvaluationHistory {
     this.running.clear();
   }
 
-  best(positionKey: string): EvaluationCheckpoint | undefined {
-    const persisted = this.persisted.get(positionKey);
-    const live = this.live.get(positionKey);
-    if (!persisted) return live;
-    if (!live) return persisted;
-    return isBetter(live, persisted) ? live : persisted;
+  best(positionKey: string, engineProfileId?: string): EvaluationCheckpoint | undefined {
+    return deepest([
+      ...atPosition(this.persisted, positionKey, engineProfileId),
+      ...atPosition(this.live, positionKey, engineProfileId),
+    ]);
   }
 
-  bestMap(): Map<string, EvaluationCheckpoint> {
+  bestMap(engineProfileId?: string): Map<string, EvaluationCheckpoint> {
     const out = new Map<string, EvaluationCheckpoint>();
-    for (const positionKey of new Set([...this.persisted.keys(), ...this.live.keys()])) {
-      const checkpoint = this.best(positionKey);
+    for (const positionKey of this.positionKeys(engineProfileId)) {
+      const checkpoint = this.best(positionKey, engineProfileId);
       if (checkpoint) out.set(positionKey, checkpoint);
     }
     return out;
   }
 
+  private positionKeys(engineProfileId?: string): Set<string> {
+    const keys = new Set<string>();
+    for (const map of [this.persisted, this.live, this.provisional]) {
+      for (const checkpoint of map.values()) {
+        if (profileMatches(checkpoint, engineProfileId)) keys.add(checkpoint.positionKey);
+      }
+    }
+    return keys;
+  }
+
   /** Best value to show in the graph: a deeper retained snapshot may lead the
    *  accepted/history value, including after the search was interrupted. */
-  private visible(positionKey: string): EvaluationCheckpoint | undefined {
-    const best = this.best(positionKey);
-    const provisional = this.provisional.get(positionKey);
+  private visible(
+    positionKey: string,
+    engineProfileId?: string,
+  ): EvaluationCheckpoint | undefined {
+    const best = this.best(positionKey, engineProfileId);
+    const provisional = deepest(
+      atPosition(this.provisional, positionKey, engineProfileId),
+    );
     if (provisional && (!best || !best.searchCompleted || provisional.depth > best.depth)) {
       return provisional;
     }
     return best?.searchCompleted ? best : undefined;
   }
 
-  visibleMap(): Map<string, EvaluationCheckpoint> {
+  visibleMap(engineProfileId?: string): Map<string, EvaluationCheckpoint> {
     const out = new Map<string, EvaluationCheckpoint>();
-    const keys = new Set([
-      ...this.persisted.keys(),
-      ...this.live.keys(),
-      ...this.provisional.keys(),
-    ]);
-    for (const positionKey of keys) {
-      const checkpoint = this.visible(positionKey);
+    for (const positionKey of this.positionKeys(engineProfileId)) {
+      const checkpoint = this.visible(positionKey, engineProfileId);
       if (checkpoint) out.set(positionKey, checkpoint);
     }
     return out;
   }
 
-  state(positionKey: string, policy: AnalysisPolicy): GraphEvaluationState {
-    if (this.running.has(positionKey)) return 'running';
-    const checkpoint = this.visible(positionKey);
+  state(
+    positionKey: string,
+    policy: AnalysisPolicy,
+    engineProfileId?: string,
+  ): GraphEvaluationState {
+    if (this.isRunning(positionKey, engineProfileId)) return 'running';
+    const checkpoint = this.visible(positionKey, engineProfileId);
     if (!checkpoint) return 'missing';
     if (checkpoint.searchCompleted && checkpointSatisfiesPolicy(policy, checkpoint)) {
       return 'accepted';
@@ -144,8 +203,14 @@ export class UnifiedEvaluationHistory {
     return 'provisional';
   }
 
-  states(positionKeys: readonly string[], policy: AnalysisPolicy): Map<string, GraphEvaluationState> {
-    return new Map(positionKeys.map(key => [key, this.state(key, policy)]));
+  states(
+    positionKeys: readonly string[],
+    policy: AnalysisPolicy,
+    engineProfileId?: string,
+  ): Map<string, GraphEvaluationState> {
+    return new Map(
+      positionKeys.map(key => [key, this.state(key, policy, engineProfileId)]),
+    );
   }
 }
 

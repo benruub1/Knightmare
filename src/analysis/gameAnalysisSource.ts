@@ -20,6 +20,8 @@ export interface MainlinePosition {
 export interface MainlineMove {
   ply: number;
   san?: string;
+  /** Exact played move, used for occurrence-revision identity. */
+  uci?: string;
   color: Color;
   beforePositionKey: PositionKey;
   afterPositionKey: PositionKey;
@@ -46,6 +48,7 @@ export const mainlineFromTree = (root: TreeNode): GameMainline => {
   const moves: MainlineMove[] = nodes.slice(1).map((node, index) => ({
     ply: node.ply,
     ...(node.san ? { san: node.san } : {}),
+    ...(node.uci ? { uci: node.uci } : {}),
     color: index % 2 === 0 ? startColor : oppositeColor(startColor),
     beforePositionKey: positions[index]!.positionKey,
     afterPositionKey: positions[index + 1]!.positionKey,

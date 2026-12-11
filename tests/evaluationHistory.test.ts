@@ -195,3 +195,43 @@ test('live checkpoints are completed by construction and can be cleared', () => 
   history.clear();
   assert.equal(history.hasData(), false);
 });
+
+test('different installed engine identities keep independent graph data', () => {
+  const history = new UnifiedEvaluationHistory();
+  history.mergePersisted([
+    checkpoint('a', 20, { engineProfileId: 'profile-a', cp: 20 }),
+    checkpoint('a', 40, { engineProfileId: 'profile-b', cp: 80 }),
+  ]);
+  assert.equal(history.visibleMap('profile-a').get('a')?.cp, 20);
+  assert.equal(history.visibleMap('profile-b').get('a')?.cp, 80);
+  assert.equal(history.best('a', 'profile-a')?.depth, 20);
+  assert.equal(history.best('a', 'profile-b')?.depth, 40);
+
+  const quick = policyFor('quick');
+  history.setRunning('a', true, 'profile-a');
+  assert.equal(history.state('a', quick, 'profile-a'), 'running');
+  assert.equal(history.state('a', quick, 'profile-b'), 'accepted');
+});
+
+test('clearing the selected analysis keeps Live working data', () => {
+  const history = new UnifiedEvaluationHistory();
+  history.mergePersisted([
+    checkpoint('a', 30, { engineProfileId: 'profile-a', cp: 70 }),
+  ]);
+  history.recordLive(
+    checkpoint('a', 18, {
+      id: 'live-a',
+      analysisId: 'live-game',
+      engineProfileId: 'profile-a',
+      cp: 10,
+    }),
+  );
+
+  history.clearPersisted();
+  assert.equal(history.visibleMap('profile-a').get('a')?.depth, 18);
+  assert.equal(history.visibleMap('profile-a').get('a')?.cp, 10);
+  assert.equal(history.liveCheckpoints().length, 1);
+
+  history.clear();
+  assert.equal(history.visibleMap('profile-a').size, 0);
+});
