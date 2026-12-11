@@ -185,22 +185,33 @@ test('graph hover maps horizontally across the plot and clears outside it', () =
 });
 
 test('engine select uses the normal engine registry and reports changes', () => {
-  const el = host();
-  const chosen: string[] = [];
-  const view = initGameAnalysisView(el, {
-    onJumpPly: () => {},
-    onEngineChange: engineId => chosen.push(engineId),
-  });
-  const select = el.querySelector<HTMLSelectElement>('.game-analysis__profile')!;
-  assert.deepEqual([...select.options].map(option => option.value), ENGINE_REGISTRY.map(def => def.id));
-  assert.equal(select.value, ENGINE_REGISTRY[0]!.id);
+  setConfiguredEngines([
+    { id: 'engine-1', label: 'TestFish 19', executablePath: '/opt/testfish' },
+    { id: 'engine-2', label: 'OtherFish 3', executablePath: '/opt/otherfish' },
+  ]);
+  try {
+    const el = host();
+    const chosen: string[] = [];
+    const view = initGameAnalysisView(el, {
+      onJumpPly: () => {},
+      onEngineChange: engineId => chosen.push(engineId),
+    });
+    const select = el.querySelector<HTMLSelectElement>('.game-analysis__profile')!;
+    assert.deepEqual(
+      [...select.options].map(option => option.value),
+      ENGINE_REGISTRY.map(def => def.id),
+    );
+    assert.equal(select.value, ENGINE_REGISTRY[0]!.id);
 
-  select.value = ENGINE_REGISTRY[ENGINE_REGISTRY.length - 1]!.id;
-  select.dispatchEvent(new win.Event('change', { bubbles: true }));
-  assert.deepEqual(chosen, [ENGINE_REGISTRY[ENGINE_REGISTRY.length - 1]!.id]);
+    select.value = ENGINE_REGISTRY[ENGINE_REGISTRY.length - 1]!.id;
+    select.dispatchEvent(new win.Event('change', { bubbles: true }));
+    assert.deepEqual(chosen, [ENGINE_REGISTRY[ENGINE_REGISTRY.length - 1]!.id]);
 
-  view.setEngineId(ENGINE_REGISTRY[0]!.id);
-  assert.equal(select.value, ENGINE_REGISTRY[0]!.id);
+    view.setEngineId(ENGINE_REGISTRY[0]!.id);
+    assert.equal(select.value, ENGINE_REGISTRY[0]!.id);
+  } finally {
+    setConfiguredEngines([]);
+  }
 });
 
 test('graph shows an honest empty state without evaluations', () => {
@@ -690,21 +701,25 @@ test('refreshEngines exposes configured engines and preserves the selection', ()
     view.refreshEngines();
     assert.deepEqual(
       [...select.options].map(option => option.value),
-      ['stockfish-19', 'configured:engine-1'],
+      ['configured:engine-1'],
     );
     select.value = 'configured:engine-1';
     select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
     assert.deepEqual(changes, ['configured:engine-1']);
-    view.setEngineId('stockfish-19');
+    view.setEngineId('configured:engine-1');
     view.refreshEngines();
-    assert.equal(select.value, 'stockfish-19', 'a still-present selection survives a refresh');
+    assert.equal(
+      select.value,
+      'configured:engine-1',
+      'a still-present selection survives a refresh',
+    );
   } finally {
     setConfiguredEngines([]);
     view.refreshEngines();
   }
   assert.deepEqual(
     [...select.options].map(option => option.value),
-    ['stockfish-19'],
+    [''],
   );
 });
 

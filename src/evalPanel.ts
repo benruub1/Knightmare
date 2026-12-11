@@ -136,9 +136,12 @@ export interface EvalPanelActions {
 
 export class EvalPanel {
   private doc: Document;
+  private barEl!: HTMLElement;
   private switchEl!: HTMLButtonElement;
   private pearlEl!: HTMLElement;
   private metaEl!: HTMLElement;
+  private depthEl!: HTMLElement;
+  private nodesEl!: HTMLElement;
   private progressEl!: HTMLElement;
   private retryEl!: HTMLButtonElement;
   private gearEl!: HTMLButtonElement;
@@ -150,6 +153,9 @@ export class EvalPanel {
   private timeValueEl!: HTMLElement;
   private timeNumEl!: HTMLInputElement;
   private lastState?: ClientState;
+  /** Set while the user is dragging the search-time slider; state pushes from
+   *  a running engine must not snap the thumb back to the committed slot. */
+  private timeSliderActive = false;
   /** Hardware bounds for the threads/hash sliders; replaced by the detected
    *  system_info via applyLimits once the backend answers. */
   private limits: SystemLimits = PRELIMINARY_LIMITS;
@@ -182,6 +188,10 @@ export class EvalPanel {
     this.doc = cevalHost.ownerDocument;
     this.buildBar(cevalHost);
     this.buildGauge();
+    const win = this.doc.defaultView;
+    const reposition = (): void => this.positionSettings();
+    win?.addEventListener('resize', reposition);
+    this.doc.addEventListener('scroll', reposition, true);
   }
 
   update(state: ClientState, orientation: 'white' | 'black'): void {
@@ -242,7 +252,7 @@ export class EvalPanel {
           movetimeMs: 1000,
           threads: 1,
           hashMb: 16,
-          engineId: 'stockfish',
+          engineId: '',
         };
     return {
       status: 'ready',
@@ -267,16 +277,33 @@ export class EvalPanel {
     const select = this.inputs.engineId as HTMLSelectElement | undefined;
     if (!select) return;
     const current = select.value;
+    this.fillEngineSelect(select, this.lastState?.settings.engineId ?? current);
+    if (this.lastState) this.syncSettings(this.lastState.settings);
+  }
+
+  /** Fill an engine select from the registry. With no configured engine the
+   *  select gets a single disabled placeholder instead of claiming a
+   *  built-in that cannot exist in a git checkout. */
+  private fillEngineSelect(select: HTMLSelectElement, wanted?: string): void {
     select.replaceChildren();
+    if (ENGINE_REGISTRY.length === 0) {
+      const placeholder = this.doc.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = 'No engine configured';
+      placeholder.disabled = true;
+      select.append(placeholder);
+      select.value = '';
+      return;
+    }
     for (const def of ENGINE_REGISTRY) {
       const option = this.doc.createElement('option');
       option.value = def.id;
       option.textContent = def.label;
       select.append(option);
     }
-    const wanted = this.lastState?.settings.engineId ?? current;
-    if ([...select.options].some(option => option.value === wanted)) select.value = wanted;
-    if (this.lastState) this.syncSettings(this.lastState.settings);
+    if (wanted && [...select.options].some(option => option.value === wanted)) {
+      select.value = wanted;
+    }
   }
 
   /** Rebound the threads/hash sliders to the detected hardware and re-sync
@@ -309,6 +336,10 @@ export class EvalPanel {
 
     const bar = this.doc.createElement('div');
     bar.className = 'ceval';
+    this.barEl = bar;
+
+    const mainRow = this.doc.createElement('div');
+    mainRow.className = 'ceval__row ceval__row--main';
 
     this.switchEl = this.doc.createElement('button');
     this.switchEl.type = 'button';
@@ -347,15 +378,25 @@ export class EvalPanel {
     this.retryEl.hidden = true;
     this.retryEl.addEventListener('click', () => this.actions.onRetry());
 
-    // The settings button sits at the far right, after the progress bar.
-    bar.append(
+    // Row 1 keeps the original, taller height: power, evaluation, status and
+    // the settings button. Depth/nodes/progress move to a compact second row.
+    mainRow.append(
       this.switchEl,
       this.pearlEl,
       this.metaEl,
       this.retryEl,
-      progress,
       this.gearEl,
     );
+
+    const statsRow = this.doc.createElement('div');
+    statsRow.className = 'ceval__row ceval__row--stats';
+    this.depthEl = this.doc.createElement('span');
+    this.depthEl.className = 'ceval__depth';
+    this.nodesEl = this.doc.createElement('span');
+    this.nodesEl.className = 'ceval__nodes';
+    statsRow.append(this.depthEl, this.nodesEl, progress);
+
+    bar.append(mainRow, statsRow);
     host.append(bar);
 
     this.settingsEl = this.doc.createElement('div');
@@ -412,16 +453,11 @@ export class EvalPanel {
       if (el && el.textContent !== value) el.textContent = value;
     };
 
-    // Engine (registry-backed select — only registered engines are listed).
+    // Engine (registry-backed select — only configured engines are listed).
     const engineSel = this.doc.createElement('select');
     engineSel.dataset.setting = 'engineId';
     engineSel.setAttribute('aria-label', 'Engine');
-    for (const def of ENGINE_REGISTRY) {
-      const o = this.doc.createElement('option');
-      o.value = def.id;
-      o.textContent = def.label;
-      engineSel.append(o);
-    }
+    this.fillEngineSelect(engineSel, this.lastState?.settings.engineId);
     engineSel.addEventListener('change', () => {
       this.actions.onSetting('engineId', engineSel.value);
     });
@@ -447,8 +483,24 @@ export class EvalPanel {
     const syncTimeFromSlider = (): void => {
       this.timeValueEl.textContent = movetimeLabel(MOVE_TIME_SLOTS[Number(timeRange.value)]!);
     };
+    // While the thumb is held, engine state pushes arrive several times a
+    // second. Mark the drag so syncTime never rewrites the value underneath
+    // the user; the committed value is applied after release.
+    timeRange.addEventListener('pointerdown', () => {
+      this.timeSliderActive = true;
+    });
+    timeRange.addEventListener('pointerup', () => {
+      this.timeSliderActive = false;
+    });
+    timeRange.addEventListener('pointercancel', () => {
+      this.timeSliderActive = false;
+    });
+    timeRange.addEventListener('blur', () => {
+      this.timeSliderActive = false;
+    });
     timeRange.addEventListener('input', syncTimeFromSlider);
     timeRange.addEventListener('change', () => {
+      this.timeSliderActive = false;
       syncTimeFromSlider();
       this.actions.onSetting('movetimeMs', MOVE_TIME_SLOTS[Number(timeRange.value)]!);
     });
@@ -518,7 +570,51 @@ export class EvalPanel {
     this.settingsEl.hidden = !open;
     this.gearEl.setAttribute('aria-expanded', String(open));
     this.gearEl.classList.toggle('active', open);
-    if (open && this.lastState) this.syncSettings(this.lastState.settings);
+    if (open) {
+      if (this.lastState) this.syncSettings(this.lastState.settings);
+      this.positionSettings();
+    }
+    this.syncOverlay();
+  }
+
+  /** Float the settings card under the engine bar. It is `position: fixed`, so
+   *  the engine component's overflow clip can never cut it off; the layout
+   *  item is lifted separately so sibling components cannot paint over it. */
+  private positionSettings(): void {
+    if (this.settingsEl.hidden) return;
+    const anchor = this.barEl.getBoundingClientRect();
+    const win = this.doc.defaultView;
+    const viewportWidth = win?.innerWidth || 1024;
+    const viewportHeight = win?.innerHeight || 768;
+    const margin = 8;
+    const width = Math.max(
+      200,
+      Math.min(anchor.width || 260, viewportWidth - margin * 2),
+    );
+    const left = Math.max(
+      margin,
+      Math.min(anchor.left || margin, viewportWidth - width - margin),
+    );
+    const top = Math.max(margin, Math.min((anchor.bottom || 0) + 4, viewportHeight - 120));
+    this.settingsEl.style.left = `${left}px`;
+    this.settingsEl.style.top = `${top}px`;
+    this.settingsEl.style.width = `${width}px`;
+    this.settingsEl.style.maxHeight = `${Math.max(120, viewportHeight - top - margin)}px`;
+  }
+
+  /** Lift the whole engine layout item while a popover (settings or the PV
+   *  preview) is visible. Fixed descendants still paint inside this item's
+   *  stacking context, so without this the move tree would cover them. */
+  private syncOverlay(): void {
+    const active =
+      !this.settingsEl.hidden ||
+      (this.pvBoardEl !== undefined && !this.pvBoardEl.hidden);
+    // Resolve lazily: the layout manager adds `.layout-item` after the panel
+    // is constructed, so caching this at construction would miss it.
+    this.barEl.closest<HTMLElement>('.layout-item')?.classList.toggle(
+      'layout-item--overlay',
+      active,
+    );
   }
 
   private syncSettings(s: EngineSettings): void {
@@ -529,7 +625,14 @@ export class EvalPanel {
       const el = this.valueEls[key];
       if (el && el.textContent !== value) el.textContent = value;
     };
-    sync(this.inputs.engineId, s.engineId);
+    const engineSelect = this.inputs.engineId as HTMLSelectElement | undefined;
+    if (
+      engineSelect &&
+      engineSelect.value !== s.engineId &&
+      [...engineSelect.options].some(option => option.value === s.engineId)
+    ) {
+      engineSelect.value = s.engineId;
+    }
     this.syncTime(s);
     sync(this.inputs.multipleLines, String(s.multipleLines));
     sync(this.inputs.multipleArrows, String(s.multipleArrows));
@@ -550,7 +653,11 @@ export class EvalPanel {
   private syncTime(s: Pick<EngineSettings, 'movetimeMs'>, force = false): void {
     const range = this.inputs.movetimeMs;
     const slot = String(slotIndexFor(s.movetimeMs));
-    if (range && range.value !== slot) range.value = slot;
+    // Do not fight an in-progress drag or a focused keyboard adjustment:
+    // engine info pushes would otherwise reset the thumb to the last
+    // committed slot on every render.
+    const editing = this.timeSliderActive || this.doc.activeElement === range;
+    if (range && !editing && range.value !== slot) range.value = slot;
     const label = movetimeLabel(s.movetimeMs);
     if (this.timeValueEl && this.timeValueEl.textContent !== label) {
       this.timeValueEl.textContent = label;
@@ -564,8 +671,13 @@ export class EvalPanel {
 
   private renderBar(state: ClientState): void {
     const on = state.enabled;
+    const hasEngine = state.settings.engineId !== '';
     this.switchEl.setAttribute('aria-checked', String(on));
     this.switchEl.classList.toggle('on', on);
+    this.switchEl.disabled = !hasEngine;
+    this.switchEl.title = hasEngine
+      ? 'Toggle engine analysis'
+      : 'Configure an engine in settings first';
 
     const best = state.eval?.pvs[0];
     this.pearlEl.classList.toggle('threat', false);
@@ -581,22 +693,28 @@ export class EvalPanel {
       this.metaEl.classList.add('error');
     } else {
       this.metaEl.classList.remove('error');
-      this.pearlEl.textContent = !on
-        ? '–'
-        : best
-          ? scoreText(best.score)
-          : state.status === 'computing' || state.status === 'starting'
-            ? '…'
-            : '';
-      if (!on) this.metaEl.textContent = 'Engine off';
+      this.pearlEl.textContent = !hasEngine
+        ? ''
+        : !on
+          ? '–'
+          : best
+            ? scoreText(best.score)
+            : state.status === 'computing' || state.status === 'starting'
+              ? '…'
+              : '';
+      if (!hasEngine) this.metaEl.textContent = 'No engine configured';
+      else if (!on) this.metaEl.textContent = 'Engine off';
       else if (state.status === 'starting') this.metaEl.textContent = 'Starting engine…';
       else if (state.status === 'recovering') this.metaEl.textContent = 'Restarting engine…';
       else if (state.status === 'computing' && !best) this.metaEl.textContent = 'Thinking…';
-      else if (state.eval) {
-        const nps = npsText(state.eval.nodes, state.eval.millis);
-        this.metaEl.textContent = `Depth ${state.eval.depth}${nps ? ` · ${nps}` : ''}`;
-      } else this.metaEl.textContent = '';
+      else this.metaEl.textContent = '';
     }
+
+    // Depth and nodes live on their own compact row; depth is always shown
+    // with its label, nodes keep the existing Mn/s / kn/s formatting.
+    const evalNow = on && hasEngine ? state.eval : undefined;
+    this.depthEl.textContent = evalNow ? `Depth ${evalNow.depth}` : '';
+    this.nodesEl.textContent = evalNow ? npsText(evalNow.nodes, evalNow.millis) : '';
 
     const pct =
       state.status === 'computing' &&
@@ -821,6 +939,7 @@ export class EvalPanel {
     }
     this.positionPvBoard();
     this.pvBoardEl!.hidden = false;
+    this.syncOverlay();
   }
 
   /** Anchor the fixed preview just under the PV box, clamped inside the
@@ -853,6 +972,7 @@ export class EvalPanel {
 
   private hidePvBoard(): void {
     if (this.pvBoardEl) this.pvBoardEl.hidden = true;
+    this.syncOverlay();
   }
 
   private buildGauge(): void {

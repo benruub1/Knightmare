@@ -134,7 +134,7 @@ export const DEFAULT_SETTINGS: EngineSettings = {
   movetimeMs: 8000,
   threads: 2,
   hashMb: 16,
-  engineId: 'stockfish-19',
+  engineId: '',
 };
 
 /** MultiPV the backend must be told to compute: enough for both the rendered

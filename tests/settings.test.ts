@@ -4,7 +4,6 @@ import { test } from 'node:test';
 
 import {
   CONFIGURED_ENGINE_PREFIX,
-  DEFAULT_ENGINE_ID,
   ENGINE_REGISTRY,
   HASH_VALUES,
   LS_KEYS,
@@ -47,9 +46,10 @@ const LIMITS: SystemLimits = { logicalCpus: 8, totalRamMb: 16384 };
 // A small machine: 4 logical CPUs, 2 GB RAM (cap 512).
 const SMALL: SystemLimits = { logicalCpus: 4, totalRamMb: 2048 };
 
-test('ENGINE_REGISTRY: default engine is registered; unknown ids rejected', () => {
-  assert.ok(ENGINE_REGISTRY.some(e => e.id === DEFAULT_ENGINE_ID));
-  assert.equal(isEngineId(DEFAULT_ENGINE_ID), true);
+test('ENGINE_REGISTRY: no built-in engine ships; unknown ids rejected', () => {
+  assert.equal(ENGINE_REGISTRY.length, 0, 'git cannot ship a real engine binary');
+  assert.equal(isEngineId(''), false);
+  assert.equal(isEngineId('stockfish-19'), false);
   assert.equal(isEngineId('not-a-real-engine'), false);
 });
 
@@ -131,7 +131,7 @@ test('loadEngineSettings: defaults on empty store', () => {
   assert.equal(settings.multipleArrows, 1);
   assert.equal(settings.threads, 2);
   assert.equal(settings.hashMb, 16);
-  assert.equal(settings.engineId, DEFAULT_ENGINE_ID);
+  assert.equal(settings.engineId, '');
 });
 
 test('loadEngineSettings: enabled=false honored', () => {
@@ -169,7 +169,7 @@ test('loadEngineSettings: out-of-range stored values fall back to defaults', () 
   assert.equal(settings.movetimeMs, 8000);
   assert.equal(settings.threads, 2);
   assert.equal(settings.hashMb, 16);
-  assert.equal(settings.engineId, DEFAULT_ENGINE_ID);
+  assert.equal(settings.engineId, '');
 });
 
 test('loadEngineSettings: threads clamps down to logical CPUs, hash to the RAM cap', () => {
@@ -207,20 +207,20 @@ test('saveEngineSetting: persists under correct lila key, loadEngineSettings rea
   saveEngineSetting(store, 'movetimeMs', 30000);
   saveEngineSetting(store, 'threads', 4);
   saveEngineSetting(store, 'hashMb', 128);
-  saveEngineSetting(store, 'engineId', 'stockfish-19');
+  saveEngineSetting(store, 'engineId', 'configured:engine-1');
   assert.equal(store.map.get(LS_KEYS.lines), '3');
   assert.equal(store.map.get(LS_KEYS.arrows), '2');
   assert.equal(store.map.get(LS_KEYS.searchMs), '30000');
   assert.equal(store.map.get(LS_KEYS.threads), '4');
   assert.equal(store.map.get(LS_KEYS.hash), '128');
-  assert.equal(store.map.get(LS_KEYS.engine), 'stockfish-19');
+  assert.equal(store.map.get(LS_KEYS.engine), 'configured:engine-1');
   const { settings } = loadEngineSettings(store, LIMITS);
   assert.equal(settings.multipleLines, 3);
   assert.equal(settings.multipleArrows, 2);
   assert.equal(settings.movetimeMs, 30000);
   assert.equal(settings.threads, 4);
   assert.equal(settings.hashMb, 128);
-  assert.equal(settings.engineId, 'stockfish-19');
+  assert.equal(settings.engineId, 'configured:engine-1');
 });
 
 test('loadExpandedLines: missing/empty → empty set; parses valid indices', () => {
@@ -302,7 +302,11 @@ test('configured engines join the registry without displacing built-ins', () => 
     assert.equal(configured[0]!.executablePath, '/opt/testfish');
     assert.equal(configured[1]!.detectedVersion, null);
     assert.equal(isEngineId(`${CONFIGURED_ENGINE_PREFIX}engine-1`), true);
-    assert.ok(ENGINE_REGISTRY.some(engine => engine.id === DEFAULT_ENGINE_ID));
+    assert.equal(
+      ENGINE_REGISTRY.filter(engine => !isConfiguredEngineId(engine.id)).length,
+      0,
+      'the app ships no built-in engine',
+    );
   } finally {
     setConfiguredEngines([]);
   }

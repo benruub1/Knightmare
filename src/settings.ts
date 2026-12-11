@@ -28,15 +28,15 @@ export const CONFIGURED_ENGINE_PREFIX = 'configured:';
 export const isConfiguredEngineId = (id: string): boolean =>
   id.startsWith(CONFIGURED_ENGINE_PREFIX);
 
-/** Central registry. Built-ins live here permanently; configured engines are
- *  spliced in after the database list loads. */
-const registry: EngineDef[] = [
-  { id: 'stockfish-19', label: 'Stockfish 19', engineType: 'stockfish' },
-];
+/** Central registry. The app ships no engine of its own: git cannot contain a
+ *  real UCI binary, so a phantom built-in would only produce spawn errors.
+ *  Configured engines are spliced in after the database list loads. */
+const registry: EngineDef[] = [];
 
 export const ENGINE_REGISTRY: readonly EngineDef[] = registry;
 
-export const DEFAULT_ENGINE_ID = 'stockfish-19';
+/** No engine is selected until one is configured. */
+export const NO_ENGINE_ID = '';
 
 export const isEngineId = (id: string): boolean =>
   isConfiguredEngineId(id) || registry.some(e => e.id === id);
@@ -292,7 +292,8 @@ export function loadEngineSettings(
   }
 
   const rawEngine = store.getItem(LS_KEYS.engine);
-  const engineId = rawEngine !== null && isEngineId(rawEngine) ? rawEngine : DEFAULT_ENGINE_ID;
+  const engineId =
+    rawEngine !== null && rawEngine !== '' && isEngineId(rawEngine) ? rawEngine : NO_ENGINE_ID;
 
   return {
     enabled,

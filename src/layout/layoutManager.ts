@@ -263,7 +263,7 @@ export class LayoutManager {
       // The live UI lives in a viewport child that is exactly the Content
       // Area's size. The viewport clips overflowing content (an engine shrunk
       // between PV lines, for example) in every mode, while the resize handles
-      // and the red outline stay on the inner wrapper and are never clipped.
+      // and the Content Area edges stay on the inner wrapper and are never clipped.
       const inner = document.createElement('div');
       inner.className = 'layout-item__inner';
       const viewport = document.createElement('div');
@@ -370,7 +370,7 @@ export class LayoutManager {
   }
 
   /** Give the Content Area the intrinsic size of the actual UI the first time
-   *  it is shown. This is what keeps the red outline around the board square
+   *  it is shown. This is what keeps the Content Area around the board square
    *  or the small arrow selector instead of a large background panel. */
   /** Total height of the board's visible player strips inside the frame. */
   private playerStripHeight(root: HTMLElement): number {
@@ -395,7 +395,7 @@ export class LayoutManager {
     let height = rect.height > 0 ? rect.height : def.defaultHeight ?? available.height;
     if (boardTypes.has(item.type)) {
       // The Content Area is the board frame: a square board plus both player
-      // strips. Size it to the largest square that fits, so the red outline
+      // strips. Size it to the largest square that fits, so the Content Area
       // hugs the real board footprint instead of the full column width.
       const strips = this.playerStripHeight(root);
       const square = Math.max(40, Math.min(available.width, available.height - strips));

@@ -99,7 +99,6 @@ import { textExportDialog, textImportDialog } from './transferDialogs';
 import {
   ENGINE_REGISTRY,
   LS_KEYS,
-  DEFAULT_ENGINE_ID,
   DEFAULT_GAME_ANALYSIS_TIME_MS,
   loadAnalysisProfileId,
   loadAnalysisPanelOpen,
@@ -114,6 +113,7 @@ import {
   movetimeLabel,
   saveExpandedLines,
   threadsMax,
+  type EngineDef,
   type SystemLimits,
 } from './settings';
 import {
@@ -329,9 +329,17 @@ const engine = new EngineClient(
 const stmOf = (fen: string): 'w' | 'b' => (fen.split(' ')[1] === 'b' ? 'b' : 'w');
 const analysisPipeline = createAnalysisPipeline(engine, sessionAnalysis);
 
+/** Placeholder identity while no engine is configured. Nothing can be spawned
+ *  from it; it only keeps session bookkeeping (graph identity, saved history)
+ *  well-formed before the user adds an engine. */
+const NO_ENGINE_DEF: EngineDef = { id: '', label: 'No engine', engineType: 'custom' };
+
 const builtinSessionProfile = (): EngineProfile => {
   const settings = engine.getState().settings;
-  const def = ENGINE_REGISTRY.find(item => item.id === settings.engineId) ?? ENGINE_REGISTRY[0]!;
+  const def =
+    ENGINE_REGISTRY.find(item => item.id === settings.engineId) ??
+    ENGINE_REGISTRY[0] ??
+    NO_ENGINE_DEF;
   return builtinEngineProfile(def, settings);
 };
 
@@ -997,6 +1005,9 @@ const setLiveEnabled = (enabled: boolean): void => {
 
 panel = new EvalPanel(cevalEl, gaugeEl, {
   onToggle(enabled) {
+    // No configured engine: the switch is disabled in the panel, but never
+    // let a stray activation spawn the backend's fallback executable.
+    if (enabled && !engine.getState().settings.engineId) return;
     localStorage.setItem(LS_KEYS.enabled, String(enabled));
     if (enabled) {
       engine.enable();
@@ -1261,7 +1272,7 @@ const fitBoard = (element: HTMLElement, item: LayoutItem): void => {
   );
   if (!frame) return;
   // The Content Area is the square board box. The board must follow it, not
-  // an oversized parent panel, so the red outline and the board stay equal.
+  // an oversized parent panel, so the Content Area and the board stay equal.
   const content = element.querySelector<HTMLElement>(':scope > .layout-item__inner');
   const contentRect = content?.getBoundingClientRect();
   const outerRect = element.getBoundingClientRect();
@@ -1657,10 +1668,28 @@ const refreshConfiguredEngines = async (): Promise<void> => {
 
   const current = engine.getState().settings.engineId;
   if (ENGINE_REGISTRY.some(def => def.id === current)) {
-    gameAnalysisView?.setEngineId(current);
+    // Re-select even when the id is unchanged: an edited executable path must
+    // be pushed to the backend and the analysis profile re-resolved.
+    await selectEngine(current);
     return;
   }
-  await selectEngine(DEFAULT_ENGINE_ID);
+  // The stored selection no longer exists (or none was ever configured).
+  // Fall back to the first configured engine; when there is none, clear the
+  // selection so nothing points at a phantom built-in.
+  const next = ENGINE_REGISTRY[0]?.id;
+  if (next) {
+    await selectEngine(next);
+    return;
+  }
+  if (current) {
+    saveEngineSetting(localStorage, 'engineId', '');
+    engine.setSettings({ engineId: '' });
+  }
+  if (engine.getState().enabled) engine.disable();
+  gameAnalysisView?.setEngineId('');
+  panel.update(engine.getState(), app?.orientation ?? 'white');
+  refreshAnalyzeAvailability();
+  resetAnalysisSession();
 };
 
 void onAnalysisEvent(event => {

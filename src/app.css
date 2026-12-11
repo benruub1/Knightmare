@@ -130,6 +130,13 @@ main.analyse {
   min-height: 0;
 }
 
+/* While the engine's settings card or PV preview is open, its whole layout
+   item is lifted so later components (the move tree) cannot paint over the
+   fixed popover that stays inside this item's stacking context. */
+.layout-item--overlay {
+  z-index: 30;
+}
+
 .layout-item__inner > :not(.layout-item__resize) {
   min-width: 0;
   min-height: 0;
@@ -137,7 +144,7 @@ main.analyse {
 
 /* The clipped content viewport. It is exactly the Content Area's size, so
    content can never paint over a neighbouring component. The resize handles
-   and the red debug outline stay on `.layout-item__inner` above this layer,
+   and the Content Area boundary stay on `.layout-item__inner` above this layer,
    which keeps them fully visible and interactive. */
 .layout-item__viewport {
   position: static;
@@ -507,7 +514,7 @@ main.analyse {
   flex: none;
   /* The frame stacks the top bar, the square board and the bottom bar, so its
      own rect is the real board footprint (including both player strips). The
-     Content Area is measured from this frame, which keeps the red outline
+     Content Area is measured from this frame, which keeps its boundary
      around everything the board actually occupies. */
   display: flex;
   flex-direction: column;
@@ -1935,12 +1942,47 @@ body[data-eval-bar='off'] .eval-gauge {
 
 .ceval {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  flex-direction: column;
+  gap: 0.15rem;
   padding: 0.15rem 0 0.4rem;
   background: transparent;
   border-bottom: 1px solid #3d3a36;
   border-radius: 0;
+}
+
+/* Two rows: power/eval/status/settings keep the original height, while the
+   depth/nodes/progress readout is a shorter line below. */
+.ceval__row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.ceval__row--main {
+  min-height: 1.35rem;
+}
+
+.ceval__row--stats {
+  gap: 0.55rem;
+  min-height: 0.9rem;
+  color: var(--c-font-dim);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.ceval__depth,
+.ceval__nodes {
+  flex: none;
+  white-space: nowrap;
+}
+
+.ceval__nodes {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ceval__switch {
@@ -2057,12 +2099,14 @@ body[data-eval-bar='off'] .eval-gauge {
 }
 
 .ceval__settings {
-  position: absolute;
-  z-index: 10;
-  top: 2.9rem;
-  left: 0.4rem;
-  right: 0.4rem;
-  max-height: calc(100% - 3.2rem);
+  /* Fixed so neither the engine panel's scroll box nor the layout item's
+     clipped viewport can cut the card off. JS anchors it under the bar. */
+  position: fixed;
+  z-index: 80;
+  top: 0;
+  left: 0;
+  width: 260px;
+  max-height: 70vh;
   overflow: auto;
   padding: 0.5rem 0.6rem 0.6rem;
   background: #322f2b;
@@ -7141,18 +7185,6 @@ body[data-reduce-motion='on'] *::after {
   display: none !important;
 }
 
-/* Content Area debug outline. Set the variable to `none` (or delete this
-   variable and the block below) to switch it off; nothing else depends on
-   it. Outline never participates in layout, so dimensions are unaffected. */
-:root {
-  --layout-content-debug-outline: 2px solid #ff3b30;
-}
-
-.layout-edit .layout-item__inner {
-  outline: var(--layout-content-debug-outline);
-  outline-offset: -2px;
-}
-
 .layout-edit .layout-item__inner {
   cursor: grab;
   /* The Content Area is the drag surface, but its live UI must stay inert in
@@ -7233,7 +7265,7 @@ body[data-reduce-motion='on'] *::after {
 .analyse__component[data-component='analysisBoard'] .analyse__board-row {
   width: 100%;
   /* The Content Area is the square board itself; the row must not stretch to
-     the container height and leave dark space inside the red outline. */
+     the container height and leave dark space inside the Content Area. */
   height: auto;
   justify-content: flex-start;
 }

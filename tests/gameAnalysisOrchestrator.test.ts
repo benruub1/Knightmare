@@ -39,6 +39,7 @@ import type {
   EvaluationCheckpointInput,
 } from '../src/analysis/positionEvaluationRepository';
 import { positionKeyFromFen } from '../src/analysis/positionIdentity';
+import { setConfiguredEngines } from '../src/settings';
 
 const PGN = '1. e4 e5 2. Nf3 Nc6';
 const mainline = mainlineFromPgn(PGN);
@@ -806,42 +807,54 @@ test('profile resolution rejects mismatched or unsupported registered profiles',
 });
 
 test('builtin analysis profiles mirror the normal engine settings without registration', async () => {
-  const settings: EngineSettings = {
-    multipleLines: 2,
-    multipleArrows: 1,
-    movetimeMs: 8000,
-    threads: 4,
-    hashMb: 128,
-    engineId: 'stockfish-19',
-  };
-  const identity: EngineRuntimeIdentity = {
-    path: '/opt/stockfish',
-    name: 'Stockfish 17',
-    author: 'the Stockfish developers',
-    pathMatches: true,
-  };
-  const resolver = (current = settings) =>
-    new BuiltinEngineProfileResolver(() => current, { get: async () => identity });
+  setConfiguredEngines([
+    {
+      id: 'testfish',
+      label: 'TestFish 17',
+      executablePath: '/opt/stockfish',
+      detectedVersion: '17',
+    },
+  ]);
+  try {
+    const settings: EngineSettings = {
+      multipleLines: 2,
+      multipleArrows: 1,
+      movetimeMs: 8000,
+      threads: 4,
+      hashMb: 128,
+      engineId: 'configured:testfish',
+    };
+    const identity: EngineRuntimeIdentity = {
+      path: '/opt/stockfish',
+      name: 'TestFish 17',
+      author: 'the TestFish developers',
+      pathMatches: true,
+    };
+    const resolver = (current = settings) =>
+      new BuiltinEngineProfileResolver(() => current, { get: async () => identity });
 
-  const profileId = builtinEngineProfileId('stockfish-19');
-  const resolved = await resolver().resolve(profileId);
-  assert.equal(resolved.profile.id, profileId);
-  assert.equal(resolved.profile.engineId, 'stockfish-19');
-  assert.equal(resolved.profile.executableRef, '/opt/stockfish');
-  assert.deepEqual(resolved.profile.options, { threads: '4', hash: '128' });
-  assert.equal(resolved.threads, 4);
-  assert.equal(resolved.hashMb, 128);
+    const profileId = builtinEngineProfileId('configured:testfish');
+    const resolved = await resolver().resolve(profileId);
+    assert.equal(resolved.profile.id, profileId);
+    assert.equal(resolved.profile.engineId, 'configured:testfish');
+    assert.equal(resolved.profile.executableRef, '/opt/stockfish');
+    assert.deepEqual(resolved.profile.options, { threads: '4', hash: '128' });
+    assert.equal(resolved.threads, 4);
+    assert.equal(resolved.hashMb, 128);
 
-  await assert.rejects(
-    resolver().resolve(builtinEngineProfileId('missing')),
-    (error: unknown) =>
-      error instanceof EngineResolutionError && error.code === 'profile-not-found',
-  );
-  await assert.rejects(
-    resolver({ ...settings, engineId: 'other' }).resolve(profileId),
-    (error: unknown) =>
-      error instanceof EngineResolutionError && error.code === 'profile-unavailable',
-  );
+    await assert.rejects(
+      resolver().resolve(builtinEngineProfileId('missing')),
+      (error: unknown) =>
+        error instanceof EngineResolutionError && error.code === 'profile-not-found',
+    );
+    await assert.rejects(
+      resolver({ ...settings, engineId: 'other' }).resolve(profileId),
+      (error: unknown) =>
+        error instanceof EngineResolutionError && error.code === 'profile-unavailable',
+    );
+  } finally {
+    setConfiguredEngines([]);
+  }
 });
 
 test('position identity and mainline reconstruction stay tied to the existing tree model', () => {

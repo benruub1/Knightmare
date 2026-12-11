@@ -53,10 +53,18 @@ globalThis.requestAnimationFrame = win.requestAnimationFrame.bind(win);
 globalThis.cancelAnimationFrame = win.cancelAnimationFrame.bind(win);
 if (!win.devicePixelRatio) Object.defineProperty(win, 'devicePixelRatio', { value: 1, configurable: true });
 
-const makePanel = () => {
+const makePanel = (wrap = false) => {
   const host = doc.createElement('div');
   const gauge = doc.createElement('div');
-  doc.body.append(host, gauge);
+  let item: HTMLElement | undefined;
+  if (wrap) {
+    item = doc.createElement('div');
+    item.className = 'layout-item';
+    item.append(host);
+    doc.body.append(item, gauge);
+  } else {
+    doc.body.append(host, gauge);
+  }
   const toggled: boolean[] = [];
   const settings: { key: string; value: number | string }[] = [];
   const clicks: string[][] = [];
@@ -73,6 +81,7 @@ const makePanel = () => {
   });
   return {
     host,
+    item,
     gauge,
     panel,
     toggled,
@@ -86,7 +95,8 @@ const makePanel = () => {
 const state = (patch: Partial<ClientState>): ClientState => ({
   status: 'off',
   enabled: false,
-  settings: { ...DEFAULT_SETTINGS },
+  // Panel tests need a configured engine so the power switch is interactive.
+  settings: { ...DEFAULT_SETTINGS, engineId: 'configured:test-engine' },
   ...patch,
 });
 
@@ -159,7 +169,7 @@ test('computing: thinking ellipsis then depth meta; pv rows with scores for mult
       enabled: true,
       status: 'computing',
       fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
-      settings: { ...DEFAULT_SETTINGS, multipleLines: 2 },
+      settings: { ...DEFAULT_SETTINGS, engineId: 'configured:test-engine', multipleLines: 2 },
       eval: {
         depth: 14,
         nodes: 1_400_000,
@@ -173,7 +183,9 @@ test('computing: thinking ellipsis then depth meta; pv rows with scores for mult
     'white',
   );
   assert.equal(host.querySelector('.ceval__pearl')?.textContent, '+0.3');
-  assert.equal(host.querySelector('.ceval__meta')?.textContent, 'Depth 14 · 1.4 Mn/s');
+  assert.equal(host.querySelector('.ceval__meta')?.textContent, '');
+  assert.equal(host.querySelector('.ceval__depth')?.textContent, 'Depth 14');
+  assert.equal(host.querySelector('.ceval__nodes')?.textContent, '1.4 Mn/s');
   const rows = [...host.querySelectorAll('.pv')];
   assert.equal(rows.length, 2);
   assert.equal(rows[0]!.querySelector('strong')?.textContent, '+0.3');
@@ -331,78 +343,136 @@ test('preview board escapes panel clipping with fixed positioning', () => {
   assert.doesNotMatch(board, /position:\s*absolute/);
 });
 
-test('the engine bar ends with the settings button, after the progress bar', () => {
+test('the engine header splits into a tall main row and a compact stats row', () => {
   const { host } = makePanel();
   const bar = host.querySelector<HTMLElement>('.ceval')!;
-  const order = [...bar.children].map(child => child.className);
-  assert.equal(order[0], 'ceval__switch');
-  assert.equal(order[1], 'ceval__pearl');
-  assert.equal(order[2], 'ceval__meta');
-  // The Retry action sits between the status text and the progress bar; it is
-  // hidden unless the engine has failed.
-  assert.equal(order[3], 'ceval__retry');
-  assert.equal(order[4], 'ceval__progress');
-  assert.match(order[5] ?? '', /ceval__gear/, 'the settings button belongs on the right');
+  const rows = [...bar.children].map(child => child.className);
+  assert.equal(rows.length, 2);
+  assert.match(rows[0] ?? '', /ceval__row--main/);
+  assert.match(rows[1] ?? '', /ceval__row--stats/);
+
+  const main = [...bar.children[0]!.children].map(child => child.className);
+  assert.equal(main[0], 'ceval__switch');
+  assert.equal(main[1], 'ceval__pearl');
+  assert.equal(main[2], 'ceval__meta');
+  assert.equal(main[3], 'ceval__retry');
+  assert.match(main[4] ?? '', /ceval__gear/, 'the settings button belongs on the right');
+
+  const stats = [...bar.children[1]!.children].map(child => child.className);
+  assert.equal(stats[0], 'ceval__depth');
+  assert.equal(stats[1], 'ceval__nodes');
+  assert.equal(stats[2], 'ceval__progress');
 });
 
 test('gear opens settings; sliders/select/number changes report new values', () => {
-  const { host, panel, settings } = makePanel();
-  // Pin the hardware bounds so the threads slider offers 3 on every machine
-  // (CI runners can report as few as two logical CPUs).
-  panel.applyLimits({ logicalCpus: 8, totalRamMb: 16_384 });
-  panel.update(state({ enabled: true }), 'white');
-  const gear = host.querySelector<HTMLButtonElement>('.ceval__gear')!;
-  assert.equal(gear.querySelectorAll('path').length, 3, 'settings uses a hamburger icon');
-  assert.equal(gear.querySelector('circle'), null, 'gear/cog detail is gone');
-  gear.click();
-  const box = host.querySelector<HTMLElement>('.ceval__settings')!;
-  assert.equal(box.hidden, false);
-  assert.equal(gear.getAttribute('aria-expanded'), 'true');
-  // engine select (1), sliders: time/lines/arrows/threads/hash (5), number input (1)
-  const selects = box.querySelectorAll('select');
-  const ranges = box.querySelectorAll('input[type="range"]');
-  const nums = box.querySelectorAll('input[type="number"]');
-  assert.equal(selects.length, 1);
-  assert.equal(ranges.length, 5);
-  assert.equal(nums.length, 1);
-
-  // engine select reports its id
-  (selects[0] as HTMLSelectElement).value = 'stockfish-19';
-  (selects[0] as HTMLSelectElement).dispatchEvent(new dom.window.Event('change'));
-
-  // time slider: slot index 7 = 20 s
-  (ranges[0] as HTMLInputElement).value = '7';
-  (ranges[0] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
-
-  // lines slider → multipleLines = 2
-  (ranges[1] as HTMLInputElement).value = '2';
-  (ranges[1] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
-
-  // arrows slider → multipleArrows = 4
-  (ranges[2] as HTMLInputElement).value = '4';
-  (ranges[2] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
-
-  // threads slider → threads = 3
-  (ranges[3] as HTMLInputElement).value = '3';
-  (ranges[3] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
-
-  // hash slider: index 3 → HASH_VALUES[3] = 128
-  (ranges[4] as HTMLInputElement).value = '3';
-  (ranges[4] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
-
-  // custom seconds number input: 45 → 45000 ms
-  (nums[0] as HTMLInputElement).value = '45';
-  (nums[0] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
-
-  assert.deepEqual(settings, [
-    { key: 'engineId', value: 'stockfish-19' },
-    { key: 'movetimeMs', value: 20000 },
-    { key: 'multipleLines', value: 2 },
-    { key: 'multipleArrows', value: 4 },
-    { key: 'threads', value: 3 },
-    { key: 'hashMb', value: 128 },
-    { key: 'movetimeMs', value: 45000 },
+  setConfiguredEngines([
+    { id: 'engine-1', label: 'TestFish 19', executablePath: '/opt/testfish' },
   ]);
+  try {
+    const { host, panel, settings } = makePanel();
+    // Pin the hardware bounds so the threads slider offers 3 on every machine
+    // (CI runners can report as few as two logical CPUs).
+    panel.applyLimits({ logicalCpus: 8, totalRamMb: 16_384 });
+    panel.update(state({ enabled: true }), 'white');
+    const gear = host.querySelector<HTMLButtonElement>('.ceval__gear')!;
+    assert.equal(gear.querySelectorAll('path').length, 3, 'settings uses a hamburger icon');
+    assert.equal(gear.querySelector('circle'), null, 'gear/cog detail is gone');
+    gear.click();
+    const box = host.querySelector<HTMLElement>('.ceval__settings')!;
+    assert.equal(box.hidden, false);
+    assert.equal(gear.getAttribute('aria-expanded'), 'true');
+    // engine select (1), sliders: time/lines/arrows/threads/hash (5), number input (1)
+    const selects = box.querySelectorAll('select');
+    const ranges = box.querySelectorAll('input[type="range"]');
+    const nums = box.querySelectorAll('input[type="number"]');
+    assert.equal(selects.length, 1);
+    assert.equal(ranges.length, 5);
+    assert.equal(nums.length, 1);
+
+    // engine select reports its id
+    (selects[0] as HTMLSelectElement).value = 'configured:engine-1';
+    (selects[0] as HTMLSelectElement).dispatchEvent(new dom.window.Event('change'));
+
+    // time slider: slot index 7 = 20 s
+    (ranges[0] as HTMLInputElement).value = '7';
+    (ranges[0] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+    // lines slider → multipleLines = 2
+    (ranges[1] as HTMLInputElement).value = '2';
+    (ranges[1] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+    // arrows slider → multipleArrows = 4
+    (ranges[2] as HTMLInputElement).value = '4';
+    (ranges[2] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+    // threads slider → threads = 3
+    (ranges[3] as HTMLInputElement).value = '3';
+    (ranges[3] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+    // hash slider: index 3 → HASH_VALUES[3] = 128
+    (ranges[4] as HTMLInputElement).value = '3';
+    (ranges[4] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+    // custom seconds number input: 45 → 45000 ms
+    (nums[0] as HTMLInputElement).value = '45';
+    (nums[0] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+
+    assert.deepEqual(settings, [
+      { key: 'engineId', value: 'configured:engine-1' },
+      { key: 'movetimeMs', value: 20000 },
+      { key: 'multipleLines', value: 2 },
+      { key: 'multipleArrows', value: 4 },
+      { key: 'threads', value: 3 },
+      { key: 'hashMb', value: 128 },
+      { key: 'movetimeMs', value: 45000 },
+    ]);
+  } finally {
+    setConfiguredEngines([]);
+  }
+});
+
+test('no configured engine: switch disabled and the header says so', () => {
+  const { host, panel } = makePanel();
+  panel.update(
+    state({ settings: { ...DEFAULT_SETTINGS, engineId: '' } }),
+    'white',
+  );
+  const sw = host.querySelector<HTMLButtonElement>('.ceval__switch')!;
+  assert.equal(sw.disabled, true);
+  assert.equal(host.querySelector('.ceval__meta')?.textContent, 'No engine configured');
+  assert.equal(host.querySelector('.ceval__depth')?.textContent, '');
+  assert.equal(host.querySelector('.ceval__nodes')?.textContent, '');
+});
+
+test('engine state pushes do not snap the search-time slider while dragging', () => {
+  const { host, panel, settings } = makePanel();
+  panel.update(state({ enabled: true }), 'white');
+  host.querySelector<HTMLButtonElement>('.ceval__gear')!.click();
+  const range = host.querySelector<HTMLInputElement>('input[data-setting="movetimeMs"]')!;
+
+  range.value = '7'; // 20 s
+  fire(range, 'pointerdown');
+  // An info update carrying the still-committed 8 s value arrives mid-drag.
+  panel.update(state({ enabled: true }), 'white');
+  assert.equal(range.value, '7', 'the thumb keeps the slot the user is dragging to');
+
+  fire(range, 'pointerup');
+  panel.update(state({ enabled: true }), 'white');
+  assert.equal(range.value, '3', 'the committed state wins once the drag ends');
+
+  range.value = '7';
+  range.dispatchEvent(new dom.window.Event('change'));
+  assert.deepEqual(settings.at(-1), { key: 'movetimeMs', value: 20_000 });
+});
+
+test('settings lift the engine layout item above sibling components', () => {
+  const { host, item } = makePanel(true);
+  assert.ok(item);
+  const gear = host.querySelector<HTMLButtonElement>('.ceval__gear')!;
+  gear.click();
+  assert.equal(item!.classList.contains('layout-item--overlay'), true);
+  gear.click();
+  assert.equal(item!.classList.contains('layout-item--overlay'), false);
 });
 
 test('custom seconds input: invalid values revert to effective, valid ones apply', () => {
@@ -756,6 +826,9 @@ test('refreshEngines rebuilds the engine select after configured engines change'
   const { host, panel } = makePanel();
   const select = host.querySelector<HTMLSelectElement>('select[data-setting="engineId"]')!;
   assert.ok(select);
+  assert.deepEqual([...select.options].map(option => option.value), ['']);
+  assert.equal(select.options[0]!.textContent, 'No engine configured');
+  assert.equal(select.options[0]!.disabled, true);
   try {
     setConfiguredEngines([
       {
@@ -768,15 +841,15 @@ test('refreshEngines rebuilds the engine select after configured engines change'
     panel.refreshEngines();
     assert.deepEqual(
       [...select.options].map(option => option.value),
-      ['stockfish-19', 'configured:engine-1'],
+      ['configured:engine-1'],
     );
-    assert.equal(select.options[1]!.textContent, 'TestFish 19');
+    assert.equal(select.options[0]!.textContent, 'TestFish 19');
   } finally {
     setConfiguredEngines([]);
     panel.refreshEngines();
   }
   assert.deepEqual(
     [...select.options].map(option => option.value),
-    ['stockfish-19'],
+    [''],
   );
 });

@@ -259,6 +259,16 @@ export const initGameAnalysisView = (
   const renderEngineOptions = (): void => {
     const current = engineEl.value;
     engineEl.replaceChildren();
+    if (ENGINE_REGISTRY.length === 0) {
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = 'No engine configured';
+      placeholder.disabled = true;
+      engineEl.append(placeholder);
+      engineEl.value = '';
+      engineEl.disabled = true;
+      return;
+    }
     for (const def of ENGINE_REGISTRY) {
       const option = document.createElement('option');
       option.value = def.id;
@@ -269,7 +279,7 @@ export const initGameAnalysisView = (
       ? current
       : (ENGINE_REGISTRY[0]?.id ?? '');
     if (wanted) engineEl.value = wanted;
-    engineEl.disabled = ENGINE_REGISTRY.length === 0;
+    engineEl.disabled = false;
   };
   renderEngineOptions();
   engineEl.addEventListener('change', () => {

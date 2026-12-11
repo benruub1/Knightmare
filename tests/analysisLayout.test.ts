@@ -14,13 +14,13 @@ const rule = (selector: string): string => {
   return css.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
 };
 
-test('the Analysis navigation icon is the supplied pawn silhouette', () => {
+test('the Analysis navigation icon is the supplied outlined pawn artwork', () => {
   const nav = html.match(/<a[^>]+data-nav-group="analysis"[\s\S]*?<\/a>/)?.[0] ?? '';
-  assert.match(nav, /<svg[^>]*fill="currentColor"/);
-  assert.doesNotMatch(nav, /fill="none"/);
-  // The path is traced from the supplied artwork, which is a tall pawn
-  // (roughly 1000x1790) rather than a 24x24 square glyph.
-  assert.match(nav, /<svg[^>]*viewBox="0 0 1000 1790"/);
+  // The traced silhouette is rendered as an outline: no fill, a currentColor
+  // stroke, and a padded viewBox so the stroke is never clipped.
+  assert.match(nav, /<svg[^>]*fill="none"/);
+  assert.match(nav, /<svg[^>]*stroke="currentColor"/);
+  assert.match(nav, /<svg[^>]*viewBox="-100 -100 1200 1990"/);
   const path = nav.match(/<path d="([^"]+)"/)?.[1] ?? '';
   assert.ok(path.length > 1000, 'the traced silhouette path is present');
   assert.match(path, /^M/);
@@ -269,16 +269,10 @@ test('engine lines share one score column, so their moves start at the same x', 
   assert.match(score, /font-variant-numeric:\s*tabular-nums/);
 });
 
-test('the Content Area debug outline is centralized and editor-only', () => {
-  const variable = css.match(/--layout-content-debug-outline:\s*([^;]+);/)?.[1] ?? '';
-  assert.match(variable, /#ff3b30/, 'one central red debug variable');
-  const debugRule = rule('.layout-edit .layout-item__inner');
-  assert.match(debugRule, /outline:\s*var\(--layout-content-debug-outline\)/);
-  assert.doesNotMatch(
-    css,
-    /(?:^|\n)\s*\.layout-item__inner\s*\{[^}]*outline:/,
-    'the outline is not applied outside edit mode',
-  );
+test('the layout editor paints no developer debug outline', () => {
+  assert.doesNotMatch(css, /--layout-content-debug-outline/);
+  assert.doesNotMatch(css, /#ff3b30/);
+  assert.doesNotMatch(rule('.layout-edit .layout-item__inner'), /outline:/);
 });
 
 test('the editor header floats above its container and never eats content space', () => {
@@ -303,9 +297,10 @@ test('the Content Area clips widget content in a viewport separate from its hand
   assert.match(viewport, /min-height:\s*0/);
   assert.match(viewport, /display:\s*flex/);
 
-  // The red outline and the handles stay on the inner wrapper, above the
-  // clipped viewport, so they are never cut off.
-  assert.match(rule('.layout-edit .layout-item__inner'), /outline:/);
+  // The engine settings card and PV preview escape the clip by positioning
+  // themselves fixed; the inner wrapper itself carries no debug outline.
+  assert.doesNotMatch(rule('.layout-edit .layout-item__inner'), /outline:/);
+  assert.match(rule('.ceval__settings'), /position:\s*fixed/);
 
   // The engine template no longer opts out of clipping.
   const engineTemplate = rule(
@@ -317,7 +312,7 @@ test('the Content Area clips widget content in a viewport separate from its hand
 
   // Compact template sizing belongs to the Content Area (layout manager), not
   // to the rendered child; stretching the child is what moved the Arrow Layers
-  // pills away from the red box.
+  // pills away from the Content Area.
   assert.doesNotMatch(
     css,
     /\.layout-item--template[^{]*\.layout-item__inner\s*>\s*:not\(\.layout-item__resize\)[^{]*\{[^}]*min-height/,
