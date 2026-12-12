@@ -156,19 +156,18 @@ test('the real editor moves a component between columns', () => {
 test('the real editor reorders a component within its column', () => {
   const { editor, elements, root } = openEditor();
   const before = inColumn(root, 'right');
-  assert.deepEqual(before.slice(0, 2), ['arrowLayers', 'engine']);
+  assert.deepEqual(before, ['engine', 'moveTree'], 'the captured default page starts here');
 
-  // Right column currently holds arrowLayers, engine, explorer. Move arrowLayers
-  // below engine and explorer.
+  // Move engine below moveTree, still inside the right column.
   drag(
-    elements.get('arrowLayers')!.querySelector<HTMLElement>('.layout-item__grip')!,
+    elements.get('engine')!.querySelector<HTMLElement>('.layout-item__grip')!,
     [700, 50],
     [700, 260],
   );
 
-  assert.deepEqual(inColumn(root, 'right'), ['engine', 'explorer', 'arrowLayers']);
+  assert.deepEqual(inColumn(root, 'right'), ['moveTree', 'engine']);
   assert.equal(
-    editor.currentPage!.layout.find(entry => entry.type === 'arrowLayers')!.order,
-    2,
+    editor.currentPage!.layout.find(entry => entry.type === 'engine')!.order,
+    1,
   );
 });

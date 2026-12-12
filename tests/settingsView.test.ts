@@ -254,13 +254,14 @@ test('Analysis settings lists pages and delegates management actions', () => {
   const rows = [...root.querySelectorAll<HTMLElement>('.analysis-template')];
   assert.deepEqual(
     rows.map(row => row.dataset.templateId),
-    ['analysis', 'study', 'editor'],
+    ['analysis', 'analysis-1', 'preparation', 'study', 'editor'],
   );
   assert.ok(rows[0]!.classList.contains('is-default'));
   assert.ok(rows[0]!.classList.contains('is-current'));
   assert.match(rows[0]!.textContent ?? '', /Default/);
   assert.match(rows[0]!.textContent ?? '', /Permanent/);
-  assert.match(rows[2]!.textContent ?? '', /Board editor/);
+  assert.match(rows[2]!.textContent ?? '', /Preparation/);
+  assert.match(rows[4]!.textContent ?? '', /Board editor/);
 
   const rowAt = (index: number): HTMLElement =>
     root.querySelectorAll<HTMLElement>('.analysis-template')[index]!;
@@ -278,7 +279,7 @@ test('Analysis settings lists pages and delegates management actions', () => {
     'create:editor',
     'edit:analysis',
     'rename:analysis',
-    'remove:study',
+    'remove:analysis-1',
   ]);
 
   // The returned updater repaints from the current provider state.
@@ -360,7 +361,9 @@ test('analysis pages expose a grip for drag and keyboard reordering', () => {
     'a placeholder marks the insertion point',
   );
   pointer(dom.window, 'pointerup');
-  assert.deepEqual(moved[1], ['analysis', 2]);
+  // jsdom gives every row a zero-sized rect, so the pointer drop falls back to
+  // the end of the list regardless of how many default pages exist.
+  assert.deepEqual(moved[1], ['analysis', state.pages.length - 1]);
   assert.equal(dom.window.document.querySelector('.analysis-template--drag-ghost'), null);
   assert.ok(rows.length >= 3);
 });

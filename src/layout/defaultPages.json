@@ -1,0 +1,1086 @@
+[
+  {
+    "id": "analysis",
+    "name": "Analysis",
+    "kind": "analysis",
+    "permanent": true,
+    "layout": [
+      {
+        "type": "arrowLayers",
+        "column": "left",
+        "order": 0,
+        "width": 100,
+        "height": 49,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 49,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 150,
+          "minHeight": 40
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 202,
+          "x": 0,
+          "y": 9,
+          "height": 40,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "bottom",
+          "minWidth": 150,
+          "minHeight": 40
+        }
+      },
+      {
+        "type": "library",
+        "column": "left",
+        "order": 1,
+        "width": 100,
+        "height": 281,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 281,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 120
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 263,
+          "x": null,
+          "y": null,
+          "height": 278,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 120
+        }
+      },
+      {
+        "type": "explorer",
+        "column": "left",
+        "order": 2,
+        "width": 100,
+        "height": 373,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 373,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 263,
+          "x": null,
+          "y": null,
+          "height": 373,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        }
+      },
+      {
+        "type": "analysisBoard",
+        "column": "middle",
+        "order": 0,
+        "width": 100,
+        "height": 647,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 647,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 260
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 589,
+          "x": null,
+          "y": null,
+          "height": 647,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "center",
+          "minWidth": 260,
+          "minHeight": 260
+        }
+      },
+      {
+        "type": "gameAnalysis",
+        "column": "middle",
+        "order": 1,
+        "width": 100,
+        "height": 387,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 387,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 96
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 557,
+          "x": null,
+          "y": null,
+          "height": 387,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 96
+        }
+      },
+      {
+        "type": "engine",
+        "column": "right",
+        "order": 0,
+        "width": 100,
+        "height": 199,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 199,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 316,
+          "x": null,
+          "y": null,
+          "height": 198,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        }
+      },
+      {
+        "type": "moveTree",
+        "column": "right",
+        "order": 1,
+        "width": 100,
+        "height": 512,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 512,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 180
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 358,
+          "x": null,
+          "y": null,
+          "height": 512,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "center",
+          "minWidth": 200,
+          "minHeight": 180
+        }
+      }
+    ],
+    "columns": [
+      {
+        "id": "left",
+        "width": 22.1,
+        "scroll": true
+      },
+      {
+        "id": "middle",
+        "width": 51.7,
+        "scroll": true
+      },
+      {
+        "id": "right",
+        "width": 26.2,
+        "scroll": true
+      }
+    ],
+    "scroll": "independent",
+    "preset": "custom"
+  },
+  {
+    "id": "analysis-1",
+    "name": "Analysis (1)",
+    "kind": "analysis",
+    "permanent": false,
+    "layout": [
+      {
+        "type": "library",
+        "column": "left",
+        "order": 0,
+        "width": 100,
+        "height": null,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 120
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 120
+        }
+      },
+      {
+        "type": "moveTree",
+        "column": "left",
+        "order": 1,
+        "width": 100,
+        "height": null,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 180
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 180
+        }
+      },
+      {
+        "type": "analysisBoard",
+        "column": "middle",
+        "order": 0,
+        "width": 100,
+        "height": null,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 260
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 260
+        }
+      },
+      {
+        "type": "gameAnalysis",
+        "column": "middle",
+        "order": 1,
+        "width": 100,
+        "height": null,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 96
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 96
+        }
+      },
+      {
+        "type": "arrowLayers",
+        "column": "right",
+        "order": 0,
+        "width": 100,
+        "height": null,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 150,
+          "minHeight": 40
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 150,
+          "minHeight": 40
+        }
+      },
+      {
+        "type": "engine",
+        "column": "right",
+        "order": 1,
+        "width": 100,
+        "height": null,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        }
+      },
+      {
+        "type": "explorer",
+        "column": "right",
+        "order": 2,
+        "width": 100,
+        "height": null,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        }
+      }
+    ],
+    "columns": [
+      {
+        "id": "left",
+        "width": 22,
+        "scroll": true
+      },
+      {
+        "id": "middle",
+        "width": 56,
+        "scroll": true
+      },
+      {
+        "id": "right",
+        "width": 22,
+        "scroll": true
+      }
+    ],
+    "scroll": "independent",
+    "preset": "three"
+  },
+  {
+    "id": "preparation",
+    "name": "Preparation",
+    "kind": "analysis",
+    "permanent": false,
+    "layout": [
+      {
+        "type": "analysisBoard",
+        "column": "left",
+        "order": 0,
+        "width": 100,
+        "height": 626,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 626,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 260
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 573,
+          "x": 156,
+          "y": 0,
+          "height": 626,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 260
+        }
+      },
+      {
+        "type": "gameAnalysis",
+        "column": "left",
+        "order": 1,
+        "width": 100,
+        "height": 417,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 417,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 96
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 643,
+          "x": 93,
+          "y": 0,
+          "height": 417,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 96
+        }
+      },
+      {
+        "type": "arrowLayers",
+        "column": "middle",
+        "order": 0,
+        "width": 100,
+        "height": 40,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 40,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 150,
+          "minHeight": 40
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 196,
+          "x": 166,
+          "y": 0,
+          "height": 40,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 150,
+          "minHeight": 40
+        }
+      },
+      {
+        "type": "engine",
+        "column": "middle",
+        "order": 1,
+        "width": 100,
+        "height": 197,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 197,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 361,
+          "x": 1,
+          "y": 0,
+          "height": 197,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        }
+      },
+      {
+        "type": "moveTree",
+        "column": "middle",
+        "order": 2,
+        "width": 98,
+        "height": 459,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 98,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 459,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 180
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": 353,
+          "x": 1,
+          "y": 0,
+          "height": 459,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 180
+        }
+      }
+    ],
+    "columns": [
+      {
+        "id": "left",
+        "width": 70.7,
+        "scroll": true
+      },
+      {
+        "id": "middle",
+        "width": 29.3,
+        "scroll": true
+      }
+    ],
+    "scroll": "independent",
+    "preset": "custom"
+  },
+  {
+    "id": "study",
+    "name": "Study",
+    "kind": "analysis",
+    "permanent": false,
+    "layout": [
+      {
+        "type": "arrowLayers",
+        "column": "left",
+        "order": 0,
+        "width": 100,
+        "height": null,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 150,
+          "minHeight": 40
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 150,
+          "minHeight": 40
+        }
+      },
+      {
+        "type": "analysisBoard",
+        "column": "middle",
+        "order": 0,
+        "width": 96.1,
+        "height": 600,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 96.1,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 600,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "center",
+          "minWidth": 260,
+          "minHeight": 260
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 260
+        }
+      },
+      {
+        "type": "engine",
+        "column": "right",
+        "order": 0,
+        "width": 100,
+        "height": 202,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 202,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        }
+      },
+      {
+        "type": "moveTree",
+        "column": "right",
+        "order": 1,
+        "width": 100,
+        "height": 407,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 407,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 180
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 200,
+          "minHeight": 180
+        }
+      }
+    ],
+    "columns": [
+      {
+        "id": "left",
+        "width": 14.4,
+        "scroll": true
+      },
+      {
+        "id": "middle",
+        "width": 61.5,
+        "scroll": true
+      },
+      {
+        "id": "right",
+        "width": 24.1,
+        "scroll": true
+      }
+    ],
+    "scroll": "independent",
+    "preset": "custom"
+  },
+  {
+    "id": "editor",
+    "name": "Board editor",
+    "kind": "editor",
+    "permanent": false,
+    "layout": [
+      {
+        "type": "blackPieces",
+        "column": "left",
+        "order": 0,
+        "width": 48.6,
+        "height": 120,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 48.6,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 120,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "center",
+          "minWidth": 160,
+          "minHeight": 120
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 160,
+          "minHeight": 120
+        }
+      },
+      {
+        "type": "editorBoard",
+        "column": "left",
+        "order": 1,
+        "width": 63.4,
+        "height": 520,
+        "settings": {
+          "swapPieceBoxes": true
+        },
+        "collapsed": false,
+        "outer": {
+          "width": 63.4,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 520,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "center",
+          "minWidth": 260,
+          "minHeight": 300
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 260,
+          "minHeight": 300
+        }
+      },
+      {
+        "type": "whitePieces",
+        "column": "left",
+        "order": 2,
+        "width": 46.4,
+        "height": 120,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 46.4,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 120,
+          "padding": 0,
+          "alignH": "center",
+          "alignV": "center",
+          "minWidth": 160,
+          "minHeight": 120
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 160,
+          "minHeight": 120
+        }
+      },
+      {
+        "type": "editorOptions",
+        "column": "middle",
+        "order": 0,
+        "width": 100,
+        "height": 127,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 127,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 120
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 120
+        }
+      },
+      {
+        "type": "positionInfo",
+        "column": "middle",
+        "order": 1,
+        "width": 100,
+        "height": 297,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": 297,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 220,
+          "minHeight": 160
+        }
+      },
+      {
+        "type": "fenIO",
+        "column": "middle",
+        "order": 2,
+        "width": 100,
+        "height": null,
+        "settings": {},
+        "collapsed": false,
+        "outer": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 240,
+          "minHeight": 160
+        },
+        "inner": {
+          "width": 100,
+          "widthPx": null,
+          "x": null,
+          "y": null,
+          "height": null,
+          "padding": 0,
+          "alignH": "left",
+          "alignV": "top",
+          "minWidth": 240,
+          "minHeight": 160
+        }
+      }
+    ],
+    "columns": [
+      {
+        "id": "left",
+        "width": 72.4,
+        "scroll": true
+      },
+      {
+        "id": "middle",
+        "width": 27.6,
+        "scroll": true
+      }
+    ],
+    "scroll": "independent",
+    "preset": "custom"
+  }
+]

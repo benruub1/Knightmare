@@ -6,6 +6,7 @@
 // page and only writes back through AnalysisPagesController.saveLayout.
 
 import type { KeyValueStore } from '../settings';
+import defaultPagesData from './defaultPages.json';
 
 export type PageKind = 'analysis' | 'editor';
 export type LayoutColumn = 'left' | 'middle' | 'right';
@@ -347,12 +348,14 @@ export interface AnalysisPage {
 }
 
 export interface PagesState {
-  version: 4;
+  version: 5;
   pages: AnalysisPage[];
   defaultPageId: string;
 }
 
 export const DEFAULT_ANALYSIS_PAGE_ID = 'analysis';
+export const DEFAULT_SECOND_ANALYSIS_PAGE_ID = 'analysis-1';
+export const DEFAULT_PREPARATION_PAGE_ID = 'preparation';
 export const DEFAULT_STUDY_PAGE_ID = 'study';
 export const DEFAULT_EDITOR_PAGE_ID = 'editor';
 
@@ -524,13 +527,17 @@ export const createPage = (
   preset: 'three',
 });
 
+/** The stock workspace, exported from a hand-arranged session and kept in
+ *  `defaultPages.json` so the shipped pages match what the editor actually
+ *  produces (column widths, outer/inner boxes, per-component settings) instead
+ *  of a hand-maintained approximation. */
+const defaultPageSeeds = defaultPagesData as unknown as AnalysisPage[];
+
 export const createDefaultPages = (): PagesState => ({
-  version: 4,
-  pages: [
-    createPage('analysis', 'Analysis', DEFAULT_ANALYSIS_PAGE_ID, true),
-    createPage('analysis', 'Study', DEFAULT_STUDY_PAGE_ID),
-    createPage('editor', 'Board editor', DEFAULT_EDITOR_PAGE_ID),
-  ],
+  version: 5,
+  // sanitizePage returns fresh objects, so callers may mutate the result
+  // without touching the shared seed data.
+  pages: defaultPageSeeds.map(seed => sanitizePage(seed)),
   defaultPageId: DEFAULT_ANALYSIS_PAGE_ID,
 });
 
@@ -981,10 +988,10 @@ const ensureArrowLayers = (page: AnalysisPage): void => {
 };
 
 export const sanitizePages = (state: PagesState | undefined): PagesState => {
-  const fallback = createDefaultPages();
-  if (!state || !Array.isArray(state.pages)) return fallback;
+  if (!state || !Array.isArray(state.pages)) return createDefaultPages();
   // Version 3 introduced the standalone arrow-layer selector; version 4 added
-  // explicit inner/outer boxes. Legacy layouts get boxes in sanitizeItem().
+  // explicit inner/outer boxes; version 5 added the second Analysis and
+  // Preparation templates. Legacy layouts get boxes in sanitizeItem().
   const version = state.version as number;
   const migrating = version < 3;
   const ids = new Set<string>();
@@ -1006,6 +1013,9 @@ export const sanitizePages = (state: PagesState | undefined): PagesState => {
       }),
     );
   }
+  // Nothing usable was stored: treat it like a missing value so the user gets
+  // the whole stock workspace instead of a bare permanent page.
+  if (pages.length === 0) return createDefaultPages();
   let permanent = pages.find(page => page.id === DEFAULT_ANALYSIS_PAGE_ID);
   if (!permanent) {
     permanent = createPage('analysis', 'Analysis', DEFAULT_ANALYSIS_PAGE_ID, true);
@@ -1025,8 +1035,20 @@ export const sanitizePages = (state: PagesState | undefined): PagesState => {
   if (migrating) {
     for (const page of pages) ensureArrowLayers(page);
   }
-  if (pages.length === 0) pages.push(...fallback.pages);
-  return { version: 4, pages, defaultPageId: permanent.id };
+  // Version 5 added the second Analysis page and Preparation. Add them once to
+  // older saves, right after the permanent page, so the templates are
+  // discoverable without wiping the user's own arrangement. Saving as version
+  // 5 records the migration: a page deleted later stays deleted instead of
+  // reappearing on the next load.
+  if (version < 5) {
+    let insertAt = pages.indexOf(permanent) + 1;
+    for (const id of [DEFAULT_SECOND_ANALYSIS_PAGE_ID, DEFAULT_PREPARATION_PAGE_ID]) {
+      if (pages.some(page => page.id === id)) continue;
+      const seed = defaultPageSeeds.find(page => page.id === id);
+      if (seed) pages.splice(insertAt++, 0, sanitizePage(seed));
+    }
+  }
+  return { version: 5, pages, defaultPageId: permanent.id };
 };
 
 export const loadPages = (store: KeyValueStore): PagesState => {

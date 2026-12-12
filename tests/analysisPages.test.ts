@@ -7,6 +7,8 @@ import { AnalysisPagesController } from '../src/analysisPages';
 import {
   DEFAULT_ANALYSIS_PAGE_ID,
   DEFAULT_EDITOR_PAGE_ID,
+  DEFAULT_PREPARATION_PAGE_ID,
+  DEFAULT_SECOND_ANALYSIS_PAGE_ID,
   DEFAULT_STUDY_PAGE_ID,
   applyPreset,
   canAddComponent,
@@ -85,18 +87,62 @@ const withBase = (page: Partial<AnalysisPage> & Pick<AnalysisPage, 'id' | 'kind'
   ...page,
 });
 
-test('default pages: permanent Analysis, Study, and Board editor', () => {
+test('default pages: the captured Analysis, Analysis (1), Preparation, Study and Board editor', () => {
   const state = createDefaultPages();
   assert.deepEqual(
     state.pages.map(page => [page.id, page.name, page.kind, page.permanent]),
     [
       [DEFAULT_ANALYSIS_PAGE_ID, 'Analysis', 'analysis', true],
+      [DEFAULT_SECOND_ANALYSIS_PAGE_ID, 'Analysis (1)', 'analysis', false],
+      [DEFAULT_PREPARATION_PAGE_ID, 'Preparation', 'analysis', false],
       [DEFAULT_STUDY_PAGE_ID, 'Study', 'analysis', false],
       [DEFAULT_EDITOR_PAGE_ID, 'Board editor', 'editor', false],
     ],
   );
   assert.equal(state.defaultPageId, DEFAULT_ANALYSIS_PAGE_ID);
-  assert.equal(state.version, 4);
+  assert.equal(state.version, 5);
+});
+
+test('the captured default pages keep their columns and component order', () => {
+  const state = createDefaultPages();
+  const analysis = state.pages.find(page => page.id === DEFAULT_ANALYSIS_PAGE_ID)!;
+  assert.deepEqual(
+    analysis.columns.map(column => [column.id, column.width]),
+    [
+      ['left', 22.1],
+      ['middle', 51.7],
+      ['right', 26.2],
+    ],
+  );
+  assert.deepEqual(
+    analysis.layout.map(entry => [entry.column, entry.type]),
+    [
+      ['left', 'arrowLayers'],
+      ['left', 'library'],
+      ['left', 'explorer'],
+      ['middle', 'analysisBoard'],
+      ['middle', 'gameAnalysis'],
+      ['right', 'engine'],
+      ['right', 'moveTree'],
+    ],
+  );
+
+  const preparation = state.pages.find(page => page.id === DEFAULT_PREPARATION_PAGE_ID)!;
+  assert.deepEqual(preparation.columns.map(column => column.id), ['left', 'middle']);
+  assert.deepEqual(
+    preparation.layout.map(entry => entry.type),
+    ['analysisBoard', 'gameAnalysis', 'arrowLayers', 'engine', 'moveTree'],
+  );
+
+  const editor = state.pages.find(page => page.id === DEFAULT_EDITOR_PAGE_ID)!;
+  assert.deepEqual(
+    editor.layout.map(entry => entry.type),
+    ['blackPieces', 'editorBoard', 'whitePieces', 'editorOptions', 'positionInfo', 'fenIO'],
+  );
+  assert.equal(
+    editor.layout.find(entry => entry.type === 'editorBoard')!.settings.swapPieceBoxes,
+    true,
+  );
 });
 
 test('default layouts keep the board component on its matching page kind', () => {
@@ -300,10 +346,16 @@ test('sanitizePages repairs the permanent page and migrates old data', () => {
       } as AnalysisPage,
     ],
   } as unknown as PagesState);
-  assert.equal(state.version, 4);
+  assert.equal(state.version, 5);
   assert.deepEqual(
     state.pages.map(page => page.id),
-    [DEFAULT_ANALYSIS_PAGE_ID, 'one', 'two'],
+    [
+      DEFAULT_ANALYSIS_PAGE_ID,
+      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
+      DEFAULT_PREPARATION_PAGE_ID,
+      'one',
+      'two',
+    ],
   );
   assert.equal(state.defaultPageId, DEFAULT_ANALYSIS_PAGE_ID);
   assert.equal(state.pages[0]!.permanent, true);
@@ -411,7 +463,8 @@ test('cycleComponentAlignment walks the three placements on each axis', () => {
     page = cycleComponentAlignment(page, 'engine', 'horizontal');
     horizontal.push(page.layout.find(entry => entry.type === 'engine')!.inner.alignH);
   }
-  assert.deepEqual(horizontal, ['center', 'right', 'left', 'center']);
+  // The captured Analysis page starts at center, so the cycle is right → left → center.
+  assert.deepEqual(horizontal, ['right', 'left', 'center', 'right']);
 
   let vertical: string[] = [];
   for (let i = 0; i < 4; i += 1) {
@@ -431,7 +484,7 @@ test('legacy single-axis alignment migrates to both axes', () => {
     minHeight: 40,
   });
   const state = sanitizePages({
-    version: 4 as unknown as PagesState['version'],
+    version: 5 as unknown as PagesState['version'],
     defaultPageId: DEFAULT_ANALYSIS_PAGE_ID,
     pages: [
       withBase({
@@ -491,19 +544,20 @@ test('version-2 pages gain the arrow selector exactly once', () => {
     1,
     'existing right-column items move down',
   );
-  assert.ok(!state.pages[1]!.layout.some(entry => entry.type === 'arrowLayers'));
+  const editor = state.pages.find(page => page.id === DEFAULT_EDITOR_PAGE_ID)!;
+  assert.ok(!editor.layout.some(entry => entry.type === 'arrowLayers'));
 
   const reloaded = sanitizePages(state);
   assert.equal(
     reloaded.pages[0]!.layout.filter(entry => entry.type === 'arrowLayers').length,
     1,
-    'version 4 data is not migrated again',
+    'version 5 data is not migrated again',
   );
 });
 
-test('version-3 data is left alone even without the arrow selector', () => {
+test('current-version data is left alone even without the arrow selector', () => {
   const state = sanitizePages({
-    version: 4,
+    version: 5 as unknown as PagesState['version'],
     defaultPageId: DEFAULT_ANALYSIS_PAGE_ID,
     pages: [
       withBase({
@@ -515,6 +569,66 @@ test('version-3 data is left alone even without the arrow selector', () => {
     ],
   });
   assert.ok(!state.pages[0]!.layout.some(entry => entry.type === 'arrowLayers'));
+});
+
+test('older saves gain the captured Analysis (1) and Preparation once', () => {
+  const store = memoryStore();
+  const legacy = {
+    version: 4,
+    defaultPageId: DEFAULT_ANALYSIS_PAGE_ID,
+    pages: [
+      withBase({
+        id: DEFAULT_ANALYSIS_PAGE_ID,
+        name: 'Analysis',
+        kind: 'analysis',
+        permanent: true,
+        layout: [layoutItem('analysisBoard', 'middle', 0)],
+      }),
+      withBase({
+        id: DEFAULT_STUDY_PAGE_ID,
+        name: 'Study',
+        kind: 'analysis',
+        layout: [layoutItem('analysisBoard', 'middle', 0)],
+      }),
+      withBase({
+        id: DEFAULT_EDITOR_PAGE_ID,
+        name: 'Board editor',
+        kind: 'editor',
+        layout: [layoutItem('editorBoard', 'middle', 0)],
+      }),
+    ],
+  };
+
+  const migrated = sanitizePages(legacy as unknown as PagesState);
+  assert.equal(migrated.version, 5);
+  assert.deepEqual(
+    migrated.pages.map(page => page.id),
+    [
+      DEFAULT_ANALYSIS_PAGE_ID,
+      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
+      DEFAULT_PREPARATION_PAGE_ID,
+      DEFAULT_STUDY_PAGE_ID,
+      DEFAULT_EDITOR_PAGE_ID,
+    ],
+    'the new templates slot in after the permanent page',
+  );
+  // The existing pages keep their own layouts; only the new templates are added.
+  assert.equal(migrated.pages[3]!.layout.length, 1);
+  assert.equal(
+    migrated.pages[1]!.layout.some(entry => entry.type === 'analysisBoard'),
+    true,
+  );
+
+  // Version 5 is now persisted, so deleting an added template stays deleted.
+  savePages(store, migrated);
+  const without = loadPages(store);
+  assert.equal(removePage(without, DEFAULT_SECOND_ANALYSIS_PAGE_ID), true);
+  assert.equal(removePage(without, DEFAULT_PREPARATION_PAGE_ID), true);
+  savePages(store, without);
+  assert.deepEqual(
+    loadPages(store).pages.map(page => page.id),
+    [DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_STUDY_PAGE_ID, DEFAULT_EDITOR_PAGE_ID],
+  );
 });
 
 test('only the permanent analysis page is protected from deletion', () => {
@@ -552,7 +666,13 @@ test('movePage reorders pages and clamps at the edges', () => {
   assert.equal(movePage(state, DEFAULT_EDITOR_PAGE_ID, -1), true);
   assert.deepEqual(
     state.pages.map(page => page.id),
-    [DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_EDITOR_PAGE_ID, DEFAULT_STUDY_PAGE_ID],
+    [
+      DEFAULT_ANALYSIS_PAGE_ID,
+      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
+      DEFAULT_PREPARATION_PAGE_ID,
+      DEFAULT_EDITOR_PAGE_ID,
+      DEFAULT_STUDY_PAGE_ID,
+    ],
   );
   assert.equal(movePage(state, DEFAULT_ANALYSIS_PAGE_ID, -1), false);
   assert.equal(movePage(state, DEFAULT_STUDY_PAGE_ID, 5), false);
@@ -563,12 +683,24 @@ test('movePageTo reorders pages to an absolute index', () => {
   assert.equal(movePageTo(state, DEFAULT_EDITOR_PAGE_ID, 0), true);
   assert.deepEqual(
     state.pages.map(page => page.id),
-    [DEFAULT_EDITOR_PAGE_ID, DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_STUDY_PAGE_ID],
+    [
+      DEFAULT_EDITOR_PAGE_ID,
+      DEFAULT_ANALYSIS_PAGE_ID,
+      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
+      DEFAULT_PREPARATION_PAGE_ID,
+      DEFAULT_STUDY_PAGE_ID,
+    ],
   );
   assert.equal(movePageTo(state, DEFAULT_EDITOR_PAGE_ID, 99), true, 'out-of-range clamps to the end');
   assert.deepEqual(
     state.pages.map(page => page.id),
-    [DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_STUDY_PAGE_ID, DEFAULT_EDITOR_PAGE_ID],
+    [
+      DEFAULT_ANALYSIS_PAGE_ID,
+      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
+      DEFAULT_PREPARATION_PAGE_ID,
+      DEFAULT_STUDY_PAGE_ID,
+      DEFAULT_EDITOR_PAGE_ID,
+    ],
   );
   assert.equal(movePageTo(state, 'missing', 0), false);
 });
@@ -581,7 +713,13 @@ test('reorderTemplate persists the new page order', () => {
   assert.equal(controller.reorderTemplate(DEFAULT_EDITOR_PAGE_ID, 0), true);
   assert.deepEqual(
     loadPages(store).pages.map(page => page.id),
-    [DEFAULT_EDITOR_PAGE_ID, DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_STUDY_PAGE_ID],
+    [
+      DEFAULT_EDITOR_PAGE_ID,
+      DEFAULT_ANALYSIS_PAGE_ID,
+      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
+      DEFAULT_PREPARATION_PAGE_ID,
+      DEFAULT_STUDY_PAGE_ID,
+    ],
   );
 });
 
@@ -658,9 +796,7 @@ test('loadPages falls back to defaults for missing or corrupt data', () => {
 
   store.setItem('analysis.pages', JSON.stringify({ version: 1, pages: [], defaultPageId: 'x' }));
   const repaired = loadPages(store);
-  assert.equal(repaired.pages.length, 1);
-  assert.equal(repaired.pages[0]!.permanent, true);
-  assert.equal(repaired.pages[0]!.kind, 'analysis');
+  assert.deepEqual(repaired, createDefaultPages(), 'an empty stored list falls back to the stock pages');
 });
 
 // ------------------------------------------------------------ controller
@@ -704,8 +840,10 @@ test('saveLayout sanitizes and persists the complete draft', () => {
 
   const draft = clonePage(controller.currentPage);
   draft.layout = draft.layout.filter(entry => entry.type !== 'explorer');
-  draft.layout.find(entry => entry.type === 'analysisBoard')!.height = 600;
-  draft.layout.find(entry => entry.type === 'analysisBoard')!.collapsed = true;
+  const draftBoard = draft.layout.find(entry => entry.type === 'analysisBoard')!;
+  draftBoard.height = 600;
+  draftBoard.outer.height = 600;
+  draftBoard.collapsed = true;
   draft.columns = [
     { id: 'left', width: 20, scroll: true },
     { id: 'middle', width: 60, scroll: true },

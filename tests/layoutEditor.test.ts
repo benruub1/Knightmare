@@ -329,12 +329,17 @@ test('component settings save the container/content boxes and centre alignment',
     ['horizontal', 'vertical'],
   );
 
+  // The center buttons toggle the current axis placement, so capture the
+  // starting alignment (the shipped pages are not all left/top aligned).
+  const before = editor.currentPage!.layout.find(entry => entry.type === 'engine')!.inner;
+  const startH = before.alignH;
+  const startV = before.alignV;
   click(dialog.querySelector<HTMLElement>('[data-center-axis="horizontal"]')!);
   click(dialog.querySelector<HTMLElement>('[data-center-axis="vertical"]')!);
   click(dialog.querySelector<HTMLElement>('.cm-btn--primary')!);
 
   const engine = editor.currentPage!.layout.find(entry => entry.type === 'engine')!;
-  assert.equal(engine.inner.alignH, 'center');
-  assert.equal(engine.inner.alignV, 'center');
+  assert.equal(engine.inner.alignH, startH === 'center' ? 'left' : 'center');
+  assert.equal(engine.inner.alignV, startV === 'center' ? 'top' : 'center');
   assert.equal(dialog.isConnected, false, 'the dialog closes after saving');
 });

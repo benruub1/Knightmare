@@ -209,8 +209,8 @@ const renderTemplates = (
     addAction(
       'delete',
       'Delete',
-      !canDeletePage({ version: 4, pages, defaultPageId: defaultId }, page.id),
-      canDeletePage({ version: 4, pages, defaultPageId: defaultId }, page.id)
+      !canDeletePage({ version: 5, pages, defaultPageId: defaultId }, page.id),
+      canDeletePage({ version: 5, pages, defaultPageId: defaultId }, page.id)
         ? undefined
         : 'The permanent analysis page cannot be deleted',
     );

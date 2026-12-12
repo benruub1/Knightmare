@@ -539,13 +539,16 @@ test('dragging a library component drops it into the chosen column', () => {
   fakeItem(h.right, 0, 'arrowLayers');
   fakeItem(h.right, 100, 'engine');
   fakeItem(h.right, 200, 'explorer');
+  const existing = h.editor.currentPage!.layout.filter(
+    item => item.column === 'right',
+  ).length;
 
   dragPointer(button, [50, 50], [700, 350]);
 
   const added = h.editor.currentPage!.layout.find(item => item.type === 'positionInfo');
   assert.ok(added, 'the component was added to the draft');
   assert.equal(added.column, 'right', 'it landed in the pointer column, not its default');
-  assert.equal(added.order, 3, 'it was appended after the existing right-column items');
+  assert.equal(added.order, existing, 'it was appended after the existing right-column items');
 });
 
 test('a library drag inserts at the pointer position instead of appending', () => {

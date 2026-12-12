@@ -92,7 +92,7 @@ test('re-rendering replaces stale entries instead of appending', () => {
   const first = entries(menu).length;
   renderAnalysisMenu(menu, { pages: pages.slice(0, 1), defaultPageId });
 
-  assert.equal(first, 3);
+  assert.equal(first, 5);
   assert.equal(entries(menu).length, 1);
 });
 
