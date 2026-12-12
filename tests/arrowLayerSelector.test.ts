@@ -79,6 +79,34 @@ test('setLayers updates the pressed state without firing onChange', () => {
   assert.equal(calls, 0);
 });
 
+test('the layout-editor template forces Theory and its settings affordance on', () => {
+  const root = setup();
+  let opens = 0;
+  const changes: ArrowLayerState[] = [];
+  const selector = createArrowLayerSelector(root, {
+    initial: { theory: false },
+    onSettings: () => (opens += 1),
+    onChange: layers => changes.push(layers),
+  });
+  const theory = root.querySelector<HTMLButtonElement>('[data-arrow-layer="theory"]')!;
+  const group = root.querySelector<HTMLElement>('.arrow-layer-selector__group')!;
+
+  selector.setTemplate(true);
+  assert.equal(theory.getAttribute('aria-pressed'), 'true');
+  assert.equal(group.dataset.active, 'true');
+  assert.equal(selector.layers.theory, false, 'the real layer selection is untouched');
+
+  theory.click();
+  root.querySelector<HTMLButtonElement>('.arrow-layer-selector__settings')!.click();
+  assert.equal(selector.layers.theory, false);
+  assert.equal(changes.length, 0, 'template controls are inert');
+  assert.equal(opens, 0);
+
+  selector.setTemplate(false);
+  assert.equal(theory.getAttribute('aria-pressed'), 'false');
+  assert.equal(group.dataset.active, 'false');
+});
+
 test('re-creating the selector replaces its content instead of duplicating it', () => {
   const root = setup();
   const first = createArrowLayerSelector(root);

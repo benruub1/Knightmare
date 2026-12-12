@@ -1,0 +1,981 @@
+"analysis.panel-open": true
+"ceval.enabled": true
+"board.piece-set": "cburnett"
+"ceval.hash-size": 1024
+"ceval.lines": 3
+"analysis.editor.analyzeTarget": "analysis"
+"ceval.engine": "configured:e036ae773500c4c5eeaeb5983a8a7495"
+"analysis.pages":
+  version: 5
+  pages:
+    - 
+      id: "analysis"
+      name: "Analysis/Prepatation"
+      kind: "analysis"
+      permanent: true
+      layout:
+        - 
+          type: "arrowLayers"
+          column: "left"
+          order: 0
+          width: 100
+          height: 49
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 49
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 150
+            minHeight: 40
+          inner:
+            width: 100
+            widthPx: 202
+            x: 0
+            y: 9
+            height: 40
+            padding: 0
+            alignH: "left"
+            alignV: "bottom"
+            minWidth: 150
+            minHeight: 40
+        - 
+          type: "library"
+          column: "left"
+          order: 1
+          width: 100
+          height: 281
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 281
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 120
+          inner:
+            width: 100
+            widthPx: 263
+            x: null
+            y: null
+            height: 278
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 120
+        - 
+          type: "explorer"
+          column: "left"
+          order: 2
+          width: 100
+          height: 373
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 373
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+          inner:
+            width: 100
+            widthPx: 263
+            x: null
+            y: null
+            height: 373
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+        - 
+          type: "analysisBoard"
+          column: "middle"
+          order: 0
+          width: 100
+          height: 647
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 647
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 260
+          inner:
+            width: 100
+            widthPx: 589
+            x: null
+            y: null
+            height: 647
+            padding: 0
+            alignH: "center"
+            alignV: "center"
+            minWidth: 260
+            minHeight: 260
+        - 
+          type: "gameAnalysis"
+          column: "middle"
+          order: 1
+          width: 100
+          height: 387
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 387
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 96
+          inner:
+            width: 100
+            widthPx: 557
+            x: null
+            y: null
+            height: 387
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 96
+        - 
+          type: "engine"
+          column: "right"
+          order: 0
+          width: 100
+          height: 199
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 199
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+          inner:
+            width: 100
+            widthPx: 316
+            x: null
+            y: null
+            height: 198
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+        - 
+          type: "moveTree"
+          column: "right"
+          order: 1
+          width: 100
+          height: 512
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 512
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 180
+          inner:
+            width: 100
+            widthPx: 358
+            x: null
+            y: null
+            height: 512
+            padding: 0
+            alignH: "center"
+            alignV: "center"
+            minWidth: 200
+            minHeight: 180
+      columns:
+        - 
+          id: "left"
+          width: 22.1
+          scroll: true
+        - 
+          id: "middle"
+          width: 51.7
+          scroll: true
+        - 
+          id: "right"
+          width: 26.2
+          scroll: true
+      scroll: "independent"
+      preset: "custom"
+    - 
+      id: "preparation"
+      name: "Analysis"
+      kind: "analysis"
+      permanent: false
+      layout:
+        - 
+          type: "analysisBoard"
+          column: "left"
+          order: 0
+          width: 100
+          height: 626
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 626
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 260
+          inner:
+            width: 100
+            widthPx: 573
+            x: 156
+            y: 0
+            height: 626
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 260
+        - 
+          type: "gameAnalysis"
+          column: "left"
+          order: 1
+          width: 100
+          height: 417
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 417
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 96
+          inner:
+            width: 100
+            widthPx: 643
+            x: 93
+            y: 0
+            height: 417
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 96
+        - 
+          type: "arrowLayers"
+          column: "middle"
+          order: 0
+          width: 100
+          height: 40
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 40
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 150
+            minHeight: 40
+          inner:
+            width: 100
+            widthPx: 196
+            x: 166
+            y: 0
+            height: 40
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 150
+            minHeight: 40
+        - 
+          type: "engine"
+          column: "middle"
+          order: 1
+          width: 100
+          height: 197
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 197
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+          inner:
+            width: 100
+            widthPx: 361
+            x: 1
+            y: 0
+            height: 197
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+        - 
+          type: "moveTree"
+          column: "middle"
+          order: 2
+          width: 98
+          height: 459
+          settings:
+
+          collapsed: false
+          outer:
+            width: 98
+            widthPx: null
+            x: null
+            y: null
+            height: 459
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 180
+          inner:
+            width: 100
+            widthPx: 353
+            x: 1
+            y: 0
+            height: 459
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 180
+      columns:
+        - 
+          id: "left"
+          width: 70.7
+          scroll: true
+        - 
+          id: "middle"
+          width: 29.3
+          scroll: true
+      scroll: "independent"
+      preset: "custom"
+    - 
+      id: "page-mxit0onl-4iw9u"
+      name: "Preparation"
+      kind: "analysis"
+      permanent: false
+      layout:
+        - 
+          type: "arrowLayers"
+          column: "left"
+          order: 0
+          width: 100
+          height: 40
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 40
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 150
+            minHeight: 40
+          inner:
+            width: 100
+            widthPx: 204
+            x: 0
+            y: 0
+            height: 40
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 150
+            minHeight: 40
+        - 
+          type: "library"
+          column: "left"
+          order: 1
+          width: 100
+          height: 274
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 274
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 120
+          inner:
+            width: 100
+            widthPx: 279
+            x: 0
+            y: 0
+            height: 274
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 120
+        - 
+          type: "moveTree"
+          column: "left"
+          order: 2
+          width: 100
+          height: 385
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 385
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 180
+          inner:
+            width: 100
+            widthPx: 279
+            x: null
+            y: null
+            height: 385
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 180
+        - 
+          type: "analysisBoard"
+          column: "middle"
+          order: 0
+          width: 100
+          height: 652
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 652
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 260
+          inner:
+            width: 100
+            widthPx: 603
+            x: null
+            y: null
+            height: 652
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 260
+        - 
+          type: "engine"
+          column: "right"
+          order: 0
+          width: 100
+          height: 233
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 233
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+          inner:
+            width: 100
+            widthPx: 281
+            x: null
+            y: null
+            height: 233
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+        - 
+          type: "explorer"
+          column: "right"
+          order: 1
+          width: 100
+          height: 429
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 429
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+          inner:
+            width: 100
+            widthPx: 281
+            x: null
+            y: null
+            height: 429
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+      columns:
+        - 
+          id: "left"
+          width: 23.1
+          scroll: true
+        - 
+          id: "middle"
+          width: 53.6
+          scroll: true
+        - 
+          id: "right"
+          width: 23.3
+          scroll: true
+      scroll: "independent"
+      preset: "custom"
+    - 
+      id: "study"
+      name: "Study"
+      kind: "analysis"
+      permanent: false
+      layout:
+        - 
+          type: "arrowLayers"
+          column: "left"
+          order: 0
+          width: 100
+          height: 40
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 40
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 150
+            minHeight: 40
+          inner:
+            width: 100
+            widthPx: 203
+            x: 0
+            y: 0
+            height: 40
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 150
+            minHeight: 40
+        - 
+          type: "analysisBoard"
+          column: "left"
+          order: 1
+          width: 99.4
+          height: 653
+          settings:
+
+          collapsed: false
+          outer:
+            width: 99.4
+            widthPx: null
+            x: null
+            y: null
+            height: 653
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 260
+          inner:
+            width: 100
+            widthPx: 589
+            x: null
+            y: null
+            height: 653
+            padding: 0
+            alignH: "center"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 260
+        - 
+          type: "engine"
+          column: "middle"
+          order: 0
+          width: 100
+          height: 212
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 212
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+          inner:
+            width: 100
+            widthPx: 608
+            x: 0
+            y: 0
+            height: 212
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+        - 
+          type: "moveTree"
+          column: "middle"
+          order: 1
+          width: 100
+          height: 501
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 501
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 180
+          inner:
+            width: 100
+            widthPx: 608
+            x: 0
+            y: 0
+            height: 501
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 200
+            minHeight: 180
+      columns:
+        - 
+          id: "left"
+          width: 57.5
+          scroll: true
+        - 
+          id: "middle"
+          width: 42.5
+          scroll: true
+      scroll: "independent"
+      preset: "custom"
+    - 
+      id: "editor"
+      name: "Board editor"
+      kind: "editor"
+      permanent: false
+      layout:
+        - 
+          type: "blackPieces"
+          column: "left"
+          order: 0
+          width: 48.6
+          height: 120
+          settings:
+
+          collapsed: false
+          outer:
+            width: 48.6
+            widthPx: null
+            x: null
+            y: null
+            height: 120
+            padding: 0
+            alignH: "center"
+            alignV: "center"
+            minWidth: 160
+            minHeight: 120
+          inner:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: null
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 160
+            minHeight: 120
+        - 
+          type: "editorBoard"
+          column: "left"
+          order: 1
+          width: 63.4
+          height: 520
+          settings:
+            swapPieceBoxes: true
+          collapsed: false
+          outer:
+            width: 63.4
+            widthPx: null
+            x: null
+            y: null
+            height: 520
+            padding: 0
+            alignH: "center"
+            alignV: "center"
+            minWidth: 260
+            minHeight: 300
+          inner:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: null
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 260
+            minHeight: 300
+        - 
+          type: "whitePieces"
+          column: "left"
+          order: 2
+          width: 46.4
+          height: 120
+          settings:
+
+          collapsed: false
+          outer:
+            width: 46.4
+            widthPx: null
+            x: null
+            y: null
+            height: 120
+            padding: 0
+            alignH: "center"
+            alignV: "center"
+            minWidth: 160
+            minHeight: 120
+          inner:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: null
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 160
+            minHeight: 120
+        - 
+          type: "editorOptions"
+          column: "middle"
+          order: 0
+          width: 100
+          height: 127
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 127
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 120
+          inner:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: null
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 120
+        - 
+          type: "positionInfo"
+          column: "middle"
+          order: 1
+          width: 100
+          height: 297
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: 297
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+          inner:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: null
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 220
+            minHeight: 160
+        - 
+          type: "fenIO"
+          column: "middle"
+          order: 2
+          width: 100
+          height: null
+          settings:
+
+          collapsed: false
+          outer:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: null
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 240
+            minHeight: 160
+          inner:
+            width: 100
+            widthPx: null
+            x: null
+            y: null
+            height: null
+            padding: 0
+            alignH: "left"
+            alignV: "top"
+            minWidth: 240
+            minHeight: 160
+      columns:
+        - 
+          id: "left"
+          width: 72.4
+          scroll: true
+        - 
+          id: "middle"
+          width: 27.6
+          scroll: true
+      scroll: "independent"
+      preset: "custom"
+  defaultPageId: "analysis"
+"board.eval-bar": false
+"ceval.threads": 13
+"display.fullscreen": false
+"layout-editor.library-collapsed": true
+"board.theme": "blue"
+"ceval.expanded-lines": ""
+"ceval.arrows": 3
+"ceval.search-ms": 4000
+"analysis.engine-profile": "ep_772a8b3ff90e756208c9165aa68a386850a980c8e06e9b98b014d971b3a3003d"

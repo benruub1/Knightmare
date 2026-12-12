@@ -75,6 +75,7 @@ import {
 } from './analysis/unsavedSession';
 import { AnalysisPagesController } from './analysisPages';
 import { renderAnalysisMenu } from './analysisMenu';
+import { confirmDialog } from './dialogs';
 import { initEditorPage, type EditorPageController } from './editor/editorPage';
 import { LayoutManager, type LayoutComponent, type LayoutContainer } from './layout/layoutManager';
 import type { ComponentType, LayoutItem } from './layout/layoutModel';
@@ -164,6 +165,8 @@ const playersEl = document.querySelector<HTMLElement>('.players')!;
 const studiesEl = document.querySelector<HTMLElement>('.studies')!;
 const studyBarEl = document.querySelector<HTMLElement>('.study-bar')!;
 const saveBtn = document.querySelector<HTMLButtonElement>('.save-position')!;
+const newGameBtn = document.querySelector<HTMLButtonElement>('.analyse__new-game')!;
+const closeAppBtn = document.querySelector<HTMLButtonElement>('.close-app-link')!;
 const libraryTabsEl = document.querySelector<HTMLElement>('.library-tabs')!;
 const pgnFileEl = document.querySelector<HTMLInputElement>('.nav-pgn-file')!;
 const settingsEl = document.querySelector<HTMLElement>('.settings')!;
@@ -280,6 +283,21 @@ const arrowLayers: ArrowLayerState = { ...DEFAULT_ARROW_LAYERS };
 let explorerArrowFen = '';
 let explorerArrowMoves: readonly ExplorerMove[] = [];
 
+const theoryArrowsFor = (
+  fen: string,
+  theoryKey: string | undefined,
+): ReturnType<typeof studyTheory.arrows> => {
+  if (!theoryKey) return [];
+  // Player side is the colour at the bottom of the board. When the option is
+  // on, arrows only make sense while that player is the one to move.
+  if (studyTheory.isPlayerSideOnly) {
+    const sideToMove = fen.trim().split(/\s+/)[1];
+    const playerSide = app?.orientation === 'black' ? 'b' : 'w';
+    if (sideToMove !== playerSide) return [];
+  }
+  return studyTheory.arrows(theoryKey);
+};
+
 const syncArrows = (): void => {
   if (!app) return;
   const fen = app.node.fen;
@@ -294,7 +312,7 @@ const syncArrows = (): void => {
       arrowLayers,
       engineArrows(engine.getState(), fen),
       explorerArrowFen === fen ? explorerArrows(explorerArrowMoves, fen) : [],
-      arrowLayers.theory && theoryKey ? studyTheory.arrows(theoryKey) : [],
+      arrowLayers.theory ? theoryArrowsFor(fen, theoryKey) : [],
     ),
   );
 };
@@ -476,12 +494,23 @@ const unifiedAnalysis = (): { derived: DerivedAnalysis; states: GraphPositionSta
   const mainline = mainlineFromTree(app.tree.root);
   const profile = displayProfile();
   const visible = currentHistory.visibleMap(profile.id);
+  const headerName = (key: string): string | undefined =>
+    app.headers.find(([name]) => name.toLowerCase() === key.toLowerCase())?.[1]?.trim() ||
+    undefined;
+  const names: Partial<Record<'white' | 'black', string>> = {};
+  const whiteName = headerName('White');
+  const blackName = headerName('Black');
+  if (whiteName) names.white = whiteName;
+  if (blackName) names.black = blackName;
   const derived = derivedAnalysis.calculate(
     mainline,
     profile,
     currentPolicy,
     visible,
-    { includeProvisional: true },
+    {
+      includeProvisional: true,
+      ...(whiteName || blackName ? { names } : {}),
+    },
   );
   const states = mainline.positions.map(position => ({
     ply: position.ply,
@@ -1366,14 +1395,20 @@ addLayoutComponent('engine', {
   setTemplate: active => panel.setTemplate(active),
 });
 addLayoutComponent('explorer', { contentRoot: '.analyse__explorer' });
-addLayoutComponent('arrowLayers', { contentRoot: '.arrow-layer-selector' });
+let arrowSelector: ReturnType<typeof createArrowLayerSelector> | undefined;
+addLayoutComponent('arrowLayers', {
+  contentRoot: '.arrow-layer-selector',
+  // The layout editor always depicts Theory as on: the settings affordance
+  // widens the bubble, so the component is measured at its true size.
+  setTemplate: active => arrowSelector?.setTemplate(active),
+});
 
 // The selector is a self-contained component; it is mounted before the
 // layout manager starts so its host element is already populated when the
 // component is moved into a column.
 const arrowSelectorRoot = analysisEl.querySelector<HTMLElement>('[data-arrow-selector]');
 if (arrowSelectorRoot) {
-  createArrowLayerSelector(arrowSelectorRoot, {
+  arrowSelector = createArrowLayerSelector(arrowSelectorRoot, {
     initial: arrowLayers,
     onChange: layers => {
       Object.assign(arrowLayers, layers);
@@ -1912,6 +1947,35 @@ const leaveStudy = async (restore: boolean): Promise<boolean> => {
   closeStudy(restore);
   return true;
 };
+
+/** Reset the board to the starting position with an empty move tree and a
+ *  fresh analysis session. Moves and annotations are only discarded after the
+ *  user confirms. */
+const startNewGame = async (): Promise<void> => {
+  if (studyEditor?.currentStudy()) {
+    if (!(await leaveStudy(false))) return;
+  } else if (app?.dirty) {
+    const ok = await confirmDialog(
+      'The current moves and analysis have unsaved changes. Start a new game and discard them?',
+      'New game',
+    );
+    if (!ok) return;
+  }
+  errorEl.textContent = '';
+  currentGameId = undefined;
+  currentUnsavedSessionId = undefined;
+  selectedAnalysisId = undefined;
+  displayAnalysisProfile = undefined;
+  workingAnalysis.clear();
+  if (!app?.setPgn('*')) return;
+  redraw();
+  syncGameHeaderOnLoad();
+  saveBtn.textContent = 'Save';
+};
+
+newGameBtn.addEventListener('click', () => {
+  void startNewGame();
+});
 
 const openStudy = async (studyId: string): Promise<void> => {
   const hadStudy = !!studyEditor?.currentStudy();
@@ -2498,14 +2562,58 @@ window.addEventListener('keydown', e => {
       app.flip();
       panel.update(engine.getState(), app.orientation);
       syncGameHeader();
+      // Player-side theory depends on which colour is at the bottom.
+      syncArrows();
       break;
   }
 });
 
+// Closing the application always asks first; unsaved moves, annotations or
+// study edits turn the prompt into an explicit warning. `closing` lets the
+// button-initiated close pass the native close-request hook without asking
+// for confirmation a second time.
+let closing = false;
+const hasUnsavedChanges = (): boolean =>
+  Boolean(app?.dirty || studyEditor?.isDirty() || layoutEditor?.isDirty);
+
+const closeKnightmare = async (): Promise<void> => {
+  if (closing) return;
+  const confirmed = await confirmDialog(
+    hasUnsavedChanges()
+      ? 'You have unsaved changes. Are you sure you want to close Knightmare?'
+      : 'Are you sure you want to close Knightmare?',
+    'Close',
+  );
+  if (!confirmed) return;
+  closing = true;
+  if (hasTauriRuntime()) {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().close();
+  } else {
+    window.close();
+  }
+};
+
+closeAppBtn.addEventListener('click', () => {
+  void closeKnightmare();
+});
+
+// The window's own X button must follow the same rule. Preventing the native
+// close first means the asynchronous dialog can finish before the window goes.
+if (hasTauriRuntime()) {
+  void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
+    void getCurrentWindow().onCloseRequested(async event => {
+      if (closing) return;
+      event.preventDefault();
+      await closeKnightmare();
+    });
+  });
+}
+
 // Kill Stockfish on window teardown; the Rust ExitRequested hook is the
 // belt-and-braces path if this async invoke never lands.
 window.addEventListener('beforeunload', event => {
-  if (studyEditor?.isDirty()) {
+  if (hasUnsavedChanges()) {
     event.preventDefault();
     event.returnValue = '';
   }

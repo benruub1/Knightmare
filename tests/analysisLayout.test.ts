@@ -115,6 +115,11 @@ test('the player bar orders score, separator, bold name and plain rating', () =>
   assert.match(rule('.player-strip__score--win'), /color:\s*#629924/, 'win score uses the darker green');
   assert.match(rule('.player-strip__name'), /font-weight:\s*700/, 'name is bold');
   assert.match(rule('.player-strip__rating'), /font-weight:\s*400/, 'rating is not bold');
+  assert.match(
+    rule('.player-strip__rating'),
+    /margin-inline-start:\s*0\.35em/,
+    'the rating is separated from the name inside the flex strip',
+  );
 });
 
 test('the panel has no bottom status row', () => {

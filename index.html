@@ -106,6 +106,9 @@
             <path d="M2.5 12h11" />
           </svg>
         </a>
+        <button type="button" class="icon-btn close-app-link" title="Close Knightmare" aria-label="Close Knightmare">
+          <span class="close-app-icon" aria-hidden="true"></span>
+        </button>
       </div>
     </header>
     <nav class="library-tabs" aria-label="Library sections" hidden>
@@ -238,6 +241,10 @@
 
           <section class="analyse__component" data-component="moveTree" aria-label="Move tree">
             <section class="analyse__moves-panel" aria-label="Move tree">
+          <div class="analyse__moves-head">
+            <h2 class="analyse__moves-title">Move tree</h2>
+            <button type="button" class="analyse__new-game" title="Start a new game at the starting position">New game</button>
+          </div>
           <div class="analyse__moves"></div>
           <div class="analyse__actions">
             <button type="button" class="save-position">Save</button>

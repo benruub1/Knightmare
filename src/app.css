@@ -606,6 +606,9 @@ main.analyse {
 
 .player-strip__rating {
   flex: none;
+  /* The strip is a flex container, so the plain space between the name and
+     rating collapses. A margin keeps the two readable words apart. */
+  margin-inline-start: 0.35em;
   font-weight: 400;
   color: var(--c-font-dim, #949494);
   font-variant-numeric: tabular-nums;
@@ -1220,6 +1223,40 @@ body[data-eval-bar='off'] .eval-gauge {
   border-radius: 6px;
 }
 
+.analyse__moves-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0.15rem;
+}
+
+.analyse__moves-title {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--c-font-dim);
+}
+
+.analyse__new-game {
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #322f2b;
+  color: var(--c-font);
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 0.25rem 0.55rem;
+  cursor: pointer;
+}
+
+.analyse__new-game:hover {
+  border-color: #4a4a4a;
+  color: #fff;
+}
+
 .analyse__ceval {
   flex: none;
 }
@@ -1720,6 +1757,32 @@ body[data-eval-bar='off'] .eval-gauge {
   width: min(26rem, 92vw);
   max-height: 80dvh;
   overflow: auto;
+}
+
+.theory-settings__player-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  align-self: flex-start;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: #262421;
+  color: var(--c-font-dim);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.theory-settings__player-side[aria-checked='true'] {
+  border-color: var(--c-primary);
+  color: var(--c-font);
+}
+
+.theory-settings__bullet {
+  font-size: 0.95rem;
+  line-height: 1;
+  color: var(--c-primary);
 }
 
 .theory-tree {
@@ -5234,6 +5297,12 @@ index {
   stroke: #8f8a82;
 }
 
+/* Unclassified moves keep an invisible hover/click target but no dot. */
+.game-analysis__point-hit {
+  fill: transparent;
+  stroke: none;
+}
+
 .game-analysis__node--hover {
   stroke: #f2eee7;
   stroke-width: 1.6;
@@ -6166,6 +6235,25 @@ text.game-analysis__node--hover {
 .settings-link.active {
   background: var(--c-bg-popup);
   color: var(--c-font);
+}
+
+/* The supplied close artwork is a black alpha mask; painting it with the
+   navigation text colour keeps it in step with hover/active states. */
+.close-app-link {
+  color: var(--c-font-dim);
+}
+
+.close-app-link:hover {
+  color: var(--c-font);
+}
+
+.close-app-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  background-color: currentColor;
+  -webkit-mask: url('../assets/ui/close-app.png') center / contain no-repeat;
+  mask: url('../assets/ui/close-app.png') center / contain no-repeat;
 }
 
 /* Settings → Display: reduce motion at the application level. Piece motion is

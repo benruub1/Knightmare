@@ -132,6 +132,7 @@ interface ActiveMistake {
 const playerSummary = (
   color: Color,
   player: PlayerAnalysis,
+  playerName: string,
   activeMistake: ActiveMistake | undefined,
   onNavigateMistake: ((judgement: Judgement, color: Color) => void) | undefined,
 ): HTMLElement => {
@@ -140,7 +141,7 @@ const playerSummary = (
 
   const name = document.createElement('span');
   name.className = 'game-analysis__player-name';
-  name.textContent = color === 'white' ? 'White' : 'Black';
+  name.textContent = playerName;
 
   const accuracy = document.createElement('strong');
   accuracy.className = 'game-analysis__accuracy';
@@ -151,7 +152,6 @@ const playerSummary = (
   acpl.className = 'game-analysis__acpl';
   acpl.textContent = `ACPL ${acplText(player.acpl)}`;
 
-  const playerName = color === 'white' ? 'White' : 'Black';
   const counts = document.createElement('span');
   counts.className = 'game-analysis__counts';
   for (const judgement of judgements) {
@@ -193,11 +193,13 @@ const renderSummary = (
   onNavigateMistake: ((judgement: Judgement, color: Color) => void) | undefined,
 ): void => {
   container.replaceChildren();
+  const whiteName = result.names?.white?.trim() || 'White';
+  const blackName = result.names?.black?.trim() || 'Black';
   const players = document.createElement('div');
   players.className = 'game-analysis__players';
   players.append(
-    playerSummary('white', result.players.white, activeMistake, onNavigateMistake),
-    playerSummary('black', result.players.black, activeMistake, onNavigateMistake),
+    playerSummary('white', result.players.white, whiteName, activeMistake, onNavigateMistake),
+    playerSummary('black', result.players.black, blackName, activeMistake, onNavigateMistake),
   );
   container.append(players);
 
@@ -211,7 +213,11 @@ const renderSummary = (
     phases.className = 'game-analysis__phases';
     const heading = document.createElement('div');
     heading.className = 'game-analysis__phase game-analysis__phase--head';
-    heading.innerHTML = '<span>Phase accuracy</span><span>White / Black</span>';
+    const label = document.createElement('span');
+    label.textContent = 'Phase accuracy';
+    const pair = document.createElement('span');
+    pair.textContent = `${whiteName} / ${blackName}`;
+    heading.append(label, pair);
     phases.append(heading);
     for (const phase of phaseNames) {
       const row = document.createElement('div');
@@ -519,20 +525,33 @@ export const initGameAnalysisView = (
     division(result.division.end, 'endgame');
 
     for (const point of points) {
-      const dot = svgEl('circle');
-      dot.setAttribute('cx', String(point.x));
-      dot.setAttribute('cy', String(point.y));
-      dot.setAttribute('r', point.move?.classification ? '3.2' : '2.2');
-      dot.dataset.ply = String(point.ply);
-      if (point.move?.classification) {
-        dot.classList.add(`game-analysis__point--${point.move.classification.judgement}`);
+      const classification = point.move?.classification;
+      if (classification) {
+        // Only classified moves are painted: the graph line already shows
+        // every evaluation, so a dot on every move was mostly visual noise.
+        const dot = svgEl('circle');
+        dot.setAttribute('cx', String(point.x));
+        dot.setAttribute('cy', String(point.y));
+        dot.setAttribute('r', '3.2');
+        dot.dataset.ply = String(point.ply);
+        dot.classList.add(`game-analysis__point--${classification.judgement}`);
+        const state = states.get(point.ply) ?? 'accepted';
+        dot.classList.add('game-analysis__point', `game-analysis__point--${state}`);
+        const title = svgEl('title');
+        title.textContent = `${tooltipMoveLabel(point.ply, point.move)}${point.move?.after ? ` ${scoreText(point.move.after.score)}` : ''}`;
+        dot.append(title);
+        svg.append(dot);
+      } else {
+        // Transparent hit target so the whole curve still responds to hover
+        // and click without leaving a white dot on an ordinary move.
+        const hit = svgEl('circle');
+        hit.setAttribute('cx', String(point.x));
+        hit.setAttribute('cy', String(point.y));
+        hit.setAttribute('r', '5');
+        hit.dataset.ply = String(point.ply);
+        hit.classList.add('game-analysis__point-hit');
+        svg.append(hit);
       }
-      const state = states.get(point.ply) ?? 'accepted';
-      dot.classList.add('game-analysis__point', `game-analysis__point--${state}`);
-      const title = svgEl('title');
-      title.textContent = `${tooltipMoveLabel(point.ply, point.move)}${point.move?.after ? ` ${scoreText(point.move.after.score)}` : ''}`;
-      dot.append(title);
-      svg.append(dot);
     }
 
     pending.forEach(([ply, state], index) => {

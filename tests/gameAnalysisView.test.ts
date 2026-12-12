@@ -67,7 +67,7 @@ const positions = (): EvalPoint[] => [
   { ply: 3, score: { cp: 25 }, source: 'pgn' },
 ];
 
-test('graph renders areas, points, and source badge from the central result', () => {
+test('graph renders areas, hit targets, and source badge from the central result', () => {
   const el = host();
   const view = initGameAnalysisView(el, { onJumpPly: () => {} });
   const result = buildGameAnalysis({
@@ -84,7 +84,16 @@ test('graph renders areas, points, and source badge from the central result', ()
 
   assert.equal(el.querySelector('.game-analysis__badge')?.textContent, 'PGN evals');
   assert.equal(el.querySelector('.game-analysis__empty')?.hasAttribute('hidden'), true);
-  assert.equal(el.querySelectorAll('.game-analysis__point').length, 3);
+  assert.equal(
+    el.querySelectorAll('.game-analysis__point').length,
+    0,
+    'ordinary moves leave no dots',
+  );
+  assert.equal(
+    el.querySelectorAll('.game-analysis__point-hit').length,
+    3,
+    'every evaluation still has a hover/click target',
+  );
   assert.equal(el.querySelectorAll('.game-analysis__area').length, 2);
   assert.ok(el.querySelector('.game-analysis__current'));
   assert.match(el.querySelector<SVGPathElement>('.game-analysis__line')!.getAttribute('d')!, /^M/);
@@ -134,7 +143,8 @@ test('graph plots a first move even when the root eval is missing', () => {
     }),
     1,
   );
-  assert.equal(el.querySelectorAll('.game-analysis__point').length, 2);
+  assert.equal(el.querySelectorAll('.game-analysis__point').length, 0);
+  assert.equal(el.querySelectorAll('.game-analysis__point-hit').length, 2);
   assert.equal(el.querySelector('.game-analysis__empty')?.hasAttribute('hidden'), true);
 });
 
@@ -168,7 +178,7 @@ test('graph hover maps horizontally across the plot and clears outside it', () =
   svg.getBoundingClientRect = () =>
     ({ left: 0, top: 0, width: 400, height: 150, right: 400, bottom: 150, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
   const tooltip = el.querySelector<HTMLElement>('.game-analysis__tooltip')!;
-  const point = el.querySelector<SVGCircleElement>('.game-analysis__point[data-ply="2"]')!;
+  const point = el.querySelector<SVGCircleElement>('.game-analysis__point-hit[data-ply="2"]')!;
   const x = Number(point.getAttribute('cx'));
 
   svg.dispatchEvent(new win.MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: 120 }));
@@ -288,6 +298,33 @@ test('summary shows accuracy, ACPL, and classification counts from the same resu
   // The bottom status row is gone: the header badge carries the source.
   assert.equal(el.querySelector('.game-analysis__note'), null);
   assert.match(el.querySelector('.game-analysis__badge')!.textContent!, /PGN evals/);
+});
+
+test('summary prefers the game player names over White and Black', () => {
+  const el = host();
+  const view = initGameAnalysisView(el, { onJumpPly: () => {} });
+  view.render(
+    buildGameAnalysis({
+      startPly: 0,
+      startColor: 'white',
+      names: { white: 'Magnus Carlsen', black: 'Hikaru Nakamura' },
+      positions: [
+        { ply: 0, score: { cp: 15 }, source: 'pgn' },
+        { ply: 1, score: { cp: 20 }, source: 'pgn' },
+        { ply: 2, score: { cp: -40 }, source: 'pgn' },
+      ],
+      moves: [
+        { ply: 1, san: 'e4', color: 'white' },
+        { ply: 2, san: 'e5', color: 'black' },
+      ],
+    }),
+    0,
+  );
+  const rows = el.querySelectorAll('.game-analysis__player-name');
+  assert.deepEqual(
+    [...rows].map(row => row.textContent),
+    ['Magnus Carlsen', 'Hikaru Nakamura'],
+  );
 });
 
 test('graph tooltip shows only move, evaluation, depth, and mistake type', () => {
@@ -561,8 +598,8 @@ test('graph marks provisional and running states without downgrading the point',
     startColor: 'white',
     positions: [
       { ply: 0, score: { cp: 15 }, source: 'pgn' },
-      { ply: 1, score: { cp: 20 }, source: 'pgn' },
-      { ply: 2, score: { cp: -40 }, source: 'pgn' },
+      { ply: 1, score: { cp: -250 }, source: 'pgn' },
+      { ply: 2, score: { cp: 250 }, source: 'pgn' },
     ],
     moves: [
       { ply: 1, san: 'e4', color: 'white' },
@@ -671,13 +708,13 @@ test('variation selection keeps the graph marker on the mainline branch point', 
   view.render(result, 6, [], { mainline: false, ply: 1 });
   const variation = el.querySelector('.game-analysis__current')!;
   assert.ok(variation.classList.contains('game-analysis__current--variation'));
-  const point = el.querySelector<SVGCircleElement>('.game-analysis__point[data-ply="1"]')!;
+  const point = el.querySelector<SVGCircleElement>('[data-ply="1"]')!;
   assert.equal(variation.getAttribute('x1'), point.getAttribute('cx'));
 
   view.render(result, 2, [], { mainline: true, ply: 2 });
   const mainline = el.querySelector('.game-analysis__current')!;
   assert.equal(mainline.classList.contains('game-analysis__current--variation'), false);
-  const mainlinePoint = el.querySelector<SVGCircleElement>('.game-analysis__point[data-ply="2"]')!;
+  const mainlinePoint = el.querySelector<SVGCircleElement>('[data-ply="2"]')!;
   assert.equal(mainline.getAttribute('x1'), mainlinePoint.getAttribute('cx'));
 });
 

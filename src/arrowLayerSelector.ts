@@ -39,6 +39,12 @@ export interface ArrowLayerSelectorController {
   readonly layers: ArrowLayerState;
   /** Replace the selection from outside (for example after restoring prefs). */
   setLayers(next: Partial<ArrowLayerState>): void;
+  /**
+   * Layout-editor template: show Theory and its settings affordance without
+   * changing the real layer selection, so the component is measured at the
+   * width it actually uses when Theory is on.
+   */
+  setTemplate(active: boolean): void;
   destroy(): void;
 }
 
@@ -57,6 +63,7 @@ export const createArrowLayerSelector = (
   };
   const buttons = new Map<ArrowLayer, HTMLButtonElement>();
   let theoryGroup: HTMLElement | undefined;
+  let template = false;
 
   root.replaceChildren();
   root.classList.add('arrow-layer-selector');
@@ -65,9 +72,10 @@ export const createArrowLayerSelector = (
 
   const sync = (): void => {
     for (const [id, button] of buttons) {
-      button.setAttribute('aria-pressed', String(layers[id]));
+      const pressed = id === 'theory' && template ? true : layers[id];
+      button.setAttribute('aria-pressed', String(pressed));
     }
-    theoryGroup?.setAttribute('data-active', String(layers.theory));
+    theoryGroup?.setAttribute('data-active', String(layers.theory || template));
   };
 
   for (const option of LAYER_OPTIONS) {
@@ -79,6 +87,7 @@ export const createArrowLayerSelector = (
     button.title = option.title;
     button.setAttribute('aria-pressed', String(layers[option.id]));
     button.addEventListener('click', () => {
+      if (template) return; // layout-editor template is a stable depiction
       layers[option.id] = !layers[option.id];
       sync();
       options.onChange?.({ ...layers });
@@ -102,6 +111,7 @@ export const createArrowLayerSelector = (
       settings.setAttribute('aria-label', 'Theory arrow settings');
       settings.addEventListener('click', event => {
         event.stopPropagation();
+        if (template) return;
         options.onSettings?.();
       });
       group.append(settings);
@@ -123,6 +133,11 @@ export const createArrowLayerSelector = (
         const value = next[option.id];
         if (typeof value === 'boolean') layers[option.id] = value;
       }
+      sync();
+    },
+    setTemplate(active) {
+      if (template === active) return;
+      template = active;
       sync();
     },
     destroy() {

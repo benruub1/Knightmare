@@ -35,9 +35,34 @@ export const openTheorySettings = async (
   const hint = document.createElement('p');
   hint.className = 'cm-hint';
   hint.textContent = 'Choose which studies contribute arrows to the current position.';
+  const playerSide = document.createElement('button');
+  playerSide.type = 'button';
+  playerSide.className = 'theory-settings__player-side';
+  playerSide.dataset.theoryPlayerSide = 'true';
+  const bullet = document.createElement('span');
+  bullet.className = 'theory-settings__bullet';
+  bullet.setAttribute('aria-hidden', 'true');
+  const playerSideLabel = document.createElement('span');
+  playerSideLabel.textContent = 'Only player side theory';
+  playerSide.append(bullet, playerSideLabel);
+  playerSide.title =
+    'Show theory arrows only when the player at the bottom of the board is to move';
+  const syncPlayerSide = (): void => {
+    const enabled = service.isPlayerSideOnly;
+    playerSide.setAttribute('aria-checked', String(enabled));
+    playerSide.setAttribute('role', 'checkbox');
+    bullet.textContent = enabled ? '●' : '○';
+  };
+  playerSide.addEventListener('click', () => {
+    service.setPlayerSideOnly(!service.isPlayerSideOnly);
+    syncPlayerSide();
+    onApply?.();
+  });
+  syncPlayerSide();
+
   const tree = document.createElement('div');
   tree.className = 'theory-tree';
-  panel.append(heading, hint, tree);
+  panel.append(heading, hint, playerSide, tree);
 
   const folders = await source.listFolders().catch(() => [] as Folder[]);
   const studies = await allStudies(source);

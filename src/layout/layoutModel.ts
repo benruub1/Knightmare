@@ -348,7 +348,7 @@ export interface AnalysisPage {
 }
 
 export interface PagesState {
-  version: 5;
+  version: 6;
   pages: AnalysisPage[];
   defaultPageId: string;
 }
@@ -534,7 +534,7 @@ export const createPage = (
 const defaultPageSeeds = defaultPagesData as unknown as AnalysisPage[];
 
 export const createDefaultPages = (): PagesState => ({
-  version: 5,
+  version: 6,
   // sanitizePage returns fresh objects, so callers may mutate the result
   // without touching the shared seed data.
   pages: defaultPageSeeds.map(seed => sanitizePage(seed)),
@@ -991,7 +991,8 @@ export const sanitizePages = (state: PagesState | undefined): PagesState => {
   if (!state || !Array.isArray(state.pages)) return createDefaultPages();
   // Version 3 introduced the standalone arrow-layer selector; version 4 added
   // explicit inner/outer boxes; version 5 added the second Analysis and
-  // Preparation templates. Legacy layouts get boxes in sanitizeItem().
+  // Preparation templates; version 6 corrects the stock arrangements. Legacy
+  // layouts get boxes in sanitizeItem().
   const version = state.version as number;
   const migrating = version < 3;
   const ids = new Set<string>();
@@ -1037,9 +1038,9 @@ export const sanitizePages = (state: PagesState | undefined): PagesState => {
   }
   // Version 5 added the second Analysis page and Preparation. Add them once to
   // older saves, right after the permanent page, so the templates are
-  // discoverable without wiping the user's own arrangement. Saving as version
-  // 5 records the migration: a page deleted later stays deleted instead of
-  // reappearing on the next load.
+  // discoverable without wiping the user's own arrangement. Saving as the
+  // current version records the migration: a page deleted later stays deleted
+  // instead of reappearing on the next load.
   if (version < 5) {
     let insertAt = pages.indexOf(permanent) + 1;
     for (const id of [DEFAULT_SECOND_ANALYSIS_PAGE_ID, DEFAULT_PREPARATION_PAGE_ID]) {
@@ -1048,7 +1049,26 @@ export const sanitizePages = (state: PagesState | undefined): PagesState => {
       if (seed) pages.splice(insertAt++, 0, sanitizePage(seed));
     }
   }
-  return { version: 5, pages, defaultPageId: permanent.id };
+  // Version 5 shipped the first capture of the stock pages; version 6 ships
+  // the corrected Analysis/Preparation, Analysis, Preparation and Study
+  // arrangements. Refresh only pages the user still has, so a page deleted on
+  // purpose stays deleted.
+  if (version === 5) {
+    const stockAnalysisIds = new Set([
+      DEFAULT_ANALYSIS_PAGE_ID,
+      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
+      DEFAULT_PREPARATION_PAGE_ID,
+      DEFAULT_STUDY_PAGE_ID,
+    ]);
+    for (const seed of defaultPageSeeds) {
+      if (!stockAnalysisIds.has(seed.id)) continue;
+      const index = pages.findIndex(page => page.id === seed.id);
+      if (index !== -1) pages[index] = sanitizePage(seed);
+    }
+    permanent =
+      pages.find(page => page.id === DEFAULT_ANALYSIS_PAGE_ID) ?? permanent;
+  }
+  return { version: 6, pages, defaultPageId: permanent.id };
 };
 
 export const loadPages = (store: KeyValueStore): PagesState => {

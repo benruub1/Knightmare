@@ -30,6 +30,8 @@ export interface DerivedAnalysis {
 export interface DerivedAnalysisOptions {
   /** Display completed below-target evaluations as provisional graph points. */
   includeProvisional?: boolean;
+  /** Player names from the loaded game, shown instead of White/Black. */
+  names?: Partial<Record<'white' | 'black', string>>;
 }
 
 const scoreFromCheckpoint = (
@@ -110,6 +112,7 @@ export class DerivedGameAnalysisService {
       positions: points,
       moves: mainline.moves,
       division,
+      ...(options.names ? { names: options.names } : {}),
       source: points.length === 0 ? 'none' : 'engine',
       status: complete ? 'complete' : usable.size > 0 ? 'partial' : 'empty',
     });

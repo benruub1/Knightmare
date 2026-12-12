@@ -100,6 +100,19 @@ test('disabling a folder removes its studies, and individual choices are preserv
   assert.deepEqual(restored.continuations(FINAL_KEY).map(item => item.uci), ['f1b5']);
 });
 
+test('the player-side-only option is persisted with the selection', () => {
+  const store = memoryStore();
+  const service = new StudyTheoryService(source, store);
+  assert.equal(service.isPlayerSideOnly, false);
+  service.setPlayerSideOnly(true);
+  assert.equal(service.isPlayerSideOnly, true);
+
+  const restored = new StudyTheoryService(source, store);
+  assert.equal(restored.isPlayerSideOnly, true);
+  restored.setPlayerSideOnly(false);
+  assert.equal(new StudyTheoryService(source, store).isPlayerSideOnly, false);
+});
+
 test('illegal continuations never become arrows', () => {
   assert.equal(
     legalStudyMove('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', 'e2e5'),

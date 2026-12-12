@@ -70,6 +70,8 @@ export interface GameAnalysisResult {
   moves: MoveAnalysis[];
   division: PhaseDivision;
   players: Record<Color, PlayerAnalysis>;
+  /** Player tags from the loaded game, when it has them. */
+  names?: Partial<Record<Color, string>>;
   source: AnalysisSource;
   status: AnalysisStatus;
 }
@@ -86,6 +88,7 @@ export interface BuildAnalysisInput {
   positions: readonly EvalPoint[];
   moves: readonly AnalysisMoveInput[];
   division?: PhaseDivision;
+  names?: Partial<Record<Color, string>>;
   source?: AnalysisSource;
   status?: AnalysisStatus;
 }
@@ -437,6 +440,7 @@ export const buildGameAnalysis = (input: BuildAnalysisInput): GameAnalysisResult
     moves,
     division,
     players,
+    ...(input.names ? { names: input.names } : {}),
     source,
     status: input.status ?? inferStatus(positions, evaluations),
   };

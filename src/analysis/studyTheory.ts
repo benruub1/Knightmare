@@ -20,6 +20,8 @@ export interface TheorySelection {
   folders: Record<string, boolean>;
   /** Individual study enablement, preserved when a folder is toggled. */
   studies: Record<string, boolean>;
+  /** Restrict arrows to positions where the board's bottom player is to move. */
+  playerSideOnly?: boolean;
 }
 
 export interface TheoryContinuation {
@@ -46,6 +48,7 @@ export const loadTheorySelection = (store: KeyValueStore): TheorySelection => {
     return {
       folders: value.folders && typeof value.folders === 'object' ? value.folders : {},
       studies: value.studies && typeof value.studies === 'object' ? value.studies : {},
+      ...(value.playerSideOnly === true ? { playerSideOnly: true } : {}),
     };
   } catch {
     return defaultSelection();
@@ -133,7 +136,17 @@ export class StudyTheoryService {
     return {
       folders: { ...this.selection.folders },
       studies: { ...this.selection.studies },
+      ...(this.selection.playerSideOnly ? { playerSideOnly: true } : {}),
     };
+  }
+
+  get isPlayerSideOnly(): boolean {
+    return this.selection.playerSideOnly === true;
+  }
+
+  setPlayerSideOnly(enabled: boolean): void {
+    this.selection = { ...this.selection, playerSideOnly: enabled };
+    saveTheorySelection(this.store, this.selection);
   }
 
   isFolderEnabled(id: string): boolean {

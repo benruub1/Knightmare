@@ -26,6 +26,10 @@ await build({
   sourcemap: !release,
   minify: release,
   target: ['es2022'],
+  // CSS references the close-button mask, so the file loader is needed to
+  // copy it next to the bundle and rewrite the url().
+  loader: { '.png': 'file' },
+  assetNames: 'assets/[name]-[hash]',
   define: {
     __KNIGHTMARE_CHANNEL__: JSON.stringify(channel),
     __KNIGHTMARE_LOCAL_DEV__: JSON.stringify(localDev),
