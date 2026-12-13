@@ -95,13 +95,15 @@ const advancedFilterCount = (filters: Filters): number =>
   (filters.eco.trim() ? 1 : 0) +
   (filters.includeUndated ? 0 : 1);
 
-const hasAnyFilter = (filters: Filters): boolean =>
-  filters.filterKeys.length > 0 ||
-  filters.playerId !== '' ||
-  filters.color !== '' ||
-  filters.dateFrom.trim() !== '' ||
-  filters.dateTo.trim() !== '' ||
-  advancedFilterCount(filters) > 0;
+const activeFilterCount = (filters: Filters): number =>
+  (filters.filterKeys.length > 0 ? 1 : 0) +
+  (filters.playerId ? 1 : 0) +
+  (filters.color ? 1 : 0) +
+  (filters.dateFrom.trim() ? 1 : 0) +
+  (filters.dateTo.trim() ? 1 : 0) +
+  advancedFilterCount(filters);
+
+const hasAnyFilter = (filters: Filters): boolean => activeFilterCount(filters) > 0;
 
 const percentageLabel = (value: number): string => {
   if (!Number.isFinite(value) || value <= 0) return '0%';
@@ -502,7 +504,11 @@ export function initExplorerView(
   const advancedEl = filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__advanced')!;
   const badgeEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__badge')!;
   const activeEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__active')!;
-  const filtersToggleEl = filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__toggle')!;
+  const openEl = filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__open')!;
+  const countEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__count')!;
+  const dialogEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__dialog')!;
+  const applyEl = filterRoot.querySelector<HTMLButtonElement>('.explorer__apply')!;
+  const cancelEl = filterRoot.querySelector<HTMLButtonElement>('.explorer__cancel')!;
   const filtersSummaryEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__summary')!;
   const gameSectionEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__games')!;
   const gameListEl = filterRoot.querySelector<HTMLOListElement>('.analysis-filter__game-list')!;
@@ -522,6 +528,9 @@ export function initExplorerView(
   let anchorFen = '';
   let steps: ExplorerStep[] = [];
   let filters = freshFilters();
+  /** Uncommitted filter values while the funnel dialog is open. */
+  let draft = freshFilters();
+  let dialogOpen = false;
   /** Games opened explicitly from the library; cleared on any filter change. */
   let pinnedGameIds: string[] = [];
   let response: ExplorerResponse | null = null;
@@ -543,15 +552,22 @@ export function initExplorerView(
     toggle: playerToggle,
     list: playerList,
     players: () => players,
-    selectedId: () => filters.playerId,
+    selectedId: () => (dialogOpen ? draft.playerId : filters.playerId),
     onSelect: id => {
-      if (filters.playerId === id) return;
-      filters.playerId = id;
+      const target = dialogOpen ? draft : filters;
+      if (target.playerId === id) return;
+      target.playerId = id;
       if (!id) {
-        filters.color = '';
-        filters.result = '';
+        target.color = '';
+        target.result = '';
       }
-      applyFilterChange();
+      if (!dialogOpen) {
+        applyFilterChange();
+        return;
+      }
+      colorEl.value = target.color;
+      colorEl.disabled = target.playerId === '';
+      renderDialogMeta();
     },
     anyLabel: 'Any player',
   });
@@ -599,57 +615,83 @@ export function initExplorerView(
     offset,
   });
 
-  const setFiltersCollapsed = (collapsed: boolean): void => {
-    filterRoot.classList.toggle('is-collapsed', collapsed);
-    filtersToggleEl.setAttribute('aria-expanded', String(!collapsed));
+  const renderDialogMeta = (): void => {
+    advancedEl.title = 'More filters: opponent, result, opening, ECO, undated games';
+    const advanced = advancedFilterCount(draft);
+    badgeEl.hidden = advanced === 0;
+    badgeEl.textContent = String(advanced);
+    clearEl.disabled = !hasAnyFilter(draft);
+    const total = activeFilterCount(draft);
+    activeEl.textContent = total ? `${total} filter${total === 1 ? '' : 's'} active` : '';
   };
 
-  const collapseFilters = (): void => {
-    if (hasAnyFilter(filters)) setFiltersCollapsed(true);
+  const renderFolderFilter = (source: Filters): void => {
+    if (!tree) return;
+    renderCollectionFilterDropdown(locationEl, tree, source.filterKeys, keys => {
+      draft.filterKeys = keys;
+      renderFolderFilter(draft);
+      renderDialogMeta();
+    });
+  };
+
+  const renderDialogFields = (): void => {
+    renderFolderFilter(draft);
+    playerCombo.sync();
+    colorEl.value = draft.color;
+    colorEl.disabled = draft.playerId === '';
+    if (!draft.playerId) {
+      draft.color = '';
+      colorEl.value = '';
+    }
+    fromEl.value = draft.dateFrom;
+    toEl.value = draft.dateTo;
+    renderDialogMeta();
   };
 
   function renderFilters(): void {
-    if (tree) {
-      renderCollectionFilterDropdown(locationEl, tree, filters.filterKeys, keys => {
-        filters.filterKeys = keys;
-        applyFilterChange();
-      });
-    }
-
     if (filters.playerId && !players.some(player => player.id === filters.playerId)) {
       filters.playerId = '';
       filters.color = '';
       filters.result = '';
     }
-    playerCombo.sync();
-
-    colorEl.value = filters.color;
-    colorEl.disabled = filters.playerId === '';
-    if (!filters.playerId) {
-      filters.color = '';
-      colorEl.value = '';
+    if (dialogOpen) {
+      if (draft.playerId && !players.some(player => player.id === draft.playerId)) {
+        draft.playerId = '';
+        draft.color = '';
+        draft.result = '';
+      }
+      renderDialogFields();
+    } else {
+      playerCombo.sync();
     }
 
-    fromEl.value = filters.dateFrom;
-    toEl.value = filters.dateTo;
-    advancedEl.title = 'More filters: opponent, result, opening, ECO, undated games';
-    const advancedCount = advancedFilterCount(filters);
-    badgeEl.hidden = advancedCount === 0;
-    badgeEl.textContent = String(advancedCount);
-    clearEl.disabled = !hasAnyFilter(filters);
-    const totalActive =
-      (filters.filterKeys.length > 0 ? 1 : 0) +
-      (filters.playerId ? 1 : 0) +
-      (filters.color ? 1 : 0) +
-      (filters.dateFrom ? 1 : 0) +
-      (filters.dateTo ? 1 : 0) +
-      advancedCount;
-    activeEl.textContent = totalActive ? `${totalActive} filter${totalActive === 1 ? '' : 's'} active` : '';
-    filtersSummaryEl.textContent = totalActive
-      ? `${totalActive} filter${totalActive === 1 ? '' : 's'} active`
+    const total = activeFilterCount(filters);
+    filtersSummaryEl.textContent = total
+      ? `${total} filter${total === 1 ? '' : 's'} active`
       : 'No filters applied';
-    filterRoot.classList.toggle('has-filters', totalActive > 0);
+    countEl.hidden = total === 0;
+    countEl.textContent = String(total);
+    filterRoot.classList.toggle('has-filters', total > 0);
   }
+
+  const openDialog = (): void => {
+    draft = { ...filters, filterKeys: [...filters.filterKeys] };
+    dialogOpen = true;
+    renderDialogFields();
+    // Inside the layout's stacking context the fixed overlay would paint
+    // below the site header; host it at body level like dialogShell's modals.
+    if (dialogEl.parentElement !== document.body) document.body.append(dialogEl);
+    dialogEl.hidden = false;
+    openEl.setAttribute('aria-expanded', 'true');
+    playerInput.focus();
+  };
+
+  const closeDialog = (): void => {
+    dialogOpen = false;
+    dialogEl.hidden = true;
+    openEl.setAttribute('aria-expanded', 'false');
+    playerCombo.close();
+  };
 
   const renderGame = (game: GameQueryRow): HTMLElement => {
     const item = document.createElement('li');
@@ -951,22 +993,31 @@ export function initExplorerView(
     pinnedGameIds = [];
     renderFilters();
     steps = [];
-    collapseFilters();
     void query();
     void loadGames();
   };
 
-  filtersToggleEl.addEventListener('click', () => {
-    setFiltersCollapsed(!filterRoot.classList.contains('is-collapsed'));
-  });
+  openEl.addEventListener('click', openDialog);
   gameMoreEl.addEventListener('click', () => void loadGames(true));
-  playerInput.addEventListener('keydown', event => {
-    if (event.key === 'Enter') window.setTimeout(collapseFilters, 0);
+  cancelEl.addEventListener('click', () => {
+    closeDialog();
+    renderFilters();
   });
-  playerInput.addEventListener('blur', () => {
-    window.setTimeout(() => {
-      if (!filterRoot.contains(document.activeElement)) collapseFilters();
-    }, 0);
+  applyEl.addEventListener('click', () => {
+    filters = { ...draft, filterKeys: [...draft.filterKeys] };
+    closeDialog();
+    applyFilterChange();
+  });
+  dialogEl.addEventListener('click', event => {
+    if (event.target !== dialogEl) return;
+    closeDialog();
+    renderFilters();
+  });
+  dialogEl.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    closeDialog();
+    renderFilters();
   });
   resetEl.addEventListener('click', () => {
     if (steps.length === 0) return;
@@ -979,32 +1030,34 @@ export function initExplorerView(
     void query();
   });
   colorEl.addEventListener('change', () => {
-    filters.color = colorEl.value as ExplorerColor;
-    applyFilterChange();
+    if (!dialogOpen) return;
+    draft.color = colorEl.value as ExplorerColor;
+    renderDialogMeta();
   });
   fromEl.addEventListener('change', () => {
-    filters.dateFrom = fromEl.value;
-    applyFilterChange();
+    if (!dialogOpen) return;
+    draft.dateFrom = fromEl.value;
+    renderDialogMeta();
   });
   toEl.addEventListener('change', () => {
-    filters.dateTo = toEl.value;
-    applyFilterChange();
+    if (!dialogOpen) return;
+    draft.dateTo = toEl.value;
+    renderDialogMeta();
   });
   clearEl.addEventListener('click', () => {
-    filters = freshFilters();
-    setFiltersCollapsed(false);
-    applyFilterChange();
+    draft = freshFilters();
+    renderDialogFields();
   });
   advancedEl.addEventListener('click', () => {
     void (async () => {
-      const values = await advancedFiltersDialog(filters, players, filters.playerId !== '');
+      const values = await advancedFiltersDialog(draft, players, draft.playerId !== '');
       if (!values) return;
-      filters.opponentPlayerId = values.opponentPlayerId;
-      filters.result = values.result;
-      filters.opening = values.opening;
-      filters.eco = values.eco;
-      filters.includeUndated = values.includeUndated;
-      applyFilterChange();
+      draft.opponentPlayerId = values.opponentPlayerId;
+      draft.result = values.result;
+      draft.opening = values.opening;
+      draft.eco = values.eco;
+      draft.includeUndated = values.includeUndated;
+      renderDialogMeta();
     })();
   });
 
@@ -1027,14 +1080,14 @@ export function initExplorerView(
     },
     async showGames(gameIds: string[]): Promise<void> {
       pinnedGameIds = [...gameIds];
-      setFiltersCollapsed(true);
       await Promise.all([query(), loadGames()]);
     },
     async reset(): Promise<void> {
       filters = freshFilters();
+      draft = freshFilters();
       pinnedGameIds = [];
       steps = [];
-      setFiltersCollapsed(false);
+      closeDialog();
       renderFilters();
       resetGames();
       seq += 1;

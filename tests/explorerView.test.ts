@@ -280,7 +280,11 @@ interface Harness {
   toEl: HTMLInputElement;
   advancedEl: HTMLButtonElement;
   clearFiltersEl: HTMLButtonElement;
-  filtersToggleEl: HTMLButtonElement;
+  openEl: HTMLButtonElement;
+  dialogEl: HTMLElement;
+  applyEl: HTMLButtonElement;
+  cancelEl: HTMLButtonElement;
+  countEl: HTMLElement;
   filtersSummaryEl: HTMLElement;
   gameSectionEl: HTMLElement;
   gameListEl: HTMLOListElement;
@@ -339,7 +343,11 @@ const harness = (backend = new ExplorerBackend(), withAnalyze = true): Harness =
     toEl: filterRoot.querySelector<HTMLInputElement>('.explorer__to')!,
     advancedEl: filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__advanced')!,
     clearFiltersEl: filterRoot.querySelector<HTMLButtonElement>('.explorer__clear-filters')!,
-    filtersToggleEl: filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__toggle')!,
+    openEl: filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__open')!,
+    dialogEl: filterRoot.querySelector<HTMLElement>('.analysis-filter__dialog')!,
+    applyEl: filterRoot.querySelector<HTMLButtonElement>('.explorer__apply')!,
+    cancelEl: filterRoot.querySelector<HTMLButtonElement>('.explorer__cancel')!,
+    countEl: filterRoot.querySelector<HTMLElement>('.analysis-filter__count')!,
     filtersSummaryEl: filterRoot.querySelector<HTMLElement>('.analysis-filter__summary')!,
     gameSectionEl: filterRoot.querySelector<HTMLElement>('.analysis-filter__games')!,
     gameListEl: filterRoot.querySelector<HTMLOListElement>('.analysis-filter__game-list')!,
@@ -386,12 +394,22 @@ const applyCollectionFilter = (h: Harness, key: string): void => {
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-apply"]')!.click();
 };
 
+const openFilters = (h: Harness): void => {
+  h.openEl.click();
+};
+
+const applyFilters = async (h: Harness): Promise<void> => {
+  h.applyEl.click();
+  await flush();
+};
+
 /** Apply a collection filter so explorer queries are allowed to run. */
 const arm = async (h: Harness): Promise<void> => {
   h.backend.tree = collectionTree(['Club games']);
   await h.view.refresh();
+  openFilters(h);
   applyCollectionFilter(h, 'collection:c1');
-  await flush();
+  await applyFilters(h);
 };
 
 // --- tests -----------------------------------------------------------------
@@ -533,7 +551,9 @@ test('explorer: reset clears filters, pinned games and results', async () => {
 
   await h.view.reset();
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
-  assert.equal(h.filterShell.classList.contains('is-collapsed'), false, 'filters reopen');
+  assert.equal(h.dialogEl.hidden, true, 'the filter dialog closes');
+  assert.equal(h.openEl.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.countEl.hidden, true);
   assert.equal(h.lineEl.textContent, 'Current position');
   assert.equal(rows(h).length, 0, 'the explorer move list is empty');
   assert.equal(h.gameSectionEl.hidden, true, 'the filtered-game list closes');
@@ -622,6 +642,8 @@ test('explorer: basic filters are sent and reset the line', async () => {
   );
 
   await h.view.refresh();
+  openFilters(h);
+  assert.equal(h.dialogEl.hidden, false, 'the funnel opens the filter dialog');
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
   assert.ok(h.locationEl.textContent?.includes('All folders'));
   const toggle = h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!;
@@ -633,7 +655,13 @@ test('explorer: basic filters are sent and reset the line', async () => {
     'full',
   );
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-apply"]')!.click();
-  await flush();
+  assert.equal(
+    h.backend.called('db_game_query').length,
+    0,
+    'folder changes stay in the dialog until Apply',
+  );
+  await applyFilters(h);
+  assert.equal(h.dialogEl.hidden, true);
   assert.deepEqual(
     (h.backend.lastGameInput as { collectionIds?: string[] } | null)?.collectionIds,
     ['c1'],
@@ -643,39 +671,48 @@ test('explorer: basic filters are sent and reset the line', async () => {
   await flush();
   assert.equal(h.lineEl.textContent, 'e4');
 
+  openFilters(h);
   await typePlayer(h, 'Alice');
-  assert.equal(h.backend.lastInput?.playerId, 'p1');
   assert.equal(h.playerEl.value, 'Alice');
   assert.equal(h.colorEl.disabled, false);
+  assert.equal(h.backend.lastInput?.playerId ?? null, null, 'selecting a player is a draft edit');
+  await applyFilters(h);
+  assert.equal(h.backend.lastInput?.playerId, 'p1');
 
+  openFilters(h);
   h.colorEl.value = 'white';
   h.colorEl.dispatchEvent(new win.Event('change', { bubbles: true }));
-  await flush();
+  await applyFilters(h);
   assert.equal(h.backend.lastInput?.color, 'white');
 
+  openFilters(h);
   h.fromEl.value = '2024-01-01';
   h.fromEl.dispatchEvent(new win.Event('change', { bubbles: true }));
-  await flush();
+  await applyFilters(h);
   assert.equal(h.backend.lastInput?.dateFrom, '2024-01-01');
   assert.equal(h.backend.lastInput?.includeUndated, true);
 
+  openFilters(h);
   h.toEl.value = '2024-12-31';
   h.toEl.dispatchEvent(new win.Event('change', { bubbles: true }));
-  await flush();
+  await applyFilters(h);
   assert.equal(h.backend.lastInput?.dateTo, '2024-12-31');
 
+  openFilters(h);
   h.playerEl.focus();
   h.playerEl.value = '';
   h.playerEl.dispatchEvent(new win.Event('input', { bubbles: true }));
-  await flush();
-  assert.equal(h.backend.lastInput?.color, null);
   assert.equal(h.colorEl.disabled, true);
+  await applyFilters(h);
+  assert.equal(h.backend.lastInput?.color, null);
 
   const beforeClear = h.backend.called('db_explorer_query').length;
+  openFilters(h);
   h.clearFiltersEl.click();
-  await flush();
+  await applyFilters(h);
   assert.equal(h.backend.called('db_explorer_query').length, beforeClear, 'no unfiltered query');
   assert.equal(h.clearFiltersEl.disabled, true);
+  assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
   assert.ok(h.emptyEl.textContent?.includes('Choose a PGN folder'));
   h.shell.remove();
   h.filterShell.remove();
@@ -700,7 +737,9 @@ test('explorer: library lists filtered games and opens the chosen PGN', async ()
   assert.equal(h.gameListEl.children.length, 0);
   assert.equal(h.backend.called('db_game_query').length, 0);
 
+  openFilters(h);
   await typePlayer(h, 'Alice');
+  await applyFilters(h);
   assert.equal(h.backend.lastGameInput?.playerId, 'p1');
   assert.equal(h.gameSectionEl.hidden, false);
   const games = [...h.gameListEl.querySelectorAll<HTMLElement>('.analysis-filter__game')];
@@ -720,8 +759,9 @@ test('explorer: library lists filtered games and opens the chosen PGN', async ()
   games[1].dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   assert.deepEqual(h.openedGames, ['g1', 'g2']);
 
+  openFilters(h);
   h.clearFiltersEl.click();
-  await flush();
+  await applyFilters(h);
   assert.equal(h.gameSectionEl.hidden, true);
   assert.equal(h.gameListEl.children.length, 0);
   h.shell.remove();
@@ -746,28 +786,43 @@ test('explorer: showGames loads a specific set of library games', async () => {
   h.filterShell.remove();
 });
 
-test('explorer: filters collapse after a change and the summary reopens them', async () => {
+test('explorer: the funnel opens a dialog and only Apply commits filters', async () => {
   const h = harness();
   h.backend.players = [player('p1', 'Alice')];
   await h.view.onAnalysisMoved(INITIAL_FEN);
   await h.view.refresh();
-  assert.equal(h.filterShell.classList.contains('is-collapsed'), false);
-  assert.equal(h.filtersToggleEl.getAttribute('aria-expanded'), 'true');
+  assert.equal(h.dialogEl.hidden, true);
+  assert.equal(h.openEl.getAttribute('aria-expanded'), 'false');
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
+  assert.equal(h.countEl.hidden, true);
+
+  openFilters(h);
+  assert.equal(h.dialogEl.hidden, false);
+  assert.equal(h.openEl.getAttribute('aria-expanded'), 'true');
 
   await typePlayer(h, 'Alice');
-  assert.equal(h.filterShell.classList.contains('is-collapsed'), true);
-  assert.equal(h.filtersToggleEl.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.filtersSummaryEl.textContent, 'No filters applied', 'the draft is not applied yet');
+  assert.equal(h.countEl.hidden, true);
+
+  h.cancelEl.click();
+  assert.equal(h.dialogEl.hidden, true);
+  assert.equal(h.filtersSummaryEl.textContent, 'No filters applied', 'cancel discards the draft');
+
+  openFilters(h);
+  await typePlayer(h, 'Alice');
+  await applyFilters(h);
+  assert.equal(h.dialogEl.hidden, true);
+  assert.equal(h.openEl.getAttribute('aria-expanded'), 'false');
   assert.equal(h.filtersSummaryEl.textContent, '1 filter active');
+  assert.equal(h.countEl.hidden, false);
+  assert.equal(h.countEl.textContent, '1');
 
-  h.filtersToggleEl.click();
-  assert.equal(h.filterShell.classList.contains('is-collapsed'), false);
-  assert.equal(h.filtersToggleEl.getAttribute('aria-expanded'), 'true');
-
+  openFilters(h);
   h.clearFiltersEl.click();
-  await flush();
-  assert.equal(h.filterShell.classList.contains('is-collapsed'), false);
+  assert.equal(h.clearFiltersEl.disabled, true);
+  await applyFilters(h);
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
+  assert.equal(h.countEl.hidden, true);
   assert.ok(h.emptyEl.textContent?.includes('Choose a PGN folder'));
   h.shell.remove();
   h.filterShell.remove();
@@ -780,6 +835,7 @@ test('explorer: player search suggests while typing and selects with Enter', asy
   await h.view.refresh();
   const baseline = h.backend.called('db_explorer_query').length;
 
+  openFilters(h);
   h.playerEl.focus();
   h.playerEl.value = 'Pie';
   h.playerEl.dispatchEvent(new win.Event('input', { bubbles: true }));
@@ -795,6 +851,12 @@ test('explorer: player search suggests while typing and selects with Enter', asy
   h.playerEl.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await flush();
   assert.equal(h.playerEl.value, 'Pietje');
+  assert.equal(
+    h.backend.called('db_explorer_query').length,
+    baseline,
+    'selecting a player waits for Apply',
+  );
+  await applyFilters(h);
   assert.equal(h.backend.lastInput?.playerId, 'p2');
   assert.equal(h.backend.called('db_explorer_query').length, baseline + 1);
   h.shell.remove();
@@ -806,6 +868,7 @@ test('explorer: advanced filters apply opponent/result/opening/ECO', async () =>
   h.backend.players = [player('p1', 'Alice'), player('p2', 'Bob')];
   await h.view.onAnalysisMoved(INITIAL_FEN);
   await h.view.refresh();
+  openFilters(h);
   await typePlayer(h, 'Alice');
 
   h.advancedEl.click();
@@ -833,13 +896,22 @@ test('explorer: advanced filters apply opponent/result/opening/ECO', async () =>
     .click();
   await flush();
 
+  assert.equal(
+    h.backend.lastInput?.opponentPlayerId ?? null,
+    null,
+    'advanced values are still a draft',
+  );
+  assert.equal(h.badgeEl.hidden, false);
+  assert.equal(h.badgeEl.textContent, '5');
+
+  await applyFilters(h);
   assert.equal(h.backend.lastInput?.opponentPlayerId, 'p2');
   assert.equal(h.backend.lastInput?.result, 'win');
   assert.equal(h.backend.lastInput?.opening, 'Italian');
   assert.equal(h.backend.lastInput?.eco, 'C50');
   assert.equal(h.backend.lastInput?.includeUndated, false);
-  assert.equal(h.badgeEl.hidden, false);
-  assert.equal(h.badgeEl.textContent, '5');
+  assert.equal(h.countEl.textContent, '6');
+  assert.equal(h.filtersSummaryEl.textContent, '6 filters active');
   h.shell.remove();
   h.filterShell.remove();
 });

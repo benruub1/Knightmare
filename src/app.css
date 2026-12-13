@@ -1296,25 +1296,47 @@ body[data-eval-bar='off'] .eval-gauge {
   gap: 0.5rem;
 }
 
-.analysis-filter__toggle {
-  display: flex;
-  flex: 1;
+.analysis-filter__open {
+  position: relative;
+  display: inline-flex;
+  flex: none;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  min-width: 0;
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.9rem;
   padding: 0;
-  border: none;
+  border: 1px solid #4a4640;
+  border-radius: 5px;
   background: transparent;
-  color: var(--c-font);
-  font: inherit;
-  text-align: left;
+  color: var(--c-font-dim);
   cursor: pointer;
 }
 
-.analysis-filter__toggle:hover .analysis-filter__title,
-.analysis-filter__toggle:focus-visible .analysis-filter__title {
+.analysis-filter__open:hover,
+.analysis-filter__open:focus-visible,
+.analysis-filter.has-filters .analysis-filter__open {
+  border-color: var(--c-primary);
   color: var(--c-primary);
+}
+
+.analysis-filter__funnel {
+  width: 1rem;
+  height: 1rem;
+}
+
+.analysis-filter__count {
+  position: absolute;
+  top: -0.35rem;
+  right: -0.35rem;
+  min-width: 1.15em;
+  padding: 0 0.24em;
+  border-radius: 999px;
+  background: var(--c-primary);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1.2em;
+  text-align: center;
 }
 
 .analysis-filter__heading {
@@ -1344,24 +1366,32 @@ body[data-eval-bar='off'] .eval-gauge {
   color: var(--c-font);
 }
 
-.analysis-filter__chevron {
-  flex: none;
-  color: var(--c-font-dim);
-  transition: transform var(--ui-transition);
+.analysis-filter__dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 0.45);
 }
 
-.analysis-filter.is-collapsed .analysis-filter__chevron {
-  transform: rotate(-90deg);
-}
-
-.analysis-filter.is-collapsed .analysis-filter__body {
+.analysis-filter__dialog[hidden] {
   display: none;
 }
 
-.analysis-filter__body {
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
+.analysis-filter__panel {
+  width: min(34rem, calc(100vw - 2rem));
+}
+
+.analysis-filter__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.15rem 0.7rem;
+}
+
+.analysis-filter__field--wide {
+  grid-column: 1 / -1;
 }
 
 .analysis-filter__advanced {
@@ -1423,13 +1453,6 @@ body[data-eval-bar='off'] .eval-gauge {
   opacity: 0.5;
 }
 
-.analysis-filter__row {
-  display: grid;
-  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.3fr);
-  gap: 0.5rem;
-  align-items: end;
-}
-
 .analysis-filter__dates {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1441,11 +1464,17 @@ body[data-eval-bar='off'] .eval-gauge {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  margin-top: 0.55rem;
+}
+
+.analysis-filter__spacer {
+  flex: 1;
 }
 
 .analysis-filter__active {
   color: var(--c-font-dim);
   font-size: 0.75rem;
+  text-align: right;
 }
 
 .analysis-filter__games {

@@ -22,7 +22,7 @@ use super::types::{
     OccurrenceCheckpointInput, OccurrenceEvaluationCheckpoint, ReusableAnalysisPrefix,
     ReusablePrefixInput, SelectedGameAnalysis,
 };
-use super::{engine_profiles, now_ms, validate_fen_structure};
+use super::{engine_profiles, now_ms, players, validate_fen_structure};
 
 const REVISION_SELECT: &str = "SELECT id, game_id, revision_key, start_fen,
   mainline_json, created_at FROM game_revisions";
@@ -553,6 +553,56 @@ fn finalize_analysis_status(
     analysis_datasets::get(conn, analysis_id)
 }
 
+/// Saved games follow the same player discovery as PGN imports: an explicit
+/// link wins, an existing link is preserved on update, and otherwise the
+/// explicit name (or the PGN header) creates or reuses a player. Without this
+/// the game is stored with denormalized names only, so it never appears in the
+/// player list.
+fn with_discovered_players(
+    conn: &Connection,
+    input: &GameAnalysisSaveInput,
+) -> Result<super::types::GameInput, String> {
+    let mut game = input.game.clone();
+    let existing = match input.game_id.as_deref() {
+        Some(id) => Some(collections::get_game(conn, id)?),
+        None => None,
+    };
+    for (side, header) in [("white", "White"), ("black", "Black")] {
+        let (id, name) = if side == "white" {
+            (&mut game.white_id, &mut game.white_name)
+        } else {
+            (&mut game.black_id, &mut game.black_name)
+        };
+        if id.is_some() {
+            continue; // explicit link wins; discovery never overrides it
+        }
+        let linked = existing.as_ref().and_then(|current| {
+            if side == "white" {
+                current.white_id.clone()
+            } else {
+                current.black_id.clone()
+            }
+        });
+        if let Some(linked) = linked {
+            *id = Some(linked);
+            continue;
+        }
+        let discovered = name
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| collections::extract_header(&input.game.pgn, header));
+        if let Some(discovered) = discovered
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            let (player, _) = players::find_or_create(conn, discovered)?;
+            *id = Some(player.id);
+        }
+    }
+    Ok(game)
+}
+
 /// Explicit save: the game, its revision, all analyses and all checkpoints are
 /// committed in one transaction. Engine work must happen before this call.
 /// Errors roll back the whole save, leaving the working state untouched.
@@ -595,6 +645,7 @@ fn save_within_transaction(
     conn: &Connection,
     input: &GameAnalysisSaveInput,
 ) -> Result<GameAnalysisSaveResult, String> {
+    let game_input = with_discovered_players(conn, input)?;
     let options = GameWriteOptions {
         provider_id: input.provider_id.clone(),
         classification: input.classification.clone(),
@@ -606,19 +657,19 @@ fn save_within_transaction(
         Some(game_id) => {
             let patch = GameUpdateInput {
                 id: game_id.clone(),
-                white_id: Some(input.game.white_id.clone()),
-                black_id: Some(input.game.black_id.clone()),
-                white_name: Some(input.game.white_name.clone()),
-                black_name: Some(input.game.black_name.clone()),
-                white_elo: Some(input.game.white_elo),
-                black_elo: Some(input.game.black_elo),
-                result: Some(input.game.result.clone()),
-                date: Some(input.game.date.clone()),
-                event: Some(input.game.event.clone()),
-                site: Some(input.game.site.clone()),
-                round: Some(input.game.round.clone()),
-                comments: Some(input.game.comments.clone()),
-                pgn: Some(input.game.pgn.clone()),
+                white_id: Some(game_input.white_id.clone()),
+                black_id: Some(game_input.black_id.clone()),
+                white_name: Some(game_input.white_name.clone()),
+                black_name: Some(game_input.black_name.clone()),
+                white_elo: Some(game_input.white_elo),
+                black_elo: Some(game_input.black_elo),
+                result: Some(game_input.result.clone()),
+                date: Some(game_input.date.clone()),
+                event: Some(game_input.event.clone()),
+                site: Some(game_input.site.clone()),
+                round: Some(game_input.round.clone()),
+                comments: Some(game_input.comments.clone()),
+                pgn: Some(game_input.pgn.clone()),
                 provider_id: input.provider_id.clone(),
                 classification: input.classification.clone(),
                 provider: input.provider.clone().map(Some),
@@ -631,7 +682,7 @@ fn save_within_transaction(
             let game = collections::insert_game(
                 conn,
                 None,
-                &input.game,
+                &game_input,
                 None::<&ImportMeta>,
                 &provider_id,
                 &classification,
@@ -888,6 +939,31 @@ mod tests {
         .unwrap()
     }
 
+    fn save_game(
+        conn: &Connection,
+        game_id: Option<&str>,
+        game: GameInput,
+        moves: &[&str],
+    ) -> GameAnalysisSaveResult {
+        save_game_with_analyses(
+            conn,
+            &GameAnalysisSaveInput {
+                game_id: game_id.map(str::to_string),
+                game,
+                provider_id: None,
+                classification: Some("otb".into()),
+                provider: None,
+                collection_ids: None,
+                revision: GameRevisionInput {
+                    start_fen: START_FEN.into(),
+                    moves: moves.iter().map(|m| m.to_string()).collect(),
+                },
+                analyses: Vec::new(),
+            },
+        )
+        .unwrap()
+    }
+
     fn analysis(
         profile_id: &str,
         checkpoints: Vec<OccurrenceCheckpointInput>,
@@ -994,6 +1070,112 @@ mod tests {
             collections::list_games(&conn, None, 10, 0).unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn saved_games_create_players_from_their_names() {
+        let conn = open_test_db();
+        let mut game = game_input("[Event \"saved\"]\n\n1. e4 e5 *");
+        game.white_name = Some("Kees".into());
+        game.black_name = Some("Klaas".into());
+        let saved = save_game(&conn, None, game, &["e2e4", "e7e5"]);
+
+        let white = players::find_by_norm(&conn, "kees")
+            .unwrap()
+            .expect("white player created");
+        let black = players::find_by_norm(&conn, "klaas")
+            .unwrap()
+            .expect("black player created");
+        let stored = collections::get_game(&conn, &saved.game.id).unwrap();
+        assert_eq!(stored.white_id.as_deref(), Some(white.id.as_str()));
+        assert_eq!(stored.black_id.as_deref(), Some(black.id.as_str()));
+        assert_eq!(players::list(&conn, 100, 0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn saved_games_fall_back_to_pgn_headers_for_players() {
+        let conn = open_test_db();
+        let mut game = game_input("[White \"Kees\"]\n[Black \"Klaas\"]\n\n1. e4 e5 *");
+        game.white_name = None;
+        game.black_name = None;
+        let saved = save_game(&conn, None, game, &["e2e4", "e7e5"]);
+
+        let white = players::find_by_norm(&conn, "kees")
+            .unwrap()
+            .expect("white header discovered");
+        let black = players::find_by_norm(&conn, "klaas")
+            .unwrap()
+            .expect("black header discovered");
+        let stored = collections::get_game(&conn, &saved.game.id).unwrap();
+        assert_eq!(stored.white_id.as_deref(), Some(white.id.as_str()));
+        assert_eq!(stored.black_id.as_deref(), Some(black.id.as_str()));
+    }
+
+    #[test]
+    fn saved_games_reuse_existing_players_for_new_spellings() {
+        let conn = open_test_db();
+        let mut first = game_input("[Event \"one\"]\n\n1. e4 e5 *");
+        first.white_name = Some("Kees".into());
+        first.black_name = Some("Klaas".into());
+        let one = save_game(&conn, None, first, &["e2e4", "e7e5"]);
+        let wanted = collections::get_game(&conn, &one.game.id).unwrap();
+
+        let mut second = game_input("[Event \"two\"]\n\n1. d4 d5 *");
+        second.white_name = Some("  kees ".into());
+        second.black_name = Some("KLAAS".into());
+        let two = save_game(&conn, None, second, &["d2d4", "d7d5"]);
+
+        let stored = collections::get_game(&conn, &two.game.id).unwrap();
+        assert_eq!(stored.white_id, wanted.white_id);
+        assert_eq!(stored.black_id, wanted.black_id);
+        assert_eq!(players::list(&conn, 100, 0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn saving_an_existing_game_preserves_player_links() {
+        let conn = open_test_db();
+        let mut first = game_input("[Event \"one\"]\n\n1. e4 e5 *");
+        first.white_name = Some("Kees".into());
+        first.black_name = Some("Klaas".into());
+        let one = save_game(&conn, None, first, &["e2e4", "e7e5"]);
+        let before = collections::get_game(&conn, &one.game.id).unwrap();
+        assert!(before.white_id.is_some());
+        assert!(before.black_id.is_some());
+
+        // A later save without names must not detach the discovered links.
+        let mut edit = game_input("[Event \"renamed\"]\n\n1. e4 e5 *");
+        edit.white_name = None;
+        edit.black_name = None;
+        edit.event = Some("Renamed".into());
+        let two = save_game(&conn, Some(&one.game.id), edit, &["e2e4", "e7e5"]);
+        let after = collections::get_game(&conn, &two.game.id).unwrap();
+        assert_eq!(after.white_id, before.white_id);
+        assert_eq!(after.black_id, before.black_id);
+        assert_eq!(after.event.as_deref(), Some("Renamed"));
+    }
+
+    #[test]
+    fn updating_an_unlinked_game_links_discovered_players() {
+        let conn = open_test_db();
+        let mut game = game_input("[Event \"plain\"]\n\n1. e4 e5 *");
+        game.white_name = None;
+        game.black_name = None;
+        // A pre-fix saved game: stored without any player links.
+        let plain = save_game(&conn, None, game, &["e2e4", "e7e5"]);
+        assert!(plain.game.white_id.is_none());
+        assert!(plain.game.black_id.is_none());
+
+        let mut edit = game_input("[Event \"finished\"]\n\n1. e4 e5 *");
+        edit.white_name = Some("Kees".into());
+        edit.black_name = Some("Klaas".into());
+        edit.event = Some("Finished".into());
+        save_game(&conn, Some(&plain.game.id), edit, &["e2e4", "e7e5"]);
+
+        let stored = collections::get_game(&conn, &plain.game.id).unwrap();
+        let white = players::find_by_norm(&conn, "kees").unwrap();
+        let black = players::find_by_norm(&conn, "klaas").unwrap();
+        assert_eq!(stored.white_id, white.map(|player| player.id));
+        assert_eq!(stored.black_id, black.map(|player| player.id));
     }
 
     #[test]

@@ -150,81 +150,23 @@
           <section class="analyse__component" data-component="library" aria-label="Library">
             <section class="analysis-filter" aria-label="Explorer filters">
           <div class="analysis-filter__head">
+            <span class="analysis-filter__heading">
+              <span class="analysis-filter__title">Library</span>
+              <span class="analysis-filter__summary">No filters applied</span>
+            </span>
             <button
               type="button"
-              class="analysis-filter__toggle"
-              aria-expanded="true"
-              aria-controls="analysis-filter-body"
+              class="analysis-filter__open"
+              title="Filter games"
+              aria-label="Filter games"
+              aria-haspopup="dialog"
+              aria-expanded="false"
             >
-              <span class="analysis-filter__heading">
-                <span class="analysis-filter__title">Library</span>
-                <span class="analysis-filter__summary">No filters applied</span>
-              </span>
-              <span class="analysis-filter__chevron" aria-hidden="true">▾</span>
+              <svg class="analysis-filter__funnel" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+                <path d="M2.25 3.25h11.5l-4.4 5.3v3.6l-2.7 1.35V8.55z" />
+              </svg>
+              <span class="analysis-filter__count" hidden>0</span>
             </button>
-            <button type="button" class="analysis-filter__advanced">
-              Advanced filters
-              <span class="analysis-filter__badge" hidden>0</span>
-            </button>
-          </div>
-
-          <div id="analysis-filter-body" class="analysis-filter__body">
-          <div class="analysis-filter__field">
-            <label for="explorer-player">Search player</label>
-            <div class="player-combo">
-              <input
-                id="explorer-player"
-                class="explorer__player player-combo__input"
-                type="text"
-                role="combobox"
-                aria-autocomplete="list"
-                aria-expanded="false"
-                aria-controls="explorer-player-options"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="Any player"
-              />
-              <button
-                type="button"
-                class="explorer__player-toggle player-combo__toggle"
-                aria-label="Show players"
-                aria-expanded="false"
-              >▾</button>
-              <ul
-                id="explorer-player-options"
-                class="explorer__player-options player-combo__options"
-                role="listbox"
-                hidden
-              ></ul>
-            </div>
-          </div>
-
-          <label class="analysis-filter__field" for="explorer-location">Games from
-            <div id="explorer-location" class="explorer__location filter-dropdown" aria-label="Filter by folder"></div>
-          </label>
-
-          <div class="analysis-filter__row">
-            <label class="analysis-filter__field" for="explorer-color">Colour
-              <select id="explorer-color" class="explorer__color" disabled>
-                <option value="">Any colour</option>
-                <option value="white">As White</option>
-                <option value="black">As Black</option>
-              </select>
-            </label>
-            <div class="analysis-filter__dates">
-              <label class="analysis-filter__field" for="explorer-from">From
-                <input id="explorer-from" class="explorer__from" type="date" />
-              </label>
-              <label class="analysis-filter__field" for="explorer-to">To
-                <input id="explorer-to" class="explorer__to" type="date" />
-              </label>
-            </div>
-          </div>
-
-          <div class="analysis-filter__foot">
-            <span class="analysis-filter__active" aria-live="polite"></span>
-            <button type="button" class="explorer__clear-filters">Clear filters</button>
-          </div>
           </div>
 
           <div class="analysis-filter__games" hidden>
@@ -235,6 +177,85 @@
             <ol class="analysis-filter__game-list" aria-label="Filtered games"></ol>
             <div class="analysis-filter__games-empty" hidden></div>
             <button type="button" class="analysis-filter__games-more" hidden>Load more</button>
+          </div>
+
+          <div class="analysis-filter__dialog" hidden>
+            <div
+              class="cm-dialog analysis-filter__panel"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="analysis-filter-title"
+            >
+              <h2 id="analysis-filter-title" class="cm-dialog-title">Filter library</h2>
+              <div class="analysis-filter__grid">
+                <div class="analysis-filter__field">
+                  <label for="explorer-player">Search player</label>
+                  <div class="player-combo">
+                    <input
+                      id="explorer-player"
+                      class="explorer__player player-combo__input"
+                      type="text"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded="false"
+                      aria-controls="explorer-player-options"
+                      autocomplete="off"
+                      spellcheck="false"
+                      placeholder="Any player"
+                    />
+                    <button
+                      type="button"
+                      class="explorer__player-toggle player-combo__toggle"
+                      aria-label="Show players"
+                      aria-expanded="false"
+                    >▾</button>
+                    <ul
+                      id="explorer-player-options"
+                      class="explorer__player-options player-combo__options"
+                      role="listbox"
+                      hidden
+                    ></ul>
+                  </div>
+                </div>
+
+                <label class="analysis-filter__field" for="explorer-color">Colour
+                  <select id="explorer-color" class="explorer__color" disabled>
+                    <option value="">Any colour</option>
+                    <option value="white">As White</option>
+                    <option value="black">As Black</option>
+                  </select>
+                </label>
+
+                <div class="analysis-filter__field analysis-filter__field--wide">
+                  <span>Games from</span>
+                  <div id="explorer-location" class="explorer__location filter-dropdown" aria-label="Filter by folder"></div>
+                </div>
+
+                <div class="analysis-filter__dates analysis-filter__field--wide">
+                  <label class="analysis-filter__field" for="explorer-from">From
+                    <input id="explorer-from" class="explorer__from" type="date" />
+                  </label>
+                  <label class="analysis-filter__field" for="explorer-to">To
+                    <input id="explorer-to" class="explorer__to" type="date" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="analysis-filter__foot">
+                <button type="button" class="analysis-filter__advanced" aria-haspopup="dialog">
+                  Advanced filters
+                  <span class="analysis-filter__badge" hidden>0</span>
+                </button>
+                <span class="analysis-filter__active" aria-live="polite"></span>
+              </div>
+
+              <div class="cm-actions">
+                <button type="button" class="explorer__clear-filters cm-btn">Clear filters</button>
+                <span class="analysis-filter__spacer" aria-hidden="true"></span>
+                <button type="button" class="explorer__cancel cm-btn">Cancel</button>
+                <button type="button" class="explorer__apply cm-btn cm-btn--primary">Apply filters</button>
+              </div>
+            </div>
           </div>
             </section>
           </section>
