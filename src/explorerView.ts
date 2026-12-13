@@ -507,6 +507,7 @@ export function initExplorerView(
   const openEl = filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__open')!;
   const countEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__count')!;
   const dialogEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__dialog')!;
+  const dialogPanelEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__panel')!;
   const applyEl = filterRoot.querySelector<HTMLButtonElement>('.explorer__apply')!;
   const cancelEl = filterRoot.querySelector<HTMLButtonElement>('.explorer__cancel')!;
   const filtersSummaryEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__summary')!;
@@ -683,7 +684,10 @@ export function initExplorerView(
     if (dialogEl.parentElement !== document.body) document.body.append(dialogEl);
     dialogEl.hidden = false;
     openEl.setAttribute('aria-expanded', 'true');
-    playerInput.focus();
+    // Focus the panel itself: focusing the player field would highlight its
+    // text and pop the player suggestions open immediately.
+    playerCombo.close();
+    dialogPanelEl.focus();
   };
 
   const closeDialog = (): void => {

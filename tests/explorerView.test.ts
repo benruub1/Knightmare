@@ -799,6 +799,8 @@ test('explorer: the funnel opens a dialog and only Apply commits filters', async
   openFilters(h);
   assert.equal(h.dialogEl.hidden, false);
   assert.equal(h.openEl.getAttribute('aria-expanded'), 'true');
+  assert.notEqual(win.document.activeElement, h.playerEl, 'opening does not focus the player search');
+  assert.equal(h.playerOptionsEl.hidden, true, 'the player suggestions stay closed');
 
   await typePlayer(h, 'Alice');
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied', 'the draft is not applied yet');
@@ -817,7 +819,12 @@ test('explorer: the funnel opens a dialog and only Apply commits filters', async
   assert.equal(h.countEl.hidden, false);
   assert.equal(h.countEl.textContent, '1');
 
+  // Reopening with an applied player keeps the field quiet: no focus ring,
+  // no highlighted text and no open suggestion list.
   openFilters(h);
+  assert.notEqual(win.document.activeElement, h.playerEl, 'the player search stays unfocused');
+  assert.equal(h.playerEl.selectionStart, h.playerEl.selectionEnd, 'no text is selected');
+  assert.equal(h.playerOptionsEl.hidden, true, 'the player suggestions do not pop open');
   h.clearFiltersEl.click();
   assert.equal(h.clearFiltersEl.disabled, true);
   await applyFilters(h);
