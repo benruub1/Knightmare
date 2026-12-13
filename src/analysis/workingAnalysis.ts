@@ -77,6 +77,17 @@ export const sameRevision = (
   left.moves.length === right.moves.length &&
   left.moves.every((move, index) => move === right.moves[index]);
 
+/** True when `next` keeps the exact base move order and only appends moves.
+ *  An analysis stored for the base revision still describes every position
+ *  before the new tail, so it remains valid except for those new plies. */
+export const revisionExtends = (
+  base: GameRevisionIdentity,
+  next: GameRevisionIdentity,
+): boolean =>
+  next.moves.length > base.moves.length &&
+  base.startFen.trim() === next.startFen.trim() &&
+  base.moves.every((move, index) => move === next.moves[index]);
+
 const keyOf = (checkpoint: Pick<
   WorkingCheckpoint,
   'revisionKey' | 'engineProfileId' | 'ply'
@@ -276,6 +287,36 @@ export class WorkingAnalysisOverlay {
       if (belongs(value) && value.source === 'persisted') this.accepted.delete(key);
     }
     this.mergePersisted(checkpoints);
+    this.rebuildDirty();
+  }
+
+  /**
+   * Copy every result from a revision into the revision that only appends
+   * moves to it. Every prefix position is unchanged, so its evaluation stays
+   * valid under the extended identity instead of becoming unknown. The copies
+   * stay working results: the extended revision has no stored baseline yet, so
+   * an explicit save persists the prefix together with the new tail.
+   */
+  extendRevision(fromKey: string, toKey: string): void {
+    if (fromKey === toKey) return;
+    const copy = <T extends WorkingCheckpoint>(
+      map: Map<string, T>,
+      convert: (value: T) => T,
+    ): void => {
+      for (const value of [...map.values()]) {
+        if (value.revisionKey !== fromKey) continue;
+        const next = convert(value);
+        const nextKey = keyOf(next);
+        const existing = map.get(nextKey);
+        if (!existing || next.depth > existing.depth) map.set(nextKey, next);
+      }
+    };
+    copy(this.accepted, value => ({
+      ...value,
+      revisionKey: toKey,
+      source: 'working' as const,
+    }));
+    copy(this.provisional, value => ({ ...value, revisionKey: toKey }));
     this.rebuildDirty();
   }
 

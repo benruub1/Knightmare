@@ -46,16 +46,20 @@ test('the board column does not scroll sideways', () => {
   assert.match(column, /overflow-y:\s*auto/);
 });
 
-test('the board column scrolls vertically without showing a scrollbar', () => {
-  const column = rule('.analyse__board-col');
-  assert.match(column, /overflow-y:\s*auto/, 'scrolling stays enabled');
-  assert.match(column, /scrollbar-width:\s*none/, 'Firefox hides the bar');
-  assert.match(column, /-ms-overflow-style:\s*none/, 'legacy Edge hides the bar');
-  const webkit = rule('.analyse__board-col::-webkit-scrollbar');
-  assert.match(webkit, /display:\s*none/, 'WebKit hides the bar');
-  // Other scrollable panels keep their native scrollbars.
-  assert.doesNotMatch(rule('.analyse__engine'), /scrollbar-width:\s*none/);
-  assert.doesNotMatch(rule('.analyse__explorer'), /scrollbar-width:\s*none/);
+test('scrollable columns and components hide their scrollbars everywhere', () => {
+  const global = rule('*');
+  assert.match(global, /scrollbar-width:\s*none/, 'Firefox hides every bar');
+  assert.match(global, /-ms-overflow-style:\s*none/, 'legacy Edge hides every bar');
+  const webkit = rule('*::-webkit-scrollbar');
+  assert.match(webkit, /width:\s*0/, 'WebKit bars take no width');
+  assert.match(webkit, /height:\s*0/, 'WebKit bars take no height');
+  assert.match(webkit, /display:\s*none/, 'WebKit does not paint the bar');
+
+  // Scrolling itself stays enabled: columns may still overflow vertically.
+  assert.match(rule('.analyse__board-col'), /overflow-y:\s*auto/);
+  assert.match(rule('.analyse__engine'), /overflow:\s*auto/);
+  assert.match(rule('.analyse__explorer'), /overflow:\s*auto/);
+  assert.match(rule('.analysis-filter__game-list'), /overflow:\s*auto/);
 });
 
 test('player bars surround the board inside the board row, without a separate header', () => {

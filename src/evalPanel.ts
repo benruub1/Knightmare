@@ -139,6 +139,7 @@ export class EvalPanel {
   private barEl!: HTMLElement;
   private switchEl!: HTMLButtonElement;
   private pearlEl!: HTMLElement;
+  private engineNameEl!: HTMLElement;
   private metaEl!: HTMLElement;
   private depthEl!: HTMLElement;
   private nodesEl!: HTMLElement;
@@ -353,6 +354,9 @@ export class EvalPanel {
     this.pearlEl = this.doc.createElement('span');
     this.pearlEl.className = 'ceval__pearl';
 
+    this.engineNameEl = this.doc.createElement('span');
+    this.engineNameEl.className = 'ceval__engine-name';
+
     this.metaEl = this.doc.createElement('span');
     this.metaEl.className = 'ceval__meta';
 
@@ -383,6 +387,7 @@ export class EvalPanel {
     mainRow.append(
       this.switchEl,
       this.pearlEl,
+      this.engineNameEl,
       this.metaEl,
       this.retryEl,
       this.gearEl,
@@ -672,12 +677,21 @@ export class EvalPanel {
   private renderBar(state: ClientState): void {
     const on = state.enabled;
     const hasEngine = state.settings.engineId !== '';
+    const engineName = hasEngine
+      ? (ENGINE_REGISTRY.find(def => def.id === state.settings.engineId)?.label ??
+        'Unknown engine')
+      : '';
     this.switchEl.setAttribute('aria-checked', String(on));
     this.switchEl.classList.toggle('on', on);
     this.switchEl.disabled = !hasEngine;
     this.switchEl.title = hasEngine
       ? 'Toggle engine analysis'
       : 'Configure an engine in settings first';
+    this.engineNameEl.hidden = !hasEngine;
+    if (this.engineNameEl.textContent !== engineName) {
+      this.engineNameEl.textContent = engineName;
+    }
+    this.engineNameEl.title = engineName;
 
     const best = state.eval?.pvs[0];
     this.pearlEl.classList.toggle('threat', false);

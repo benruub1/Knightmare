@@ -162,6 +162,38 @@ test('bar: off state shows toggle off, dash pearl, "Engine off"', () => {
   assert.ok(host.querySelector('.pv_box')!.hasAttribute('hidden'), 'pv box visible while off');
 });
 
+test('bar: the used engine name sits between evaluation and status', () => {
+  setConfiguredEngines([
+    { id: 'engine-1', label: 'TestFish 19', executablePath: '/opt/testfish' },
+  ]);
+  try {
+    const { host, panel } = makePanel();
+    panel.update(
+      state({ enabled: true, settings: { ...DEFAULT_SETTINGS, engineId: 'configured:engine-1' } }),
+      'white',
+    );
+    const name = host.querySelector<HTMLElement>('.ceval__engine-name')!;
+    assert.equal(name.hidden, false);
+    assert.equal(name.textContent, 'TestFish 19');
+    assert.equal(name.title, 'TestFish 19');
+
+    const main = [...host.querySelector('.ceval__row--main')!.children];
+    assert.equal(main[2], name, 'the name follows the evaluation pearl');
+    assert.equal(main[3]?.className, 'ceval__meta');
+  } finally {
+    setConfiguredEngines([]);
+  }
+});
+
+test('long engine names are shortened with an ellipsis', () => {
+  const css = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
+  const engineName = css.match(/\.ceval__engine-name\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(engineName, /max-width:\s*8rem/);
+  assert.match(engineName, /overflow:\s*hidden/);
+  assert.match(engineName, /text-overflow:\s*ellipsis/);
+  assert.match(engineName, /white-space:\s*nowrap/);
+});
+
 test('computing: thinking ellipsis then depth meta; pv rows with scores for multiple lines', () => {
   const { host, panel } = makePanel();
   panel.update(
@@ -354,9 +386,10 @@ test('the engine header splits into a tall main row and a compact stats row', ()
   const main = [...bar.children[0]!.children].map(child => child.className);
   assert.equal(main[0], 'ceval__switch');
   assert.equal(main[1], 'ceval__pearl');
-  assert.equal(main[2], 'ceval__meta');
-  assert.equal(main[3], 'ceval__retry');
-  assert.match(main[4] ?? '', /ceval__gear/, 'the settings button belongs on the right');
+  assert.equal(main[2], 'ceval__engine-name');
+  assert.equal(main[3], 'ceval__meta');
+  assert.equal(main[4], 'ceval__retry');
+  assert.match(main[5] ?? '', /ceval__gear/, 'the settings button belongs on the right');
 
   const stats = [...bar.children[1]!.children].map(child => child.className);
   assert.equal(stats[0], 'ceval__depth');

@@ -640,6 +640,31 @@ test('analysis configuration lives in a compact settings menu', () => {
   );
 });
 
+test('settings menu opens under its button and dismisses on an outside click', () => {
+  const el = host();
+  initGameAnalysisView(el, { onJumpPly: () => {} });
+  const settings = el.querySelector<HTMLDetailsElement>('.game-analysis__settings')!;
+  settings.open = true;
+
+  settings
+    .querySelector('.game-analysis__settings-menu')!
+    .dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+  assert.equal(settings.open, true, 'clicks inside the menu keep it open');
+
+  doc.body.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+  assert.equal(settings.open, false, 'a click elsewhere closes the menu');
+});
+
+test('settings menu is positioned relative to its own button', () => {
+  const css = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
+  const settings = css.match(/\.game-analysis__settings\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(settings, /position:\s*relative/);
+  const menu = css.match(/\.game-analysis__settings-menu\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(menu, /position:\s*absolute/);
+  assert.match(menu, /left:\s*0/);
+  assert.match(menu, /right:\s*auto/);
+});
+
 test('settings controls use a hamburger icon with no text label', () => {
   const html = readFileSync(`${process.cwd()}/index.html`, 'utf8');
   const summary = html.match(

@@ -48,6 +48,8 @@ export interface ExplorerView {
   setStudyMode(on: boolean): void;
   /** Show a specific set of games (used when several library games are opened). */
   showGames(gameIds: string[]): Promise<void>;
+  /** Reset every filter and clear the explorer line and results. */
+  reset(): Promise<void>;
 }
 
 const GAME_LIMIT = 50;
@@ -1027,6 +1029,20 @@ export function initExplorerView(
       pinnedGameIds = [...gameIds];
       setFiltersCollapsed(true);
       await Promise.all([query(), loadGames()]);
+    },
+    async reset(): Promise<void> {
+      filters = freshFilters();
+      pinnedGameIds = [];
+      steps = [];
+      setFiltersCollapsed(false);
+      renderFilters();
+      resetGames();
+      seq += 1;
+      response = null;
+      loading = false;
+      error = null;
+      notifyMoves(currentFen(), []);
+      render();
     },
   };
 }

@@ -249,6 +249,15 @@ export const initGameAnalysisView = (
   const timeEl = container.querySelector<HTMLSelectElement>('.game-analysis__movetime')!;
   const progressEl = container.querySelector<HTMLElement>('.game-analysis__progress')!;
   const tooltipEl = container.querySelector<HTMLElement>('.game-analysis__tooltip')!;
+  const settingsEl = container.querySelector<HTMLDetailsElement>('.game-analysis__settings');
+  // A <details> menu stays open until its summary is clicked again; analysis
+  // settings should also dismiss when the user works anywhere else.
+  container.ownerDocument.addEventListener('click', event => {
+    if (!settingsEl?.open) return;
+    const target = event.target;
+    if (target instanceof Node && settingsEl.contains(target)) return;
+    settingsEl.open = false;
+  });
   let result: GameAnalysisResult | undefined;
   let currentPly = 0;
   let points: PlotPoint[] = [];

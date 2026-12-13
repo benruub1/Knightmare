@@ -54,6 +54,7 @@ import { occurrenceAnalysisRepository } from './analysis/occurrencePersistence';
 import {
   analysesForRevision,
   buildOccurrenceSaveInput,
+  revisionExtends,
   revisionFromMainline,
   revisionKeyOf,
   sameRevision,
@@ -265,6 +266,7 @@ let displayAnalysisProfile: EngineProfile | undefined;
 let selectedAnalysisId: string | null | undefined;
 let savedAnalyses: AnalysisDataset[] = [];
 let loadedRevisionKey: string | undefined;
+let loadedRevision: ReturnType<typeof revisionFromMainline> | undefined;
 let savedHistorySeq = 0;
 
 // ---------------------------------------------------------------- engine
@@ -566,6 +568,7 @@ const loadSavedHistory = async (): Promise<void> => {
   const mainline = mainlineFromTree(root);
   const revision = revisionFromMainline(mainline);
   const revisionKey = revisionKeyOf(revision);
+  loadedRevision = revision;
   loadedRevisionKey = revisionKey;
   const stale = (): boolean =>
     request !== savedHistorySeq ||
@@ -664,9 +667,8 @@ const resetAnalysisSession = (): void => {
   lastAnalysedFen = undefined;
   lastLiveKey = undefined;
   lastEngineState = engine.getState();
-  loadedRevisionKey = revisionKeyOf(
-    revisionFromMainline(mainlineFromTree(app.tree.root)),
-  );
+  loadedRevision = revisionFromMainline(mainlineFromTree(app.tree.root));
+  loadedRevisionKey = revisionKeyOf(loadedRevision);
   if (currentGameId && !isBuiltinEngineProfileId(sessionProfile().id)) {
     currentHistory = new UnifiedEvaluationHistory();
   } else {
@@ -1128,17 +1130,25 @@ const redraw = (): void => {
     workingAnalysis.clear();
     resetAnalysisSession();
   } else if (currentGameId) {
-    // Editing the main line creates a new occurrence revision. Stored analyses
-    // from the previous revision are not compatible; reload for this exact
-    // move order (restoring the old sequence reloads its own analyses).
-    const revisionKey = revisionKeyOf(
-      revisionFromMainline(mainlineFromTree(app.tree.root)),
-    );
+    // Editing the main line creates a new occurrence revision. Appending a
+    // move keeps every earlier position, so the loaded analysis remains valid
+    // there and only the new tail is unknown. Any other edit (a branch or
+    // rollback) replaces the move order and must reload its own analysis.
+    const revision = revisionFromMainline(mainlineFromTree(app.tree.root));
+    const revisionKey = revisionKeyOf(revision);
     if (loadedRevisionKey !== undefined && revisionKey !== loadedRevisionKey) {
-      selectedAnalysisId = undefined;
-      displayAnalysisProfile = undefined;
-      currentHistory.clearPersisted();
-      void loadSavedHistory();
+      if (loadedRevision && revisionExtends(loadedRevision, revision)) {
+        // The prefixes are identical, so carry the loaded evaluations over to
+        // the extended identity. New plies simply have no checkpoint yet.
+        workingAnalysis.extendRevision(loadedRevisionKey, revisionKey);
+        loadedRevision = revision;
+        loadedRevisionKey = revisionKey;
+      } else {
+        selectedAnalysisId = undefined;
+        displayAnalysisProfile = undefined;
+        currentHistory.clearPersisted();
+        void loadSavedHistory();
+      }
     }
   }
   const unified = unifiedAnalysis();
@@ -1968,6 +1978,9 @@ const startNewGame = async (): Promise<void> => {
   displayAnalysisProfile = undefined;
   workingAnalysis.clear();
   if (!app?.setPgn('*')) return;
+  // A new game starts from a clean analysis view: no inherited library
+  // filter, no filtered-game list and no explorer line/results.
+  void explorerView?.reset();
   redraw();
   syncGameHeaderOnLoad();
   saveBtn.textContent = 'Save';
@@ -2569,28 +2582,33 @@ window.addEventListener('keydown', e => {
 });
 
 // Closing the application always asks first; unsaved moves, annotations or
-// study edits turn the prompt into an explicit warning. `closing` lets the
-// button-initiated close pass the native close-request hook without asking
-// for confirmation a second time.
-let closing = false;
+// study edits turn the prompt into an explicit warning. The native close
+// request is always prevented while the dialog is open; confirming then
+// destroys the window directly. Calling close() here would emit a second
+// close-request event and depend on the OS path a second time.
 const hasUnsavedChanges = (): boolean =>
   Boolean(app?.dirty || studyEditor?.isDirty() || layoutEditor?.isDirty);
+let closePromptOpen = false;
 
 const closeKnightmare = async (): Promise<void> => {
-  if (closing) return;
-  const confirmed = await confirmDialog(
-    hasUnsavedChanges()
-      ? 'You have unsaved changes. Are you sure you want to close Knightmare?'
-      : 'Are you sure you want to close Knightmare?',
-    'Close',
-  );
-  if (!confirmed) return;
-  closing = true;
-  if (hasTauriRuntime()) {
-    const { getCurrentWindow } = await import('@tauri-apps/api/window');
-    await getCurrentWindow().close();
-  } else {
-    window.close();
+  if (closePromptOpen) return;
+  closePromptOpen = true;
+  try {
+    const confirmed = await confirmDialog(
+      hasUnsavedChanges()
+        ? 'You have unsaved changes. Are you sure you want to close Knightmare?'
+        : 'Are you sure you want to close Knightmare?',
+      'Close',
+    );
+    if (!confirmed) return;
+    if (hasTauriRuntime()) {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().destroy();
+    } else {
+      window.close();
+    }
+  } finally {
+    closePromptOpen = false;
   }
 };
 
@@ -2598,12 +2616,10 @@ closeAppBtn.addEventListener('click', () => {
   void closeKnightmare();
 });
 
-// The window's own X button must follow the same rule. Preventing the native
-// close first means the asynchronous dialog can finish before the window goes.
+// The window's own X button (and Alt+F4) must follow the same rule.
 if (hasTauriRuntime()) {
   void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
     void getCurrentWindow().onCloseRequested(async event => {
-      if (closing) return;
       event.preventDefault();
       await closeKnightmare();
     });

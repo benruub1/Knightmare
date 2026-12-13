@@ -518,6 +518,35 @@ test('explorer: back and reset return to the anchor without touching analysis', 
   h.shell.remove();
 });
 
+test('explorer: reset clears filters, pinned games and results', async () => {
+  const h = harness();
+  h.backend.games = [gameRow()];
+  h.backend.responses.set(
+    INITIAL_FEN,
+    response({ totalGames: 1, moves: [move({ games: 1, percentage: 100 })] }),
+  );
+  await arm(h);
+  await h.view.onAnalysisMoved(INITIAL_FEN);
+  await h.view.showGames(['g1']);
+  await flush();
+  assert.equal(h.gameSectionEl.hidden, false, 'pinned games are visible before the reset');
+
+  await h.view.reset();
+  assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
+  assert.equal(h.filterShell.classList.contains('is-collapsed'), false, 'filters reopen');
+  assert.equal(h.lineEl.textContent, 'Current position');
+  assert.equal(rows(h).length, 0, 'the explorer move list is empty');
+  assert.equal(h.gameSectionEl.hidden, true, 'the filtered-game list closes');
+  assert.equal(h.gameListEl.children.length, 0);
+  assert.deepEqual(
+    h.movesChanged.at(-1),
+    { fen: INITIAL_FEN, moves: [] },
+    'the board loses its explorer arrows',
+  );
+  h.shell.remove();
+  h.filterShell.remove();
+});
+
 test('explorer: clicking a move plays it on the analysis board', async () => {
   const h = harness();
   h.backend.responses.set(

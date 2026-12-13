@@ -19,6 +19,20 @@ body {
   color: #bababa;
 }
 
+/* Panes and components stay scrollable with the wheel, touch and keyboard,
+   but never reserve or paint a scrollbar. Hiding the bar also removes the
+   gutter, so the content can use the full width of every column. */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
 body[data-view='analysis'] {
   overflow: hidden;
 }
@@ -2092,10 +2106,25 @@ body[data-eval-bar='off'] .eval-gauge {
 
 .ceval__pearl {
   min-width: 2.4rem;
+  /* Leave breathing room after the evaluation value before the engine name
+     or status text starts. */
+  margin-inline-end: 0.15rem;
   font-size: 1.35rem;
   font-weight: 700;
   color: var(--c-font);
   text-align: center;
+}
+
+.ceval__engine-name {
+  flex: 0 1 auto;
+  max-width: 8rem;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--c-font-dim);
+  font-size: 0.72rem;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ceval__pearl.failed {
@@ -5579,6 +5608,9 @@ text.game-analysis__node--hover {
 }
 
 .game-analysis__settings {
+  /* Anchor the popover to the settings button, not to the whole control
+     row, so it opens directly underneath the button that owns it. */
+  position: relative;
   flex: none;
 }
 
@@ -5618,7 +5650,8 @@ text.game-analysis__node--hover {
 .game-analysis__settings-menu {
   position: absolute;
   top: calc(100% + 0.25rem);
-  right: 0;
+  left: 0;
+  right: auto;
   z-index: 20;
   display: grid;
   gap: 0.45rem;

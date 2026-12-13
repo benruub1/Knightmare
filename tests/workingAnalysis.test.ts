@@ -8,6 +8,7 @@ import {
   analysesForRevision,
   buildOccurrenceSaveInput,
   mergeSelectedOccurrenceAnalysis,
+  revisionExtends,
   revisionFromMainline,
   revisionKeyOf,
   sameRevision,
@@ -148,6 +149,54 @@ test('main-line revision identity uses the exact start position and UCI moves', 
   assert.equal(
     sameRevision(revision, { ...revision, moves: [...revision.moves.slice(0, 3), 'b8a6'] }),
     false,
+  );
+});
+
+test('appending a move extends a revision; branching and rollback do not', () => {
+  const extended = { ...revision, moves: [...revision.moves, 'f1b5'] };
+  assert.equal(revisionExtends(revision, extended), true);
+  assert.equal(revisionExtends(revision, { ...revision }), false, 'identical is not an extension');
+  assert.equal(
+    revisionExtends(revision, {
+      ...revision,
+      moves: [...revision.moves.slice(0, 3), 'b8a6'],
+    }),
+    false,
+    'a replaced last move forks the line',
+  );
+  assert.equal(
+    revisionExtends(revision, { ...revision, startFen: mainline.positions[4]!.fen }),
+    false,
+    'a different start position is a different game',
+  );
+  assert.equal(revisionExtends(extended, revision), false, 'removing moves is a rollback');
+});
+
+test('appending a move carries loaded evaluations onto the extended revision', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 20), working(2, 22)]);
+  const extended = { ...revision, moves: [...revision.moves, 'f1b5'] };
+  const extendedKey = revisionKeyOf(extended);
+
+  overlay.extendRevision(revisionKey, extendedKey);
+
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0)?.depth, 20, 'original stays cached');
+  assert.equal(overlay.acceptedFor(extendedKey, profileA, 0)?.depth, 20);
+  assert.equal(overlay.acceptedFor(extendedKey, profileA, 2)?.depth, 22);
+  assert.deepEqual(
+    overlay.checkpointInputs(extendedKey, profileA).map(checkpoint => checkpoint.ply),
+    [0, 2],
+  );
+  assert.deepEqual(
+    overlay.pendingEngines(extendedKey),
+    [profileA],
+    'the extended revision can save the copied prefix with its new tail',
+  );
+  assert.deepEqual(
+    overlay
+      .displayCheckpoints(extendedKey, profileA)
+      .map(checkpoint => checkpoint.positionKey),
+    [mainline.positions[0]!.positionKey, mainline.positions[2]!.positionKey],
   );
 });
 
