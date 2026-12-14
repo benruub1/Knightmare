@@ -15,6 +15,11 @@ applications:
 | Version shape | `1.2.3` | `1.2.3-dev.<run>.<attempt>` |
 | Data directory | `<app data>/com.github.benruub1.knightmare` | `<app data>/com.github.benruub1.knightmare.dev` |
 
+Main branch builds are **not** a third installable channel. They use the stable
+identity, version shape `1.2.3-main.<run>.<attempt>`, and the Stable signing
+key, but they are uploaded only as 30-day workflow artifacts. They never
+publish release metadata.
+
 Both channels ship MSI and NSIS installers on Windows. The Dev identifier is
 the stable identifier plus `.dev`, so the two share the existing company
 prefix without inventing a new one.
@@ -72,6 +77,15 @@ are not required.
 - Uninstalling removes program files and shortcuts. It does not delete the
   database, user files or preferences.
 
+The current stable installers are also available directly from the latest
+release:
+
+- NSIS: `https://github.com/benruub1/Knightmare/releases/latest/download/knightmare-setup.exe`
+- MSI: `https://github.com/benruub1/Knightmare/releases/latest/download/knightmare.msi`
+
+These links always resolve to the newest non-prerelease Stable release. Dev
+and main branch builds never appear there.
+
 ## Versioning
 
 - The stable base version is the `version` in `src-tauri/tauri.conf.json`. It
@@ -83,10 +97,16 @@ are not required.
   `<base>-dev.0.<UTC minute of day>` so a locally installed Dev build always
   compares *below* a published CI build (`run >= 1`) and can still update from
   the Dev release channel.
+- Main branch test builds use
+  `<base>-main.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>`. This is a SemVer
+  prerelease of the current stable base, so it sorts below the corresponding
+  stable release. The workflow uploads it as a workflow artifact only; it is
+  never published to `/releases/latest`.
 - WiX does not accept a SemVer prerelease as the MSI `ProductVersion`, so the
-  build sets `bundle.windows.wix.version` to the numeric
-  `<major>.<minor>.<run>.<attempt>`. The application version, updater
-  comparison and installer filenames still use the SemVer dev version.
+  Dev and main builds set `bundle.windows.wix.version` to a numeric version.
+  Dev uses `<major>.<minor>.<run>.<attempt>`; main uses
+  `<major>.<minor>.<patch>.<run>`. The application version, updater comparison
+  and installer filenames still use the SemVer version.
 - Production tags are `v<stable SemVer>`, for example `v1.0.1`. The production
   workflow rejects tags with a prerelease suffix and rejects a version that is
   not newer than the latest stable GitHub release.
@@ -204,23 +224,52 @@ because the manifest has no Linux entry.
 
 ## CI publishing
 
-Both workflows run on `windows-latest` and use the official Tauri updater
-signing flow. **GitHub Actions is the only release-signing environment.**
-Local `pnpm build:stable` / `pnpm build:dev` builds are unsigned unless
-`--sign` is passed explicitly.
+The release workflows run on `windows-latest` and use the official Tauri
+updater signing flow. **GitHub Actions is the only release-signing
+environment.** Local `pnpm build:stable` / `pnpm build:dev` builds are unsigned
+unless `--sign` is passed explicitly.
 
 - Each workflow maps its channel secret onto Tauri's standard
   `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
   variables only for the build step. The Stable workflow never reads a Dev
-  secret and the Dev workflow never reads a Stable secret.
-- The workflows run on pushes to this repository (and Stable tags), not on
-  `pull_request`, so fork pull requests cannot access the signing secrets.
+  secret and the Dev workflow never reads a Stable secret. The main build
+  workflow uses only the Stable secret because its artifacts have the stable
+  identity.
+- The workflows run on pushes to this repository (`main`, `dev`) and on Stable
+  tags, not on `pull_request`, so fork pull requests cannot access the signing
+  secrets.
 - The private key is never written to the workspace or uploaded. The release
   directory is verified to contain only the installers, their `.sig` files and
   `latest.json` before publishing.
 - Signing failure, missing credentials, a wrong-channel key, an invalid
   signature, a cross-channel signature or a tampered artifact all stop the
   workflow before publication.
+
+### Main branch build workflow
+
+`.github/workflows/main-build.yml` runs on every push to `main` and on manual
+`workflow_dispatch`.
+
+1. Preflight checks the Stable signing secrets.
+2. Runs the same TypeScript, Rust and distribution checks as the release
+   workflows.
+3. Computes `VERSION=<base>-main.<run>.<attempt>`.
+4. Builds and signs the stable application identity with
+   `TAURI_SIGNING_PRIVATE_KEY_PROD`.
+5. Generates a **test-only** `latest.json` whose URLs point at a
+   `main-<version>` tag that is never published, then verifies the MSI and NSIS
+   signatures with `scripts/verify-signatures.mjs`.
+6. Uploads three workflow artifacts, retained for 30 days:
+   - `Knightmare-<version>-<sha>-NSIS` (installer and `.sig`);
+   - `Knightmare-<version>-<sha>-MSI` (installer and `.sig`);
+   - `Knightmare-<version>-<sha>-updater` (`latest.json` and `.sig` files).
+
+The workflow has `contents: read` and no release commands. A main push can
+therefore build and sign installers, but it cannot create a release or
+overwrite the Stable `latest.json` served by
+`https://github.com/<owner>/<repo>/releases/latest/download/latest.json`.
+Existing stable installations only see metadata attached to a published,
+non-prerelease Stable release.
 
 ### Dev workflow
 
@@ -261,16 +310,18 @@ app version remains a SemVer prerelease.
    cannot be published as Stable.
 3. Rejects tags that are not stable SemVer (`v1.0.1` is accepted,
    `v1.0.1-dev.1` is not).
-4. Rejects a version that is not newer than the latest stable GitHub release.
-5. Runs the same TypeScript, Rust and distribution checks.
-6. Builds and signs Knightmare with `TAURI_SIGNING_PRIVATE_KEY_PROD`.
-7. Generates `release/latest.json`.
-8. Verifies the MSI and NSIS signatures with
+4. Rejects a tag whose version does not match `package.json`,
+   `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+5. Rejects a version that is not newer than the latest stable GitHub release.
+6. Runs the same TypeScript, Rust and distribution checks.
+7. Builds and signs Knightmare with `TAURI_SIGNING_PRIVATE_KEY_PROD`.
+8. Generates `release/latest.json`.
+9. Verifies the MSI and NSIS signatures with
    `scripts/verify-signatures.mjs`: the Stable public key must accept them,
    the Dev public key must reject them, a tampered copy must be rejected, and
    the release directory must contain no unexpected files.
-9. Publishes the stable release `v<version>` with the installers and
-   `latest.json`.
+10. Publishes the stable release `v<version>` with the installers and
+    `latest.json`, and marks it as the latest release.
 
 The stable endpoint is
 `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`.
@@ -285,7 +336,8 @@ pointed at a private repository will receive 403/404 responses and the app
 will continue startup without updating.
 
 `benruub1/Knightmare` is **public**, so its own release assets are anonymously
-readable and no `UPDATE_REPO` override is needed. Both workflows still warn
+readable and no `UPDATE_REPO` override is needed. The release workflows still
+warn
 (non-blocking) if the release repository is ever private again.
 
 If the source repository must become private in the future, use a public

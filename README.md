@@ -91,7 +91,12 @@ pnpm test                 # frontend and script tests
 pnpm typecheck            # TypeScript type check
 pnpm build:stable         # local unsigned Stable installers
 pnpm build:dev            # local unsigned Dev installers
+pnpm build:main           # local unsigned main-test installers
 ```
+
+Pushes to `main` run a read-only workflow that produces downloadable NSIS,
+MSI and signed updater artifacts for testing; only `v*` tags publish Stable
+releases.
 
 Engine analysis is optional. To fetch Stockfish into the git-ignored
 `engine/stockfish/` directory for local development, run `pnpm setup`.

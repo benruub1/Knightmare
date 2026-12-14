@@ -9,6 +9,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:dev": "node scripts/build-channel.mjs dev",
+    "build:main": "node scripts/build-channel.mjs main",
     "build:stable": "node scripts/build-channel.mjs stable",
     "build:prod": "node scripts/build-channel.mjs prod",
     "check:distribution": "node scripts/check-distribution.mjs",

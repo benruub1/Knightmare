@@ -14,11 +14,12 @@ GitHub Actions is the **only release-signing environment**.
   the channel secret onto Tauri's standard `TAURI_SIGNING_PRIVATE_KEY` and
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` variables for that build step only.
 - The Stable workflow reads only the Stable secrets; the Dev workflow reads
-  only the Dev secrets. The verifier rejects a build signed by the other
-  channel's key.
+  only the Dev secrets. The main build workflow uses only the Stable secrets
+  (it builds the stable application identity) and never publishes a release.
+  The verifier rejects a build signed by the other channel's key.
 - The workflows do not run on `pull_request`, so fork pull requests cannot
-  access signing secrets. They run on pushes to this repository (`dev`) and on
-  Stable version tags.
+  access signing secrets. They run on pushes to this repository (`dev` and
+  `main`) and on Stable version tags.
 - Private keys are never written to the workspace, committed, or uploaded as
   release assets. The verifier fails if the release directory contains
   anything other than the two installers, their `.sig` files and
@@ -41,9 +42,10 @@ renamed, because the current Dev pipeline was verified with them:
 
 The Stable workflow passes `TAURI_SIGNING_PRIVATE_KEY_PROD` to the build step
 as `TAURI_SIGNING_PRIVATE_KEY`; the Dev workflow does the same with
-`TAURI_SIGNING_PRIVATE_KEY_DEV`. The passwords are passed as
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. This happens only in the signed build
-step, so a workflow never sees the other channel's key.
+`TAURI_SIGNING_PRIVATE_KEY_DEV`. The main build workflow also uses the Stable
+key because its installers carry the stable application identity. The
+passwords are passed as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. This happens only
+in the signed build step, so a workflow never sees the other channel's key.
 
 The names `STABLE_SIGNING_PRIVATE_KEY` / `DEV_SIGNING_PRIVATE_KEY` are not used
 by this repository. If you prefer those labels, treat them as documentation
@@ -62,8 +64,8 @@ point at a public releases repository). See `docs/distribution.md`.
 
 ## Signature verification before publication
 
-Both workflows run this after generating `release/latest.json` and before
-publishing:
+The release workflows run this after generating `release/latest.json` and before
+publishing. The main build workflow runs it against its test-only manifest:
 
 ```sh
 node scripts/verify-signatures.mjs \
@@ -89,6 +91,28 @@ Use `--channel prod` for Stable. The verifier:
 
 Any failure stops the workflow before the release is created or updated.
 
+## Main branch test builds
+
+`.github/workflows/main-build.yml` runs on every push to `main` and on manual
+dispatch. It builds the stable application identity, produces NSIS and MSI
+installers, and signs the updater artifacts with the Stable key.
+
+- The application version is
+  `<stable base>-main.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>`, for example
+  `1.1.1-main.42.1`. It is a SemVer prerelease, so it sorts below the current
+  stable version and can never be served as a Stable update.
+- The workflow uploads separate NSIS, MSI and updater artifacts, retained for
+  30 days. Artifact names include the version, short commit SHA and installer
+  type.
+- It generates a test `latest.json` whose URLs point at a `main-<version>` tag
+  that is never published. The manifest and signatures are verified, but the
+  workflow has `contents: read` and contains no `gh release` command. Ordinary
+  main pushes therefore cannot create a release or overwrite the Stable
+  `latest.json` at `/releases/latest/download/latest.json`.
+- The main build artifact is not an automatic update channel. Installing one
+  manually is useful for testing signatures and installer behaviour; existing
+  stable installations continue to follow only published Stable releases.
+
 ## Stable release procedure
 
 Stable releases are tag-driven and must be reachable from `main`.
@@ -104,7 +128,8 @@ Stable releases are tag-driven and must be reachable from `main`.
    cargo check --manifest-path src-tauri/Cargo.toml --all-targets
    cargo test --manifest-path src-tauri/Cargo.toml
    ```
-4. Commit and push `main`.
+4. Commit and push `main`. This triggers the Main branch test build and produces
+   downloadable installers without publishing a release.
 5. Create and push an annotated tag `v<version>` on a commit reachable from
    `main`:
    ```sh
@@ -112,9 +137,10 @@ Stable releases are tag-driven and must be reachable from `main`.
    git push origin v1.0.1
    ```
 6. The production workflow rejects tags that are not stable SemVer, are not
-   reachable from `main`, or are not newer than the latest stable release. It
-   builds, signs with the Stable key, verifies the signatures, and publishes a
-   non-prerelease with `latest.json`.
+   reachable from `main`, do not match the versions in `package.json`,
+   `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, or are not newer than
+   the latest stable release. It builds, signs with the Stable key, verifies
+   the signatures, and publishes a non-prerelease with `latest.json`.
 
 Never reuse or move a published tag.
 
@@ -139,6 +165,7 @@ key.
 pnpm install
 pnpm build:stable   # unsigned Stable MSI + NSIS
 pnpm build:dev      # unsigned Dev MSI + NSIS
+pnpm build:main     # unsigned main-test MSI + NSIS
 ```
 
 No signing key or password is required. The artifacts are under

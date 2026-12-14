@@ -5,7 +5,7 @@ import {
   formatKeyId,
   parsePublicKey,
 } from './signing-identities.mjs';
-import { devMsiVersion, isPrerelease, readJson } from './version-lib.mjs';
+import { devMsiVersion, isPrerelease, mainMsiVersion, readJson } from './version-lib.mjs';
 
 const prod = await readJson('src-tauri/tauri.conf.json');
 const dev = await readJson('src-tauri/tauri.dev.conf.json');
@@ -194,6 +194,10 @@ const prodWorkflow = await readFile(
   '.github/workflows/prod-release.yml',
   'utf8',
 );
+const mainWorkflow = await readFile(
+  '.github/workflows/main-build.yml',
+  'utf8',
+);
 const referencesSecret = (workflow, name) =>
   workflow.includes(`secrets.${name}`);
 check(
@@ -223,13 +227,71 @@ check(
   'production workflow must not use dev signing credentials',
 );
 check(
-  devWorkflow.includes('scripts/verify-signatures.mjs') &&
-    prodWorkflow.includes('scripts/verify-signatures.mjs'),
-  'both release workflows must verify updater signatures before publishing',
+  devWorkflow.includes('scripts/verify-signatures.mjs'),
+  'the dev workflow must verify updater signatures before publishing',
+);
+check(
+  prodWorkflow.includes('scripts/verify-signatures.mjs') &&
+    prodWorkflow.includes('scripts/check-tag-version.mjs'),
+  'the production workflow must verify tag/version consistency and updater signatures',
 );
 check(
   devWorkflow.includes('--sign') && prodWorkflow.includes('--sign'),
   'both release workflows must request a signed build',
+);
+check(
+  mainWorkflow.includes('push:') &&
+    /branches:\s*\n\s*-\s*main\b/.test(mainWorkflow),
+  'the main build workflow must run on pushes to main',
+);
+check(
+  !/\n\s*tags:/.test(mainWorkflow),
+  'the main build workflow must not run for version tags',
+);
+check(
+  mainWorkflow.includes('permissions:\n  contents: read'),
+  'the main build workflow must be read-only; it must not publish releases',
+);
+check(
+  !/\n\s*gh release\b/.test(mainWorkflow),
+  'the main build workflow must never create or update a GitHub release',
+);
+check(
+  referencesSecret(mainWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_PROD') &&
+    referencesSecret(
+      mainWorkflow,
+      'TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD',
+    ),
+  'the main build workflow must sign with the production key secrets',
+);
+check(
+  !referencesSecret(mainWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_DEV') &&
+    !referencesSecret(mainWorkflow, 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD_DEV'),
+  'the main build workflow must not use dev signing credentials',
+);
+check(
+  mainWorkflow.includes('scripts/verify-signatures.mjs'),
+  'the main build workflow must verify updater signatures',
+);
+check(
+  mainWorkflow.includes('--sign'),
+  'the main build workflow must request a signed build',
+);
+check(
+  mainWorkflow.includes('actions/upload-artifact@v4') &&
+    mainWorkflow.includes('retention-days: 30'),
+  'the main build workflow must upload artifacts retained for 30 days',
+);
+check(
+  mainWorkflow.includes('bundle/nsis') &&
+    mainWorkflow.includes('bundle/msi') &&
+    mainWorkflow.includes('release-main/latest.json'),
+  'the main build workflow must upload NSIS, MSI and updater artifacts',
+);
+check(
+  mainWorkflow.includes('scripts/main-version.mjs') &&
+    mainWorkflow.includes('--version'),
+  'the main build workflow must use a unique main version',
 );
 
 check(
@@ -256,6 +318,10 @@ check(
 check(
   Boolean(devMsiVersion(dev.version)),
   `dev version ${dev.version} must convert to a numeric MSI version`,
+);
+check(
+  Boolean(mainMsiVersion(`${prod.version}-main.1.1`)),
+  `main build version ${prod.version}-main.1.1 must convert to a numeric MSI version`,
 );
 check(
   dev.app?.windows?.[0]?.title === 'Knightmare Dev',

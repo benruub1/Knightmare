@@ -1,0 +1,167 @@
+name: Knightmare main build
+
+# Every push to main builds fresh Windows installers and signed updater
+# artifacts. This workflow never creates or updates a GitHub Release: the
+# Stable updater endpoint resolves /releases/latest, so ordinary main builds
+# must not be able to overwrite stable update metadata.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knightmare-main-build
+  cancel-in-progress: true
+
+env:
+  # Mirrors the release workflows. Main artifacts are not published, but the
+  # generated test manifest uses the same repository URLs a release would.
+  UPDATE_REPO: ${{ vars.UPDATE_REPO || github.repository }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.14.0
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify production signing configuration
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PROD }}
+          SIGNING_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY_PROD is not configured."
+            exit 1
+          fi
+          if [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD is not configured."
+            exit 1
+          fi
+
+      - name: TypeScript checks
+        run: pnpm typecheck
+
+      - name: Frontend tests
+        run: pnpm test
+
+      - name: Distribution checks
+        run: pnpm check:distribution
+
+      - name: Build frontend for Rust checks
+        run: pnpm build
+
+      - name: Rust checks
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Compute main build version
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(node scripts/main-version.mjs)
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "Main build version: $VERSION ($SHORT_SHA)"
+
+      - name: Build and sign Knightmare
+        env:
+          KNIGHTMARE_CHANNEL: main
+          KNIGHTMARE_UPDATE_REPO: ${{ env.UPDATE_REPO }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PROD }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PROD }}
+        run: >-
+          node scripts/build-channel.mjs main
+          --version "${{ steps.version.outputs.VERSION }}"
+          --sign
+          --no-restore
+
+      - name: Generate test update manifest
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+          SOURCE_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          # The manifest is for signature inspection only. Its URLs point at a
+          # main-<version> tag that is deliberately never published, so it can
+          # never become an update for an existing installation.
+          node scripts/release-manifest.mjs \
+            --channel prod \
+            --version "$VERSION" \
+            --tag "main-$VERSION" \
+            --repo "$UPDATE_REPO" \
+            --out release-main \
+            --notes "Main branch test build from $SOURCE_REPO@$SOURCE_SHA. Not published."
+
+      - name: Verify updater signatures
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          node scripts/verify-signatures.mjs \
+            --channel prod \
+            --version "$VERSION" \
+            --release-dir release-main
+
+      - name: Upload NSIS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Knightmare-${{ steps.version.outputs.VERSION }}-${{ steps.version.outputs.SHORT_SHA }}-NSIS
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload MSI installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Knightmare-${{ steps.version.outputs.VERSION }}-${{ steps.version.outputs.SHORT_SHA }}-MSI
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.msi.sig
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload updater artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Knightmare-${{ steps.version.outputs.VERSION }}-${{ steps.version.outputs.SHORT_SHA }}-updater
+          path: |
+            release-main/latest.json
+            release-main/*.sig
+          if-no-files-found: error
+          retention-days: 30

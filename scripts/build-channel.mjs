@@ -9,15 +9,17 @@ import {
   isPrerelease,
   isStable,
   localDevAttempt,
+  mainMsiVersion,
+  mainVersion,
   stableBase,
 } from './version-lib.mjs';
 
 const args = process.argv.slice(2);
 const requestedChannel = args[0];
 const channel = requestedChannel === 'stable' ? 'prod' : requestedChannel;
-if (channel !== 'dev' && channel !== 'prod') {
+if (channel !== 'dev' && channel !== 'main' && channel !== 'prod') {
   console.error(
-    'usage: node scripts/build-channel.mjs <dev|stable|prod> [--version <version>] [--sign] [--no-restore] [--update-repo <owner/repo>]',
+    'usage: node scripts/build-channel.mjs <dev|main|stable|prod> [--version <version>] [--sign] [--no-restore] [--update-repo <owner/repo>]',
   );
   process.exit(2);
 }
@@ -79,12 +81,24 @@ if (updateRepo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(updateRepo)) {
 }
 
 const base = stableBase(await baseVersion());
+const mainRun = process.env.GITHUB_RUN_NUMBER;
+const mainAttempt = mainRun
+  ? (process.env.GITHUB_RUN_ATTEMPT ?? '1')
+  : String(localDevAttempt());
 const version =
   explicitVersion ??
-  (channel === 'dev' ? devVersion(base, 0, localDevAttempt()) : base);
+  (channel === 'dev'
+    ? devVersion(base, 0, localDevAttempt())
+    : channel === 'main'
+      ? mainVersion(base, mainRun ?? 0, mainAttempt)
+      : base);
 
 if (channel === 'dev' && !isPrerelease(version)) {
   console.error(`[build] dev version must be a SemVer prerelease: ${version}`);
+  process.exit(2);
+}
+if (channel === 'main' && !isPrerelease(version)) {
+  console.error(`[build] main version must be a SemVer prerelease: ${version}`);
   process.exit(2);
 }
 if (channel === 'prod' && !isStable(version)) {
@@ -98,6 +112,15 @@ if (channel === 'dev') {
   if (!msiVersion) {
     console.error(
       `[build] dev version ${version} cannot be converted to an MSI version; use <major>.<minor>.<patch>-dev.<run>.<attempt>`,
+    );
+    process.exit(2);
+  }
+}
+if (channel === 'main') {
+  msiVersion = mainMsiVersion(version);
+  if (!msiVersion) {
+    console.error(
+      `[build] main version ${version} cannot be converted to an MSI version; use <major>.<minor>.<patch>-main.<run>.<attempt>`,
     );
     process.exit(2);
   }
@@ -140,7 +163,7 @@ try {
       createUpdaterArtifacts: sign,
     },
   };
-  if (channel === 'dev') {
+  if (channel === 'dev' || channel === 'main') {
     // Keep the NSIS/MSI targets inherited from tauri.windows.conf.json and
     // give WiX the numeric version it requires.
     overlay.bundle.windows = { wix: { version: msiVersion } };
@@ -176,7 +199,9 @@ try {
 
   const result = spawnSync('pnpm', tauriArgs, {
     stdio: 'inherit',
-    env: { ...env, KNIGHTMARE_CHANNEL: channel },
+    // Main test builds use the stable application identity and updater key,
+    // so the frontend bundle gets the production channel constant.
+    env: { ...env, KNIGHTMARE_CHANNEL: channel === 'dev' ? 'dev' : 'prod' },
     shell: process.platform === 'win32',
   });
   if (result.status !== 0) {

@@ -94,6 +94,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: node scripts/check-prod-tag.mjs "$TAG"
 
+      - name: Check tag matches application versions
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/check-tag-version.mjs "$TAG"
+
       - name: Check version is newer than the latest stable release
         shell: bash
         env:
@@ -187,6 +193,7 @@ jobs:
             gh release create "$TAG" release/* \
               --repo "$UPDATE_REPO" \
               "${TARGET_ARGS[@]}" \
+              --latest \
               --title "Knightmare $VERSION" \
               --notes "Stable release $VERSION. Built from $SOURCE_REPO@$SOURCE_SHA."
           fi
