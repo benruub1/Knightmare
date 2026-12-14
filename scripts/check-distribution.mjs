@@ -189,15 +189,13 @@ check(
 
 // Release workflows must keep their signing credentials isolated and must
 // verify the signed artifacts before publishing.
-const devWorkflow = await readFile('.github/workflows/dev-release.yml', 'utf8');
-const prodWorkflow = await readFile(
-  '.github/workflows/prod-release.yml',
-  'utf8',
-);
-const mainWorkflow = await readFile(
-  '.github/workflows/main-build.yml',
-  'utf8',
-);
+// Windows checkouts may convert the line endings to CRLF. Normalise before
+// matching on multi-line YAML so the same checks pass on every runner.
+const readWorkflow = async path =>
+  (await readFile(path, 'utf8')).replace(/\r\n/g, '\n');
+const devWorkflow = await readWorkflow('.github/workflows/dev-release.yml');
+const prodWorkflow = await readWorkflow('.github/workflows/prod-release.yml');
+const mainWorkflow = await readWorkflow('.github/workflows/main-build.yml');
 const referencesSecret = (workflow, name) =>
   workflow.includes(`secrets.${name}`);
 check(
