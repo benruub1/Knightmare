@@ -474,7 +474,10 @@ fn dispatch_command(
             #[serde(default)] name: Option<String>,
             #[serde(default)] notes: Option<Option<String>>,
         }),
-        "db_player_delete" => call!(args, db::db_player_delete, (db.clone(),), { id: String }),
+        "db_player_delete" => call!(args, db::db_player_delete, (db.clone(),), {
+            id: String,
+            #[serde(default)] mode: Option<String>,
+        }),
 
         // ----------------------------------------------------- collections
         "db_collection_create" => call!(args, db::db_collection_create, (db.clone(),), {

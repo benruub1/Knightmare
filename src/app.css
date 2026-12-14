@@ -4161,7 +4161,7 @@ index {
 
 .players__profile-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.75rem;
   margin-bottom: 0.6rem;
 }
@@ -4180,6 +4180,32 @@ index {
   margin: 0;
   font-size: 1.1rem;
   color: var(--c-font);
+}
+
+.players__edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  padding: 0;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--c-font-dim);
+  cursor: pointer;
+}
+
+.players__edit:hover,
+.players__edit:focus-visible {
+  background: #2f2d29;
+  border-color: #3d3a36;
+  color: var(--c-font);
+}
+
+.players__edit svg {
+  width: 0.95rem;
+  height: 0.95rem;
 }
 
 .players__update {
@@ -4314,6 +4340,112 @@ index {
 .players__history-empty {
   color: var(--c-font-dim);
   padding: 0.6em 0.45em;
+}
+
+/* ------------------------------------------------- player add/edit dialog
+
+   One form for both actions: name, optional notes and the same repeatable
+   platform/username rows used by the online-accounts panel. */
+
+.player-dialog {
+  width: min(32rem, calc(100vw - 2rem));
+}
+
+.player-dialog__accounts {
+  margin-top: 0.2rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid #3d3a36;
+}
+
+.player-dialog__accounts-title {
+  margin: 0 0 0.2rem;
+  color: var(--c-font);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.player-dialog__hint {
+  margin: 0 0 0.5rem;
+  color: var(--c-font-dim);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.player-dialog__account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+
+.player-dialog__empty {
+  margin: 0;
+  color: var(--c-font-dim);
+  font-size: 0.8rem;
+}
+
+.player-dialog__account {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.45rem;
+  background: #1f1e1c;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+}
+
+.player-dialog__account-username,
+.player-dialog__platform,
+.player-dialog__username {
+  box-sizing: border-box;
+  background: #161513;
+  color: var(--c-font);
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 0.3em 0.45em;
+}
+
+.player-dialog__account-username,
+.player-dialog__username {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.player-dialog__add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.player-dialog__add-account,
+.player-dialog__remove-account {
+  font-size: 0.8rem;
+  padding: 0.3em 0.7em;
+}
+
+.player-dialog__remove-account {
+  padding: 0.2em 0.55em;
+  font-size: 0.75rem;
+}
+
+.player-dialog__error {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.player-dialog__error:empty {
+  display: none;
+}
+
+.player-remove-dialog__text {
+  font-weight: 600;
+}
+
+.player-context-menu [data-action='player-remove'] {
+  color: #e07a5f;
 }
 
 /* ------------------------------------------------- online accounts panel

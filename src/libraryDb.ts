@@ -49,6 +49,9 @@ export interface FolderWithCounts extends Folder {
   subfolderCount: number;
 }
 
+/** Explicit game-retention policy when a player is removed. */
+export type PlayerDeleteMode = 'keep_games' | 'remove_games';
+
 export interface Player {
   id: string;
   name: string;
@@ -789,7 +792,8 @@ export interface LibraryApi {
     id: string,
     patch: { name?: string; notes?: string | null },
   ): Promise<Player>;
-  deletePlayer(id: string): Promise<void>;
+  /** Remove a player; `keep_games` keeps all games, `remove_games` deletes the player's own games. */
+  deletePlayer(id: string, mode?: PlayerDeleteMode): Promise<void>;
 
   listSystemCollections(): Promise<SystemCollection[]>;
   renameSystemCollection(id: string, name: string): Promise<SystemCollection>;
@@ -980,7 +984,8 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
       if (patch.notes !== undefined) args.notes = patch.notes;
       return inv<Player>('db_player_update', args);
     },
-    deletePlayer: id => inv<void>('db_player_delete', { id }),
+    deletePlayer: (id, mode = 'keep_games') =>
+      inv<void>('db_player_delete', { id, mode }),
 
     createGameFolder: (name, parentId = null, classification = null, providerId = null) =>
       inv<GameCollection>('db_game_folder_create', {

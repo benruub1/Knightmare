@@ -264,12 +264,46 @@ pub fn update(
     get(conn, id)
 }
 
+pub const PLAYER_REMOVE_KEEP_GAMES: &str = "keep_games";
+pub const PLAYER_REMOVE_REMOVE_GAMES: &str = "remove_games";
+
 /// Deleting a player detaches it from games (ON DELETE SET NULL); the
 /// denormalized names on those games stay intact.
+#[allow(dead_code)] // retained for repository tests and older callers
 pub fn delete(conn: &Connection, id: &str) -> Result<(), String> {
+    delete_with_mode(conn, id, PLAYER_REMOVE_KEEP_GAMES)
+}
+
+/// Remove a player with an explicit game policy.
+///
+/// `keep_games` leaves every game in the library and only detaches the
+/// player link. `remove_games` also deletes the games that belong to this
+/// player alone: a game where the other side is linked to another player is
+/// kept, because it is part of that kept player's history too. The player
+/// row and the games are removed in one transaction so a failure leaves both
+/// untouched.
+pub fn delete_with_mode(conn: &Connection, id: &str, mode: &str) -> Result<(), String> {
     get(conn, id)?;
-    conn.execute("DELETE FROM players WHERE id = ?1", params![id])
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start player removal: {e}"))?;
+    match mode {
+        PLAYER_REMOVE_KEEP_GAMES => {}
+        PLAYER_REMOVE_REMOVE_GAMES => {
+            tx.execute(
+                "DELETE FROM games
+                  WHERE (white_id = ?1 AND (black_id IS NULL OR black_id = ?1))
+                     OR (black_id = ?1 AND (white_id IS NULL OR white_id = ?1))",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        other => return Err(format!("unknown player removal mode '{other}'")),
+    }
+    tx.execute("DELETE FROM players WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    tx.commit()
+        .map_err(|e| format!("cannot commit player removal: {e}"))?;
     Ok(())
 }
 
@@ -498,6 +532,84 @@ mod tests {
         names.extend(rest.items.iter().map(|p| p.player.name.clone()));
         names.sort();
         assert_eq!(names, ["Alice", "Bob", "Carol"], "no overlap, all present");
+    }
+
+    #[test]
+    fn removing_a_player_can_keep_every_game() {
+        let conn = seed_players_fixture();
+        let alice = find_by_norm(&conn, "alice").expect("find").expect("row");
+        let games_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM games", [], |row| row.get(0))
+            .expect("games");
+
+        delete_with_mode(&conn, &alice.id, PLAYER_REMOVE_KEEP_GAMES).expect("remove");
+
+        assert!(get(&conn, &alice.id).is_err(), "the player row is gone");
+        let games_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM games", [], |row| row.get(0))
+            .expect("games");
+        assert_eq!(games_after, games_before, "keep_games never deletes a game");
+        let linked: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM games WHERE white_id = ?1 OR black_id = ?1",
+                params![alice.id],
+                |row| row.get(0),
+            )
+            .expect("links");
+        assert_eq!(linked, 0, "the removed player is detached from every game");
+        let names: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM games WHERE white_name = 'Alice' OR black_name = 'Alice'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("names");
+        assert_eq!(names, 4, "denormalized names survive the removal");
+    }
+
+    #[test]
+    fn removing_a_player_with_games_keeps_games_shared_with_another_player() {
+        let conn = seed_players_fixture();
+        let alice = find_by_norm(&conn, "alice").expect("find").expect("row");
+        let bob = find_by_norm(&conn, "bob").expect("find").expect("row");
+        // An Alice game whose opponent is not a player: this one belongs to
+        // Alice alone and must go with her.
+        add_game(&conn, Some(&alice.id), None, "Alice", "Unknown", "1-0", None);
+
+        delete_with_mode(&conn, &alice.id, PLAYER_REMOVE_REMOVE_GAMES).expect("remove");
+
+        assert!(get(&conn, &alice.id).is_err(), "the player row is gone");
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM games", [], |row| row.get(0))
+            .expect("games");
+        assert_eq!(remaining, 5, "four shared games and Carol's remain");
+        // The shared games are still Bob's history: his side stays linked and
+        // only Alice's side was detached by ON DELETE SET NULL.
+        let bob_games: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM games WHERE white_id = ?1 OR black_id = ?1",
+                params![bob.id],
+                |row| row.get(0),
+            )
+            .expect("bob games");
+        assert_eq!(bob_games, 4);
+        let unlinked: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM games
+                  WHERE white_name = 'Alice' AND black_name = 'Unknown'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("unlinked");
+        assert_eq!(unlinked, 0, "Alice-only games were deleted");
+    }
+
+    #[test]
+    fn removing_a_player_rejects_an_unknown_mode() {
+        let conn = seed_players_fixture();
+        let alice = find_by_norm(&conn, "alice").expect("find").expect("row");
+        assert!(delete_with_mode(&conn, &alice.id, "everything").is_err());
+        assert!(get(&conn, &alice.id).is_ok(), "a bad mode changes nothing");
     }
 
     #[test]

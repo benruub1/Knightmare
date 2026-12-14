@@ -603,8 +603,18 @@ pub fn db_player_update(
 }
 
 #[tauri::command]
-pub fn db_player_delete(state: DbHandle, id: String) -> Result<(), String> {
-    state.with(|conn| players::delete(conn, &id))
+pub fn db_player_delete(
+    state: DbHandle,
+    id: String,
+    mode: Option<String>,
+) -> Result<(), String> {
+    state.with(|conn| {
+        players::delete_with_mode(
+            conn,
+            &id,
+            mode.as_deref().unwrap_or(players::PLAYER_REMOVE_KEEP_GAMES),
+        )
+    })
 }
 
 // ----------------------------------------------------------- collections

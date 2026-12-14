@@ -5,14 +5,16 @@
 // db_game_query page filtered by player id, so the view only holds the rows
 // the user asked for. Game rows open on the analysis board exactly like the
 // Games browse (read-only: the PGN loads, nothing is written back).
-import { promptDialog } from './dialogs';
+import { dialogShell } from './dialogs';
 import {
   library,
   type GameQueryRow,
   type LibraryApi,
+  type PlayerDeleteMode,
   type PlayerStatistics,
   type PlayerWithStats,
 } from './libraryDb';
+import { openPlayerDialog } from './playerDialog';
 import {
   initOnlineAccountsView,
   type OnlineAccountsView,
@@ -21,6 +23,7 @@ import {
 import {
   listenSyncProgress,
   online,
+  type OnlineAccountWithState,
   type OnlinePlayerSyncReport,
   type OnlineSyncProgressEvent,
 } from './onlineDb';
@@ -40,6 +43,8 @@ export interface PlayersViewOptions {
   listenProgress?: (
     handler: (progress: OnlineSyncProgressEvent) => void,
   ) => Promise<() => void>;
+  /** Called after a player is created, edited or removed. */
+  onChange?: () => void;
 }
 
 export interface PlayersView {
@@ -103,6 +108,7 @@ function perspective(row: GameQueryRow, playerId: string): {
 
 export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}): PlayersView {
   const api = opts.api ?? library;
+  const onlineApi = opts.accounts?.api ?? online;
   const syncPlayer = opts.syncPlayer ?? ((playerId: string) => online.syncPlayer({ playerId }));
   const listenProgress = opts.listenProgress ?? listenSyncProgress;
 
@@ -116,6 +122,7 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
   const profileEl = root.querySelector<HTMLElement>('.players__profile')!;
   const backBtn = root.querySelector<HTMLButtonElement>('.players__back')!;
   const nameEl = root.querySelector<HTMLElement>('.players__name')!;
+  const editBtn = root.querySelector<HTMLButtonElement>('.players__edit')!;
   const updateBtn = root.querySelector<HTMLButtonElement>('.players__update')!;
   const syncStatusEl = root.querySelector<HTMLElement>('.players__sync-status')!;
   const statsEl = root.querySelector<HTMLElement>('.players__stats')!;
@@ -173,6 +180,11 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
       btn.append(name, record);
       btn.addEventListener('click', () => void selectPlayer(player));
       li.append(btn);
+      li.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        openPlayerMenu({ x: event.clientX, y: event.clientY }, player);
+      });
       listEl.append(li);
     }
   };
@@ -404,29 +416,225 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     if (selected) await loadProfile(selected);
   };
 
-  /** Create a player before any games exist, so an account can be linked first. */
-  const addPlayer = async (): Promise<void> => {
-    const name = await promptDialog('New player name', '', 'Add player');
-    if (!name) return;
-    try {
-      const created = await api.createPlayer(name);
-      await loadList(false);
-      await selectPlayer({
-        ...created,
-        totalGames: 0,
-        whiteGames: 0,
-        blackGames: 0,
-        wins: 0,
-        losses: 0,
-        draws: 0,
-        unknownGames: 0,
-        firstGameDate: null,
-        lastGameDate: null,
+  /** Close the open profile without touching the selected player's data. */
+  const closeProfile = (): void => {
+    selected = null;
+    stats = null;
+    history = [];
+    historyTotal = 0;
+    profileEl.hidden = true;
+    renderList();
+    // No player is open, so the panel lists nothing of theirs.
+    void accountsView?.setScope(null);
+  };
+
+  /** The right-click menu on a player row: open, edit or remove. */
+  const openPlayerMenu = (
+    point: { x: number; y: number },
+    player: PlayerWithStats,
+  ): void => {
+    document.querySelectorAll('.cm-context-menu').forEach(existing => existing.remove());
+    const menu = document.createElement('div');
+    menu.className = 'cm-context-menu player-context-menu';
+    menu.setAttribute('role', 'menu');
+    menu.style.left = `${Math.min(point.x, Math.max(0, window.innerWidth - 200))}px`;
+    menu.style.top = `${Math.min(point.y, Math.max(0, window.innerHeight - 150))}px`;
+    document.body.append(menu);
+
+    const close = (): void => {
+      menu.remove();
+      document.removeEventListener('keydown', onKey, true);
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') close();
+    };
+    document.addEventListener('keydown', onKey, true);
+    setTimeout(() => document.addEventListener('click', close, { once: true }), 0);
+
+    const item = (
+      action: 'open' | 'edit' | 'remove',
+      label: string,
+      run: () => void,
+    ): void => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cm-context-menu__item';
+      button.dataset.action = `player-${action}`;
+      button.dataset.playerId = player.id;
+      button.textContent = label;
+      button.addEventListener('click', event => {
+        event.stopPropagation();
+        close();
+        run();
       });
-      statusEl.textContent = `Added ${created.name}. Link an online account to load games.`;
+      menu.append(button);
+    };
+
+    item('open', 'Open', () => void selectPlayer(player));
+    item('edit', 'Edit', () => void openEditPlayer(player));
+    item('remove', 'Remove', () => void removePlayer(player));
+  };
+
+  /** Ask what happens to the player's games before removing them. */
+  const chooseRemovalMode = (name: string): Promise<PlayerDeleteMode | null> =>
+    new Promise(resolve => {
+      const { overlay, panel } = dialogShell();
+      panel.classList.add('player-remove-dialog');
+      panel.setAttribute('aria-label', 'Remove player?');
+      const title = document.createElement('h3');
+      title.className = 'cm-dialog-title';
+      title.textContent = 'Remove player?';
+      const text = document.createElement('p');
+      text.className = 'player-remove-dialog__text';
+      text.textContent = `Are you sure you want to remove '${name}'?`;
+      const note = document.createElement('p');
+      note.className = 'cm-dialog-note';
+      note.textContent =
+        'Removing games deletes only this player’s own games. Games played against another player in the list are kept as part of that player’s history.';
+      const actions = document.createElement('div');
+      actions.className = 'cm-actions';
+
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'cm-btn';
+      cancel.dataset.action = 'cancel-remove-player';
+      cancel.textContent = 'Cancel';
+
+      const keep = document.createElement('button');
+      keep.type = 'button';
+      keep.className = 'cm-btn';
+      keep.dataset.action = 'remove-player-keep-games';
+      keep.textContent = 'Remove and keep games';
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'cm-btn cm-btn--danger';
+      remove.dataset.action = 'remove-player-remove-games';
+      remove.textContent = 'Remove and remove games';
+
+      actions.append(cancel, keep, remove);
+      panel.append(title, text, note, actions);
+
+      const done = (mode: PlayerDeleteMode | null): void => {
+        document.removeEventListener('keydown', onKey, true);
+        overlay.remove();
+        resolve(mode);
+      };
+      const onKey = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          done(null);
+        }
+      };
+      document.addEventListener('keydown', onKey, true);
+      cancel.addEventListener('click', () => done(null));
+      keep.addEventListener('click', () => done('keep_games'));
+      remove.addEventListener('click', () => done('remove_games'));
+    });
+
+  const removePlayer = async (player: PlayerWithStats): Promise<void> => {
+    const mode = await chooseRemovalMode(player.name);
+    if (!mode) return;
+    try {
+      await api.deletePlayer(player.id, mode);
+      if (selected?.id === player.id) closeProfile();
+      await loadList(false);
+      statusEl.textContent =
+        mode === 'remove_games'
+          ? `Removed ${player.name} and their games.`
+          : `Removed ${player.name}; their games were kept.`;
+      opts.onChange?.();
     } catch (e) {
       errorEl.textContent = e instanceof Error ? e.message : String(e);
     }
+  };
+
+  const openEditPlayer = async (player: PlayerWithStats): Promise<void> => {
+    let accounts: OnlineAccountWithState[] = [];
+    try {
+      accounts = await onlineApi.listAccounts(player.id);
+    } catch (e) {
+      errorEl.textContent = e instanceof Error ? e.message : String(e);
+      return;
+    }
+    let savedPlayer: PlayerWithStats | null = null;
+    const saved = await openPlayerDialog({
+      mode: 'edit',
+      name: player.name,
+      notes: player.notes,
+      accounts,
+      onSubmit: async values => {
+        const updated = await api.updatePlayer(player.id, {
+          name: values.name,
+          notes: values.notes,
+        });
+        for (const id of values.removedAccountIds) {
+          await onlineApi.deleteAccount({ id, mode: 'keep_games' });
+        }
+        for (const account of values.renamedAccounts) {
+          await onlineApi.updateAccount({ id: account.id, username: account.username });
+        }
+        for (const account of values.addedAccounts) {
+          await onlineApi.createAccount({
+            playerId: player.id,
+            platform: account.platform,
+            username: account.username,
+          });
+        }
+        savedPlayer = { ...player, ...updated };
+      },
+    });
+    if (!saved || !savedPlayer) return;
+    const edited = savedPlayer as PlayerWithStats;
+    await loadList(false);
+    if (selected?.id === player.id) {
+      selected = { ...selected, ...edited };
+      nameEl.textContent = selected.name;
+      await accountsView?.refresh();
+      await loadProfile(selected);
+    }
+    statusEl.textContent = `Updated ${edited.name}.`;
+    opts.onChange?.();
+  };
+
+  /** Create a player before any games exist, with optional online accounts. */
+  const addPlayer = async (): Promise<void> => {
+    let created: PlayerWithStats | null = null;
+    let linkedAccounts = 0;
+    const saved = await openPlayerDialog({
+      mode: 'create',
+      onSubmit: async values => {
+        const player = await api.createPlayer(values.name, values.notes);
+        for (const account of values.addedAccounts) {
+          await onlineApi.createAccount({
+            playerId: player.id,
+            platform: account.platform,
+            username: account.username,
+          });
+        }
+        linkedAccounts = values.addedAccounts.length;
+        created = {
+          ...player,
+          totalGames: 0,
+          whiteGames: 0,
+          blackGames: 0,
+          wins: 0,
+          losses: 0,
+          draws: 0,
+          unknownGames: 0,
+          firstGameDate: null,
+          lastGameDate: null,
+        };
+      },
+    });
+    if (!saved || !created) return;
+    const newPlayer = created as PlayerWithStats;
+    await loadList(false);
+    await selectPlayer(newPlayer);
+    statusEl.textContent = linkedAccounts
+      ? `Added ${newPlayer.name} and linked ${plural(linkedAccounts, 'online account')}.`
+      : `Added ${newPlayer.name}. Link an online account to load games.`;
+    opts.onChange?.();
   };
 
   searchEl.addEventListener('input', () => {
@@ -440,16 +648,10 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
   moreBtn.addEventListener('click', () => void loadList(true));
   historyMoreBtn.addEventListener('click', () => void loadMoreHistory());
   updateBtn.addEventListener('click', () => void updatePlayer());
-  backBtn.addEventListener('click', () => {
-    selected = null;
-    stats = null;
-    history = [];
-    historyTotal = 0;
-    profileEl.hidden = true;
-    renderList();
-    // No player is open, so the panel lists nothing of theirs.
-    void accountsView?.setScope(null);
+  editBtn.addEventListener('click', () => {
+    if (selected) void openEditPlayer(selected);
   });
+  backBtn.addEventListener('click', closeProfile);
 
   void loadList(false);
 

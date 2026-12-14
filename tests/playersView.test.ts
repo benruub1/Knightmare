@@ -16,7 +16,10 @@ import {
   type PlayerWithStats,
 } from '../src/libraryDb';
 import { initPlayersView, type PlayersView, type PlayersViewOptions } from '../src/playersView';
+import { createOnlineApi } from '../src/onlineDb';
 import type {
+  OnlineAccount,
+  OnlineAccountWithState,
   OnlineGamesSyncReport,
   OnlinePlayerSyncReport,
   OnlineSyncProgressEvent,
@@ -92,13 +95,34 @@ const row = (id: string, overrides: Partial<GameQueryRow> = {}): GameQueryRow =>
 
 // --- fake backend ----------------------------------------------------------
 
+const onlineAccount = (
+  overrides: Partial<OnlineAccount> = {},
+): OnlineAccountWithState => {
+  const base: OnlineAccount = {
+    id: 'acc-1',
+    playerId: 'p1',
+    platform: 'lichess',
+    username: 'john123',
+    usernameNorm: 'john123',
+    platformUserId: null,
+    enabled: true,
+    initialHistoricalLimit: 10_000,
+    createdAt: 1,
+    modifiedAt: 1,
+    ...overrides,
+  };
+  return { ...base, sync: syncState({ onlineAccountId: base.id }) };
+};
+
 class PlayersBackend {
   calls: { cmd: string; args: Record<string, unknown> }[] = [];
   players: PlayerWithStats[] = [];
   games: GameQueryRow[] = [];
+  accounts: OnlineAccountWithState[] = [];
   statistics = new Map<string, PlayerStatistics>();
   listError: string | null = null;
   statsError: string | null = null;
+  nextAccount = 1;
 
   invoke: Invoke = (async (cmd: string, args: Record<string, unknown> = {}) => {
     this.calls.push({ cmd, args });
@@ -122,8 +146,71 @@ class PlayersBackend {
       case 'db_player_create': {
         const name = String(args.name ?? '').trim();
         const created = player(`p-${this.players.length + 1}`, name);
+        created.notes = (args.notes as string | null | undefined) ?? null;
         this.players.push(created);
         return created;
+      }
+      case 'db_player_update': {
+        const found = this.players.find(p => p.id === args.id);
+        if (!found) throw new Error(`unknown player: ${String(args.id)}`);
+        if (args.name !== undefined) {
+          found.name = String(args.name);
+          found.nameNorm = found.name.toLowerCase();
+        }
+        if (args.notes !== undefined) found.notes = args.notes as string | null;
+        return { ...found };
+      }
+      case 'db_player_delete': {
+        const id = args.id as string;
+        this.players = this.players.filter(p => p.id !== id);
+        if (args.mode === 'remove_games') {
+          this.games = this.games.filter(
+            game =>
+              !(
+                (game.whiteId === id && game.blackId === null) ||
+                (game.blackId === id && game.whiteId === null)
+              ),
+          );
+        }
+        this.accounts = this.accounts.filter(account => account.playerId !== id);
+        return null;
+      }
+      case 'db_online_account_list': {
+        const playerId = args.playerId as string | null | undefined;
+        return this.accounts
+          .filter(account => !playerId || account.playerId === playerId)
+          .map(account => ({ ...account }));
+      }
+      case 'db_online_account_create': {
+        const input = args.input as {
+          playerId: string;
+          platform: 'lichess' | 'chesscom';
+          username: string;
+        };
+        const created = onlineAccount({
+          id: `acc-${this.nextAccount++}`,
+          playerId: input.playerId,
+          platform: input.platform,
+          username: input.username,
+          usernameNorm: input.username.toLowerCase(),
+        });
+        this.accounts.push(created);
+        return created;
+      }
+      case 'db_online_account_update': {
+        const input = args.input as { id: string; username?: string | null };
+        const found = this.accounts.find(account => account.id === input.id);
+        if (!found) throw new Error(`unknown account: ${input.id}`);
+        if (input.username) {
+          found.username = input.username;
+          found.usernameNorm = input.username.toLowerCase();
+        }
+        return { ...found };
+      }
+      case 'db_online_account_delete': {
+        const input = args.input as { id: string };
+        this.accounts = this.accounts.filter(account => account.id !== input.id);
+        return null;
       }
       case 'db_player_statistics': {
         if (this.statsError) throw new Error(this.statsError);
@@ -177,6 +264,7 @@ interface Harness {
   historyMoreEl: HTMLButtonElement;
   backEl: HTMLButtonElement;
   updateEl: HTMLButtonElement;
+  editEl: HTMLButtonElement;
   syncStatusEl: HTMLElement;
   opens: string[];
 }
@@ -195,6 +283,7 @@ const harness = async (
   const opens: string[] = [];
   const view = initPlayersView(root, {
     api: createLibraryApi(backend.invoke),
+    accounts: { api: createOnlineApi(backend.invoke) },
     onOpenGame: id => opens.push(id),
     ...opts,
   });
@@ -216,6 +305,7 @@ const harness = async (
     historyMoreEl: root.querySelector<HTMLButtonElement>('.players__history-more')!,
     backEl: root.querySelector<HTMLButtonElement>('.players__back')!,
     updateEl: root.querySelector<HTMLButtonElement>('.players__update')!,
+    editEl: root.querySelector<HTMLButtonElement>('.players__edit')!,
     syncStatusEl: root.querySelector<HTMLElement>('.players__sync-status')!,
     opens,
   };
@@ -269,6 +359,193 @@ test('playersView: a new player can be added before any games exist', async () =
   assert.equal(h.profileEl.hidden, false, 'the new player opens ready for account linking');
   assert.equal(h.nameEl.textContent, 'Future Champion');
   assert.match(h.statusEl.textContent ?? '', /Link an online account/);
+  h.root.remove();
+});
+
+test('playersView: adding a player can link multiple online accounts', async () => {
+  const backend = new PlayersBackend();
+  const h = await harness(backend);
+  click(h.addEl);
+
+  const overlay = win.document.querySelector<HTMLElement>('.cm-overlay')!;
+  overlay.querySelector<HTMLInputElement>('.player-dialog__name')!.value = 'Alice';
+  const platform = overlay.querySelector<HTMLSelectElement>('.player-dialog__platform')!;
+  const username = overlay.querySelector<HTMLInputElement>('.player-dialog__username')!;
+  const addAccount = overlay.querySelector<HTMLButtonElement>('.player-dialog__add-account')!;
+
+  platform.value = 'lichess';
+  username.value = 'alice';
+  addAccount.click();
+  platform.value = 'chesscom';
+  username.value = 'alice-cc';
+  addAccount.click();
+
+  assert.equal(
+    overlay.querySelectorAll('.player-dialog__account').length,
+    2,
+    'both accounts are queued in the form',
+  );
+
+  overlay.querySelector<HTMLButtonElement>('.player-dialog__save')!.click();
+  await settle();
+
+  assert.deepEqual(backend.called('db_player_create'), [
+    { name: 'Alice', notes: null },
+  ]);
+  const created = backend.players.find(playerRow => playerRow.name === 'Alice')!;
+  assert.deepEqual(
+    backend.called('db_online_account_create').map(args => args.input),
+    [
+      { playerId: created.id, platform: 'lichess', username: 'alice' },
+      { playerId: created.id, platform: 'chesscom', username: 'alice-cc' },
+    ],
+  );
+  assert.equal(h.profileEl.hidden, false);
+  assert.equal(h.nameEl.textContent, 'Alice');
+  assert.equal(h.statusEl.textContent, 'Added Alice and linked 2 online accounts.');
+  h.root.remove();
+});
+
+const openPlayerContextMenu = (h: Harness, playerId: string): HTMLElement => {
+  const item = [...h.listEl.querySelectorAll<HTMLElement>('.players__item')].find(
+    row => row.dataset.id === playerId,
+  )!;
+  item.dispatchEvent(
+    new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }),
+  );
+  return win.document.querySelector<HTMLElement>('.player-context-menu')!;
+};
+
+test('playersView: right-click offers Open, Edit and Remove', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Alice')];
+  backend.statistics.set('p1', stats());
+  const h = await harness(backend);
+
+  const menu = openPlayerContextMenu(h, 'p1');
+  const items = [...menu.querySelectorAll('.cm-context-menu__item')];
+  assert.deepEqual(
+    items.map(item => item.textContent),
+    ['Open', 'Edit', 'Remove'],
+  );
+  click(items[0]);
+  await settle();
+  assert.equal(h.profileEl.hidden, false, 'Open behaves like a left click');
+  assert.equal(h.nameEl.textContent, 'Alice');
+  h.root.remove();
+});
+
+test('playersView: the edit icon opens the pre-filled form and saves every change', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Alice')];
+  backend.statistics.set('p1', stats());
+  backend.accounts = [
+    onlineAccount({ id: 'acc-1', playerId: 'p1', username: 'alice' }),
+    onlineAccount({
+      id: 'acc-2',
+      playerId: 'p1',
+      platform: 'chesscom',
+      username: 'alice-cc',
+      usernameNorm: 'alice-cc',
+    }),
+  ];
+  const h = await harness(backend);
+
+  click(h.listEl.querySelector('.players__item-button')!);
+  await settle();
+  click(h.editEl);
+  await settle();
+
+  const overlay = win.document.querySelector<HTMLElement>('.cm-overlay')!;
+  const nameInput = overlay.querySelector<HTMLInputElement>('.player-dialog__name')!;
+  assert.equal(nameInput.value, 'Alice', 'the form is pre-filled');
+  const rows = [...overlay.querySelectorAll<HTMLElement>('.player-dialog__account')];
+  assert.equal(rows.length, 2);
+  assert.equal(
+    rows[0].querySelector<HTMLInputElement>('.player-dialog__account-username')!.value,
+    'alice',
+  );
+
+  nameInput.value = 'Alice B';
+  rows[0].querySelector<HTMLInputElement>('.player-dialog__account-username')!.value = 'alice2';
+  rows[0]
+    .querySelector<HTMLInputElement>('.player-dialog__account-username')!
+    .dispatchEvent(new win.Event('input'));
+  rows[1].querySelector<HTMLButtonElement>('.player-dialog__remove-account')!.click();
+
+  const platform = overlay.querySelector<HTMLSelectElement>('.player-dialog__platform')!;
+  const username = overlay.querySelector<HTMLInputElement>('.player-dialog__username')!;
+  platform.value = 'lichess';
+  username.value = 'alice-alt';
+  overlay.querySelector<HTMLButtonElement>('.player-dialog__add-account')!.click();
+
+  overlay.querySelector<HTMLButtonElement>('.player-dialog__save')!.click();
+  await settle();
+
+  assert.deepEqual(backend.called('db_player_update'), [
+    { id: 'p1', name: 'Alice B', notes: null },
+  ]);
+  assert.deepEqual(backend.called('db_online_account_update').map(args => args.input), [
+    { id: 'acc-1', username: 'alice2' },
+  ]);
+  assert.deepEqual(backend.called('db_online_account_delete').map(args => args.input), [
+    { id: 'acc-2', mode: 'keep_games' },
+  ]);
+  assert.deepEqual(backend.called('db_online_account_create').map(args => args.input), [
+    { playerId: 'p1', platform: 'lichess', username: 'alice-alt' },
+  ]);
+  assert.equal(h.nameEl.textContent, 'Alice B', 'the open profile follows the rename');
+  assert.match(h.listEl.textContent ?? '', /Alice B/);
+  assert.equal(h.statusEl.textContent, 'Updated Alice B.');
+  h.root.remove();
+});
+
+test('playersView: removing a player can keep all games', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Alice'), player('p2', 'Bob')];
+  backend.statistics.set('p1', stats());
+  backend.statistics.set('p2', stats());
+  const h = await harness(backend);
+  click(h.listEl.querySelector('.players__item-button')!);
+  await settle();
+
+  click(openPlayerContextMenu(h, 'p1').querySelector('[data-action="player-remove"]')!);
+  const dialog = win.document.querySelector<HTMLElement>('.player-remove-dialog')!;
+  assert.match(dialog.textContent ?? '', /Are you sure you want to remove 'Alice'\?/);
+  assert.deepEqual(
+    [...dialog.querySelectorAll('.cm-btn')].map(button => button.textContent),
+    ['Cancel', 'Remove and keep games', 'Remove and remove games'],
+  );
+
+  dialog.querySelector<HTMLButtonElement>('[data-action="remove-player-keep-games"]')!.click();
+  await settle();
+
+  assert.deepEqual(backend.called('db_player_delete'), [{ id: 'p1', mode: 'keep_games' }]);
+  assert.equal(h.profileEl.hidden, true);
+  assert.doesNotMatch(h.listEl.textContent ?? '', /Alice/);
+  assert.match(h.listEl.textContent ?? '', /Bob/);
+  assert.equal(h.statusEl.textContent, 'Removed Alice; their games were kept.');
+  h.root.remove();
+});
+
+test('playersView: removing a player and their games uses the explicit mode', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Alice'), player('p2', 'Bob')];
+  backend.statistics.set('p1', stats());
+  backend.statistics.set('p2', stats());
+  backend.statistics.set('p3', stats());
+  backend.players.push(player('p3', 'Carol'));
+  backend.games = [row('g1', { whiteId: 'p1', blackId: null })];
+  const h = await harness(backend);
+
+  click(openPlayerContextMenu(h, 'p1').querySelector('[data-action="player-remove"]')!);
+  const dialog = win.document.querySelector<HTMLElement>('.player-remove-dialog')!;
+  dialog.querySelector<HTMLButtonElement>('[data-action="remove-player-remove-games"]')!.click();
+  await settle();
+
+  assert.deepEqual(backend.called('db_player_delete'), [{ id: 'p1', mode: 'remove_games' }]);
+  assert.equal(backend.games.length, 0, 'the player-only game is gone');
+  assert.equal(h.statusEl.textContent, 'Removed Alice and their games.');
   h.root.remove();
 });
 

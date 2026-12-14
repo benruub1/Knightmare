@@ -2118,6 +2118,10 @@ const gamesView = initGamesView(gamesEl, {
 
 const playersView = initPlayersView(playersEl, {
   onOpenGame: gameId => void openImportedGame(gameId),
+  onChange: () => {
+    void playersView.refresh();
+    void gamesView.refresh();
+  },
   accounts: {
     // The standalone manager needs the player list for its "add account"
     // form; the embedded panel is scoped to the open player.
