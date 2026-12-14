@@ -23,6 +23,7 @@
     "@badrap/result": "^0.3.1",
     "@lichess-org/chessground": "^10.5.0",
     "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "chessops": "^0.15.1"

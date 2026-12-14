@@ -45,6 +45,7 @@ Runtime dependencies (bundled into the frontend):
 | `chessops` 0.15.1 | Chess rules, FEN/UCI/SAN/PGN parsing | **GPL-3.0-or-later** |
 | `@badrap/result` 0.3.1 | Result type (chessops dependency, also imported directly) | **MIT** |
 | `@tauri-apps/api` 2.13.0 | Tauri IPC and plugin bindings | **Apache-2.0 OR MIT** |
+| `@tauri-apps/plugin-opener` 2.7.3 | Opens donation and issue-tracker links in the system browser | **MIT OR Apache-2.0** |
 | `@tauri-apps/plugin-process` 2.4.0 | Process/relaunch plugin | **MIT OR Apache-2.0** |
 | `@tauri-apps/plugin-updater` 2.14.1 | Update check and install | **MIT OR Apache-2.0** |
 
@@ -156,6 +157,7 @@ components:
 |---|---|---|
 | `tauri` 2.13.0 | Desktop shell | **Apache-2.0 OR MIT** |
 | `tauri-build` 2.8.0 | Build script | **Apache-2.0 OR MIT** |
+| `tauri-plugin-dialog` / `tauri-plugin-opener` / `tauri-plugin-process` / `tauri-plugin-updater` | Native dialogs, external URLs, relaunch and updates | **Apache-2.0 OR MIT** |
 | `shakmaty` 0.30.2 | Chess rules, position replay, EPD/SAN handling | **GPL-3.0-or-later** |
 | `pgn-reader` 0.29.1 | PGN parsing for historical-game replay | **GPL-3.0-or-later** |
 | `rusqlite` 0.33.0 | SQLite access (bundled SQLite) | **MIT** |

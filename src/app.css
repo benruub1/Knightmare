@@ -5906,6 +5906,9 @@ text.game-analysis__node--hover {
 }
 
 .settings__tab {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   padding: 0.5rem 0.7rem;
   background: none;
   border: 0;
@@ -5920,6 +5923,16 @@ text.game-analysis__node--hover {
     background var(--ui-transition),
     color var(--ui-transition),
     border-color var(--ui-transition);
+}
+
+.settings__tab--support {
+  margin-top: 0.35rem;
+}
+
+.settings__tab-icon {
+  flex: none;
+  width: 1.05rem;
+  height: 1.05rem;
 }
 
 .settings__tab:hover {
@@ -5966,6 +5979,51 @@ text.game-analysis__node--hover {
   color: var(--c-font-dim);
   font-size: 0.8rem;
   line-height: 1.5;
+}
+
+/* Support & Feedback: a heart-handshake mark heads the panel, and the two
+   destinations (donation, issue tracker) are ordinary external links. */
+.support__header {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  margin-bottom: 0.95rem;
+}
+
+.support__icon {
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  color: var(--c-primary);
+}
+
+.support__header .settings__panel-title {
+  margin-bottom: 0.2rem;
+}
+
+.support__header .settings__panel-hint {
+  margin-bottom: 0;
+}
+
+.support__copy {
+  margin: 0 0 0.75rem;
+  color: var(--c-font-dim);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.support__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+}
+
+.support__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  text-decoration: none;
 }
 
 .settings__group {
@@ -6107,6 +6165,16 @@ text.game-analysis__node--hover {
 .settings__button:hover {
   background: #38342f;
   border-color: #56514a;
+}
+
+.settings__button--accent {
+  border-color: var(--c-primary);
+  color: var(--c-primary);
+}
+
+.settings__button--accent:hover {
+  background: rgb(54 146 231 / 0.12);
+  border-color: var(--c-primary);
 }
 
 .settings__button--danger {
@@ -6476,6 +6544,7 @@ body[data-reduce-motion='on'] *::after {
 
   .settings__tab {
     flex: 1 1 auto;
+    justify-content: center;
     border-left: 0;
     border-bottom: 2px solid transparent;
     text-align: center;
@@ -6483,6 +6552,10 @@ body[data-reduce-motion='on'] *::after {
 
   .settings__tab.active {
     border-bottom-color: var(--c-primary);
+  }
+
+  .settings__tab--support {
+    margin-top: 0;
   }
 }
 

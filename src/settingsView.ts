@@ -1,8 +1,8 @@
 // Settings view: a left-hand section menu (Board, Display, Gameplay, Sound,
-// Other) and the controls for the selected section. Board themes and piece
-// sets are generated from the lila-derived catalogues in prefs.ts, each with a
-// live preview. Every control reports a preference patch; main.ts persists it
-// and repaints the board immediately.
+// Other, Support & Feedback) and the controls for the selected section. Board
+// themes and piece sets are generated from the lila-derived catalogues in
+// prefs.ts, each with a live preview. Every control reports a preference patch;
+// main.ts persists it and repaints the board immediately.
 
 import {
   BOARD_THEMES,
@@ -14,6 +14,7 @@ import {
 import { canDeletePage, type AnalysisPage, type PageKind } from './layout/layoutModel';
 import { previewSound } from './sound';
 import { confirmDialog } from './dialogs';
+import { initExternalLinks } from './externalLinks';
 import { CONFIGURED_ENGINE_PREFIX } from './settings';
 import type {
   EngineConfig,
@@ -79,7 +80,7 @@ export interface SettingsView {
   openTemplates: () => void;
 }
 
-const TAB_ORDER = ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other'] as const;
+const TAB_ORDER = ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other', 'support'] as const;
 type TabId = (typeof TAB_ORDER)[number];
 
 /** Board and piece tiles are buttons with aria-pressed, so the selected one
@@ -240,6 +241,7 @@ export const initSettingsView = (
 
   renderBoardThemes(themeGrid, initial.boardTheme);
   renderPieceSets(pieceGrid, initial.pieceSet);
+  initExternalLinks(root);
 
   // --- tabs ------------------------------------------------------------
   const tabButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')];

@@ -55,7 +55,7 @@ test('the section menu offers Board first and Board is selected', () => {
   const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')];
   assert.deepEqual(
     tabs.map(tab => tab.dataset.settingsTab),
-    ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other'],
+    ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other', 'support'],
   );
   assert.equal(tabs[0]!.getAttribute('aria-selected'), 'true');
   assert.ok(tabs[0]!.classList.contains('active'));
@@ -124,6 +124,48 @@ test('arrow keys move between sections', () => {
     root.querySelector('[data-settings-tab="board"]')!.getAttribute('aria-selected'),
     'true',
   );
+
+  board.dispatchEvent(new document.defaultView!.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  assert.equal(
+    root.querySelector('[data-settings-tab="support"]')!.getAttribute('aria-selected'),
+    'true',
+  );
+});
+
+test('Support & Feedback links to the donation page and the issue tracker', () => {
+  const { root } = setup();
+  const tab = root.querySelector<HTMLButtonElement>('[data-settings-tab="support"]')!;
+  assert.equal(
+    [...root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')].at(-1),
+    tab,
+    'Support & Feedback is the last section',
+  );
+  assert.ok(tab.querySelector('.settings__tab-icon'), 'the section carries an icon');
+
+  const panel = root.querySelector<HTMLElement>('[data-settings-panel="support"]')!;
+  assert.equal(panel.hidden, true);
+  tab.click();
+  assert.equal(panel.hidden, false);
+
+  const text = panel.textContent?.replace(/\s+/g, ' ') ?? '';
+  assert.match(text, /Enjoying Knightmare\?/);
+  assert.match(text, /Knightmare is free to use, and I'd like to keep it that way\./);
+  assert.match(text, /Donations are completely optional\./);
+  assert.match(text, /Found a problem or have an idea\?/);
+  assert.match(text, /Whether you've donated or not, you're equally welcome to report bugs/);
+
+  const links = [...panel.querySelectorAll<HTMLAnchorElement>('a[data-external-link]')];
+  assert.deepEqual(
+    links.map(link => [link.href, link.textContent?.trim()]),
+    [
+      ['https://ko-fi.com/benruub', 'Support Knightmare'],
+      ['https://github.com/benruub1/Knightmare/issues', 'Report an issue'],
+    ],
+  );
+  for (const link of links) {
+    assert.equal(link.target, '_blank');
+    assert.match(link.rel, /noopener/);
+  }
 });
 
 test('checkbox and volume controls report preference changes', () => {
