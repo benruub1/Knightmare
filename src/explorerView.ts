@@ -65,6 +65,8 @@ type ExplorerColor = '' | 'white' | 'black';
 interface Filters {
   filterKeys: string[];
   playerId: string;
+  /** Free-text player-name filter; applies without choosing a player. */
+  playerName: string;
   color: ExplorerColor;
   dateFrom: string;
   dateTo: string;
@@ -78,6 +80,7 @@ interface Filters {
 const freshFilters = (): Filters => ({
   filterKeys: [],
   playerId: '',
+  playerName: '',
   color: '',
   dateFrom: '',
   dateTo: '',
@@ -97,7 +100,7 @@ const advancedFilterCount = (filters: Filters): number =>
 
 const activeFilterCount = (filters: Filters): number =>
   (filters.filterKeys.length > 0 ? 1 : 0) +
-  (filters.playerId ? 1 : 0) +
+  (filters.playerId || filters.playerName.trim() ? 1 : 0) +
   (filters.color ? 1 : 0) +
   (filters.dateFrom.trim() ? 1 : 0) +
   (filters.dateTo.trim() ? 1 : 0) +
@@ -120,6 +123,10 @@ interface PlayerComboConfig {
   selectedId: () => string;
   onSelect: (id: string) => void;
   anyLabel: string;
+  /** Free text to show when no player is selected (partial-name filtering). */
+  text?: () => string;
+  /** Called on every keystroke; enables filtering by a name that is not picked. */
+  onText?: (text: string) => void;
 }
 
 interface PlayerCombo {
@@ -214,7 +221,7 @@ function initPlayerCombo(config: PlayerComboConfig): PlayerCombo {
   };
 
   const sync = (): void => {
-    input.value = selectedName();
+    input.value = selectedName() || config.text?.() || '';
     if (open) render();
   };
 
@@ -231,6 +238,7 @@ function initPlayerCombo(config: PlayerComboConfig): PlayerCombo {
   input.addEventListener('input', () => {
     active = 0;
     openList();
+    config.onText?.(input.value);
     if (input.value.trim() === '') {
       config.onSelect('');
     }
@@ -554,8 +562,25 @@ export function initExplorerView(
     list: playerList,
     players: () => players,
     selectedId: () => (dialogOpen ? draft.playerId : filters.playerId),
+    text: () => (dialogOpen ? draft.playerName : filters.playerName),
+    onText: text => {
+      const target = dialogOpen ? draft : filters;
+      const selected = players.find(player => player.id === target.playerId);
+      if (selected && selected.name !== text.trim()) {
+        target.playerId = '';
+        target.color = '';
+        target.result = '';
+        if (dialogOpen) {
+          colorEl.value = '';
+          colorEl.disabled = true;
+        }
+      }
+      target.playerName = text;
+      renderDialogMeta();
+    },
     onSelect: id => {
       const target = dialogOpen ? draft : filters;
+      target.playerName = '';
       if (target.playerId === id) return;
       target.playerId = id;
       if (!id) {
@@ -596,6 +621,10 @@ export function initExplorerView(
       query.playerId = filters.playerId;
       if (filters.color) query.color = filters.color;
       if (filters.result) query.result = filters.result;
+    } else if (filters.playerName.trim()) {
+      // Typing a name without picking a player narrows to every game where
+      // either side matches the substring ("im" → Pim, Tim, Jim).
+      query.search = filters.playerName.trim();
     }
     if (filters.opponentPlayerId) query.opponentPlayerId = filters.opponentPlayerId;
     if (filters.dateFrom) query.dateFrom = filters.dateFrom;

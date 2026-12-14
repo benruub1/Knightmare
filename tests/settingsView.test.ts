@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import { DEFAULT_PREFERENCES, type AppPreferences } from '../src/prefs';
+import { DEFAULT_PREFERENCES, PIECE_SETS, type AppPreferences } from '../src/prefs';
 import { initSettingsView } from '../src/settingsView';
 import { createDefaultPages } from '../src/layout/layoutModel';
 import type {
@@ -73,7 +73,7 @@ test('every lila theme and piece set is rendered with its preview', () => {
   const sets = [...root.querySelectorAll<HTMLButtonElement>('.piece-set')];
 
   assert.equal(themes.length, 25);
-  assert.equal(sets.length, 32);
+  assert.equal(sets.length, PIECE_SETS.length);
   assert.equal(themes.filter(theme => theme.getAttribute('aria-pressed') === 'true').length, 1);
   assert.equal(sets.filter(set => set.getAttribute('aria-pressed') === 'true').length, 1);
 
@@ -157,7 +157,7 @@ test('update() mirrors preferences back into every control', () => {
   view.update({
     ...DEFAULT_PREFERENCES,
     boardTheme: 'purple-diag',
-    pieceSet: 'staunty',
+    pieceSet: 'merida',
     coordinates: false,
     evalBar: false,
     fullscreen: true,
@@ -171,7 +171,7 @@ test('update() mirrors preferences back into every control', () => {
     'false',
   );
   assert.equal(
-    root.querySelector('.piece-set[data-pieces="staunty"]')!.getAttribute('aria-pressed'),
+    root.querySelector('.piece-set[data-pieces="merida"]')!.getAttribute('aria-pressed'),
     'true',
   );
   assert.equal(root.querySelector<HTMLInputElement>('[data-pref="coordinates"]')!.checked, false);
@@ -180,7 +180,7 @@ test('update() mirrors preferences back into every control', () => {
   assert.equal(root.querySelector<HTMLInputElement>('[data-pref="soundVolume"]')!.value, '25');
   assert.equal(root.querySelector('[data-sound-volume-label]')!.textContent, '25%');
   assert.equal(root.querySelector('[data-current-theme]')!.textContent, 'Purple Diag');
-  assert.equal(root.querySelector('[data-current-pieces]')!.textContent, 'Staunty');
+  assert.equal(root.querySelector('[data-current-pieces]')!.textContent, 'Merida');
 });
 
 test('the large board pickers start collapsed and show the current choice', () => {

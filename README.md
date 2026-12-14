@@ -102,10 +102,31 @@ signing runbook.
 
 ## License & Acknowledgements
 
-The application source license is to be chosen before the first public
-distribution; no `LICENSE` file is present yet. Reused Lichess lila code is
-AGPL-3.0-or-later. Chess rules and PGN handling come from
-[chessops](https://github.com/niklasf/chessops), and the board is
-[chessground](https://github.com/lichess-org/chessground). See
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the full list of
-third-party components and their licenses.
+Knightmare is free software licensed under the **GNU Affero General Public
+License, version 3 or (at your option) any later version** (`AGPL-3.0-or-later`).
+The full license text is in [`LICENSE`](LICENSE), and the copyright and
+warranty notice is in [`NOTICE`](NOTICE).
+
+You may run, study, share, modify, redistribute, and use Knightmare
+commercially, including accepting donations, provided you comply with the
+AGPL. In particular, if you distribute a modified version — or make it
+available to users over a network — you must offer those users the complete
+corresponding source code under the same license and preserve the notices.
+
+Knightmare is built on several third-party components with their own licenses:
+
+- **Lichess lila** (AGPL-3.0-or-later): the move-tree model, PGN handling, and
+  parts of the analysis UI are adapted from lila.
+- **chessground** (GPL-3.0-or-later): board rendering and interaction.
+- **chessops** (GPL-3.0-or-later): chess rules and PGN parsing.
+- **shakmaty** (GPL-3.0-or-later) and **pgn-reader** (GPL-3.0-or-later):
+  server-side chess and PGN handling.
+- **Tauri** (Apache-2.0 OR MIT): desktop shell and plugins.
+- Board textures and permitted piece sets come from lila and are used under
+  their documented free licenses; non-commercial piece sets and sampled sounds
+  are not shipped.
+
+See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the complete list,
+per-asset attribution, and the license compatibility notes. The application's
+own source is AGPL-3.0-or-later; third-party components remain under their own
+licenses.

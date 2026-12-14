@@ -103,10 +103,11 @@ export interface PieceSetDef {
   author: string;
 }
 
-/** Piece sets whose licence is documented in lila's COPYING.md. Sets listed
- *  there as freeware-without-terms (chess7, companion, leipzig, reillycraig,
- *  riohacha), personal-use-only (alpha) or non-derivative (shahi-ivory-brown)
- *  are deliberately not offered. */
+/** Piece sets whose licence is documented in lila's COPYING.md and permits
+ *  commercial use. Sets listed there as freeware-without-terms (chess7,
+ *  companion, leipzig, reillycraig, riohacha), personal-use-only (alpha),
+ *  non-derivative (shahi-ivory-brown) or non-commercial (CC BY-NC-SA, e.g.
+ *  staunty, maestro, xkcd) are deliberately not offered. */
 export const PIECE_SETS: readonly PieceSetDef[] = [
   { id: 'cburnett', label: 'Cburnett', license: 'GPLv2+', author: 'Colin M.L. Burnett' },
   { id: 'merida', label: 'Merida', license: 'GPLv2+', author: 'Armando Hernandez Marroquin' },
@@ -124,22 +125,6 @@ export const PIECE_SETS: readonly PieceSetDef[] = [
   { id: 'mpchess', label: 'MPChess', license: 'GPLv3+', author: 'Maxime Chupin' },
   { id: 'totoy', label: 'Totoy', license: 'CC BY 4.0', author: 'Kosal Sen' },
   { id: 'papercut', label: 'Papercut', license: 'CC BY 4.0', author: 'Nikolay Anzarov' },
-  { id: 'caliente', label: 'Caliente', license: 'CC BY-NC-SA 4.0', author: 'avi' },
-  { id: 'staunty', label: 'Staunty', license: 'CC BY-NC-SA 4.0', author: 'sadsnake1' },
-  { id: 'maestro', label: 'Maestro', license: 'CC BY-NC-SA 4.0', author: 'sadsnake1' },
-  { id: 'anarcandy', label: 'Anarcandy', license: 'CC BY-NC-SA 4.0', author: 'caderek' },
-  { id: 'fresca', label: 'Fresca', license: 'CC BY-NC-SA 4.0', author: 'sadsnake1' },
-  { id: 'gioco', label: 'Gioco', license: 'CC BY-NC-SA 4.0', author: 'sadsnake1' },
-  { id: 'icpieces', label: 'IC Pieces', license: 'CC BY-NC-SA 4.0', author: 'sadsnake1' },
-  { id: 'tatiana', label: 'Tatiana', license: 'CC BY-NC-SA 4.0', author: 'sadsnake1' },
-  { id: 'dubrovny', label: 'Dubrovny', license: 'CC BY-NC-SA 4.0', author: 'sadsnake1' },
-  { id: 'cardinal', label: 'Cardinal', license: 'CC BY-NC-SA 4.0', author: 'sadsnake1' },
-  { id: 'xkcd', label: 'xkcd', license: 'CC BY-NC-SA 2.5', author: 'Randall Munroe' },
-  { id: 'horsey', label: 'Horsey', license: 'CC BY-NC-SA 4.0', author: 'cham, michael1241' },
-  { id: 'disguised', label: 'Disguised', license: 'CC BY-NC-SA 4.0', author: 'danegraphics' },
-  { id: 'california', label: 'California', license: 'CC BY-NC-SA 4.0', author: 'Jerry S.' },
-  { id: 'cooke', label: 'Cooke', license: 'CC BY-NC-SA 4.0', author: 'fejfar' },
-  { id: 'minimal-warmth', label: 'Minimal Warmth', license: 'CC BY-NC-SA 4.0', author: 'blunder_reign' },
 ];
 
 export const DEFAULT_PIECE_SET = 'cburnett';

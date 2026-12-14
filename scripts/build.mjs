@@ -39,7 +39,6 @@ await build({
 
 await cp('index.html', 'dist/index.html');
 await cp('Knightmare_logo.png', 'dist/Knightmare_logo.png');
-await cp('src/sound', 'dist/sound', { recursive: true });
 // Board textures and piece sets (Settings → Board) are static files served
 // next to the app; the Tauri asset resolver embeds dist/ as-is.
 await cp('assets', 'dist/assets', { recursive: true });

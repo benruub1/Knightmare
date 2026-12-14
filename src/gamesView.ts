@@ -1020,7 +1020,11 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     const id = [...selectedGames][0];
     if (!id) return;
     try {
-      const [game, allCollections] = await Promise.all([api.getGame(id), api.libraryTree()]);
+      const [game, allCollections, knownPlayers] = await Promise.all([
+        api.getGame(id),
+        api.libraryTree(),
+        api.queryPlayers({ limit: 500 }),
+      ]);
       const values = await gameFormDialog(
         {
           whiteName: game.whiteName ?? '',
@@ -1035,6 +1039,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
           collectionIds: game.collectionIds,
         },
         allCollections,
+        knownPlayers.items.map(player => player.name),
       );
       if (!values) return;
       await api.updateGame({

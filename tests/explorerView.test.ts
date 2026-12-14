@@ -870,6 +870,45 @@ test('explorer: player search suggests while typing and selects with Enter', asy
   h.filterShell.remove();
 });
 
+test('explorer: a typed partial player name filters without picking a player', async () => {
+  const h = harness();
+  h.backend.players = [player('p1', 'Pim'), player('p2', 'Tim'), player('p3', 'Jim')];
+  await h.view.onAnalysisMoved(INITIAL_FEN);
+  await h.view.refresh();
+
+  openFilters(h);
+  h.playerEl.focus();
+  h.playerEl.value = 'im';
+  h.playerEl.dispatchEvent(new win.Event('input', { bubbles: true }));
+  assert.equal(h.playerEl.value, 'im', 'free text is kept');
+  const labels = [...h.playerOptionsEl.querySelectorAll<HTMLElement>('.player-combo__option')]
+    .map(el => el.textContent);
+  assert.deepEqual(labels, ['Any player', 'Pim', 'Tim', 'Jim']);
+
+  await applyFilters(h);
+  assert.equal(h.backend.lastInput?.playerId ?? null, null, 'no player had to be chosen');
+  assert.equal(h.backend.lastInput?.search, 'im');
+  assert.equal(h.backend.lastGameInput?.search, 'im', 'the library list uses the same text');
+  assert.equal(h.countEl.textContent, '1');
+  assert.equal(h.filtersSummaryEl.textContent, '1 filter active');
+
+  const queries = h.backend.called('db_explorer_query').length;
+  openFilters(h);
+  h.playerEl.focus();
+  h.playerEl.value = '';
+  h.playerEl.dispatchEvent(new win.Event('input', { bubbles: true }));
+  await applyFilters(h);
+  assert.equal(h.playerEl.value, '');
+  assert.equal(
+    h.backend.called('db_explorer_query').length,
+    queries,
+    'clearing the text removes the only filter and issues no query',
+  );
+  assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
+  h.shell.remove();
+  h.filterShell.remove();
+});
+
 test('explorer: advanced filters apply opponent/result/opening/ECO', async () => {
   const h = harness();
   h.backend.players = [player('p1', 'Alice'), player('p2', 'Bob')];

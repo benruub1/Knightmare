@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import { renderFolderPicker, defaultFolderSelection } from '../src/folderPicker';
-import { validGameDate } from '../src/saveTree';
+import { gameFormDialog, validGameDate } from '../src/saveTree';
 import type { LibraryTree } from '../src/libraryDb';
 
 const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
@@ -104,4 +104,46 @@ test('editing a game restores its selected folder', () => {
   });
   const selected = host.querySelector<HTMLElement>('[data-node-key="collection:c1"]')!;
   assert.equal(selected.dataset.state, 'full');
+});
+
+test('save-game player fields suggest the library players and still accept a new name', async () => {
+  const pending = gameFormDialog(
+    {
+      whiteName: 'Alice',
+      blackName: '?',
+      result: '*',
+      date: '',
+      event: '',
+      providerId: null,
+    },
+    tree(),
+    ['Boris', 'Alice', 'alice', 'Alice', '  '],
+  );
+
+  const overlay = document.querySelector<HTMLElement>('.cm-overlay')!;
+  const white = overlay.querySelector<HTMLInputElement>('[data-field="white"]')!;
+  const black = overlay.querySelector<HTMLInputElement>('[data-field="black"]')!;
+  const listId = white.getAttribute('list');
+  assert.ok(listId, 'the white name field is linked to a suggestion list');
+  assert.equal(black.getAttribute('list'), listId, 'both sides share the list');
+  const list = overlay.querySelector<HTMLDataListElement>(`#${listId}`)!;
+  assert.ok(list, 'the datalist is part of the dialog');
+  const values = [...list.querySelectorAll('option')].map(option => option.value);
+  assert.deepEqual(
+    values,
+    ['Alice', 'alice', 'Boris'].sort((a, b) => a.localeCompare(b)),
+    'names are de-duplicated, trimmed and sorted',
+  );
+
+  // The field is still ordinary text: a player who is not in the library can
+  // be saved without choosing a suggestion.
+  white.value = 'Brand New Player';
+  assert.equal(white.value, 'Brand New Player');
+
+  const cancel = [...overlay.querySelectorAll<HTMLButtonElement>('.cm-btn')].find(
+    button => button.textContent === 'Cancel',
+  )!;
+  cancel.click();
+  assert.equal(await pending, null);
+  assert.equal(document.querySelector('.cm-overlay'), null, 'the dialog closes');
 });

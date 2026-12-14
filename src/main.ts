@@ -2406,6 +2406,7 @@ const saveGameFromTree = async (): Promise<void> => {
     return Number.isFinite(value) && value >= 1 && value <= 4000 ? value : null;
   };
   const tree = await library.libraryTree();
+  const { items: knownPlayers } = await library.queryPlayers({ limit: 500 });
   const values = await gameFormDialog(
     {
       whiteName: header('White') || '?',
@@ -2418,6 +2419,7 @@ const saveGameFromTree = async (): Promise<void> => {
       providerId: null,
     },
     tree,
+    knownPlayers.map(player => player.name),
   );
   if (!values) return;
   const pgn = withPgnHeaders(app.exportPgn(), {

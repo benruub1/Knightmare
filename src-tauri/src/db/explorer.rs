@@ -746,6 +746,29 @@ mod tests {
     }
 
     #[test]
+    fn partial_player_name_search_matches_either_side_without_a_player_id() {
+        let conn = open_test_db();
+        let mut first = game_input("1. e4 e5", "1-0");
+        first.white_name = Some("Pim".into());
+        first.black_name = Some("Tim".into());
+        collections::create_game(&conn, None, &first).expect("first game");
+        let mut second = game_input("1. d4 d5", "0-1");
+        second.white_name = Some("Jim".into());
+        second.black_name = Some("Ann".into());
+        collections::create_game(&conn, None, &second).expect("second game");
+
+        let all = scoped(&conn, INITIAL_FEN, |input| input.search = Some("im".into()));
+        assert_eq!(all.total_games, 2, "Pim/Tim and Jim all match");
+        assert_eq!(find(&all, "e4").games, 1);
+        assert_eq!(find(&all, "d4").games, 1);
+
+        let only_jim = scoped(&conn, INITIAL_FEN, |input| input.search = Some("jim".into()));
+        assert_eq!(only_jim.total_games, 1);
+        assert_eq!(find(&only_jim, "d4").games, 1);
+        assert!(only_jim.moves.iter().all(|m| m.san != "e4"));
+    }
+
+    #[test]
     fn advanced_filters_scope_the_statistics() {
         let conn = open_test_db();
         let alice = players::create(&conn, "Alice", None).expect("alice");
@@ -910,6 +933,7 @@ mod tests {
             online_account_key: Some("lichess:john".into()),
             online_account_keys: Some(vec!["lichess:john".into()]),
             player_id: Some("p".into()),
+            search: Some("Ali".into()),
             color: Some("white".into()),
             opponent_player_id: Some("o".into()),
             result: Some("win".into()),
@@ -927,6 +951,7 @@ mod tests {
         assert_eq!(scope.folder_id.as_deref(), Some("f"));
         assert_eq!(scope.unfiled, Some(true));
         assert_eq!(scope.player_id.as_deref(), Some("p"));
+        assert_eq!(scope.search.as_deref(), Some("Ali"));
         assert_eq!(scope.color.as_deref(), Some("white"));
         assert_eq!(scope.opponent_player_id.as_deref(), Some("o"));
         assert_eq!(scope.result.as_deref(), Some("win"));

@@ -1,21 +1,15 @@
-// Move/capture/check sounds — a WebAudio port of Lichess lila's engine
-// (ui/site/src/sound.ts): buffers decoded once and replayed via independent
-// AudioBufferSourceNodes (no element restart artifacts during rapid
-// navigation), one global 100ms gate with latest-call-wins trailing playback
-// (lila's throttle(100, play) is global, not per-name), volume 0.7 (lila's
-// default getVolume), SAN-driven layering (capture on 'x', check/mate from
-// '+'/'#'), and the AudioContext resumed inside the first user gesture.
-// Assets copied from lila's public/sound/standard set (Check/Checkmate are
-// Silence there, by design of the standard set).
+// Move/capture/check sounds, synthesised with WebAudio.
+//
+// The playback engine follows the shape of Lichess lila's UI sound module
+// (ui/site/src/sound.ts): one global 100ms gate with latest-call-wins trailing
+// playback, volume 0.7 as the base, SAN-driven layering (capture on 'x',
+// check/mate from '+'/'#'), and the AudioContext resumed inside the first user
+// gesture. Unlike lila, Knightmare ships no sampled audio: every cue is a
+// short additive/noise synthesis created at playback time, so the application
+// contains no third-party sound recordings and needs no audio assets at
+// runtime.
 
 export type SoundName = 'move' | 'capture' | 'check' | 'checkmate';
-
-const fileFor: Record<SoundName, string> = {
-  move: 'Move',
-  capture: 'Capture',
-  check: 'Check',
-  checkmate: 'Checkmate',
-};
 
 const VOLUME = 0.7; // lila's getVolume() default
 const THROTTLE_MS = 100;
@@ -74,40 +68,94 @@ export const createSoundGate = (
   };
 };
 
-let format: 'mp3' | 'ogg' | undefined;
 let ctx: AudioContext | undefined;
-const buffers = new Map<string, Promise<AudioBuffer | undefined>>();
-
-const pickFormat = (): 'mp3' | 'ogg' => {
-  if (!format) format = document.createElement('audio').canPlayType('audio/mpeg') ? 'mp3' : 'ogg';
-  return format;
-};
 
 const audioCtx = (): AudioContext | undefined => {
   if (ctx) return ctx;
-  const AC = window.AudioContext ?? (window as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const AC =
+    window.AudioContext ??
+    (window as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AC) return undefined;
   ctx = new AC();
   return ctx;
 };
 
-const load = (name: SoundName): Promise<AudioBuffer | undefined> => {
-  const key = `sound/${fileFor[name]}.${pickFormat()}`;
-  let pending = buffers.get(key);
-  if (!pending) {
-    pending = (async () => {
-      const c = audioCtx();
-      if (!c) return undefined;
-      const res = await fetch(key);
-      if (!res.ok) return undefined;
-      const data = await res.arrayBuffer();
-      return await new Promise<AudioBuffer | undefined>(resolve => {
-        c.decodeAudioData(data, resolve, () => resolve(undefined));
-      });
-    })();
-    buffers.set(key, pending);
+interface ToneOptions {
+  type: OscillatorType;
+  from: number;
+  to: number;
+  duration: number;
+  gain: number;
+  delay?: number;
+}
+
+const tone = (c: AudioContext, output: AudioNode, opts: ToneOptions): void => {
+  const at = c.currentTime + (opts.delay ?? 0);
+  const osc = c.createOscillator();
+  const amp = c.createGain();
+  osc.type = opts.type;
+  osc.frequency.setValueAtTime(opts.from, at);
+  if (opts.to !== opts.from) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, opts.to), at + opts.duration);
   }
-  return pending;
+  amp.gain.setValueAtTime(0.0001, at);
+  amp.gain.exponentialRampToValueAtTime(Math.max(0.0001, opts.gain), at + 0.006);
+  amp.gain.exponentialRampToValueAtTime(0.0001, at + opts.duration);
+  osc.connect(amp).connect(output);
+  osc.start(at);
+  osc.stop(at + opts.duration + 0.01);
+};
+
+interface NoiseOptions {
+  duration: number;
+  gain: number;
+  frequency: number;
+  q?: number;
+  mode?: BiquadFilterType;
+  delay?: number;
+}
+
+const noise = (c: AudioContext, output: AudioNode, opts: NoiseOptions): void => {
+  const at = c.currentTime + (opts.delay ?? 0);
+  const frames = Math.max(1, Math.ceil(c.sampleRate * opts.duration));
+  const buffer = c.createBuffer(1, frames, c.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < frames; i += 1) {
+    // A short random burst is a convincing "piece on board" transient and
+    // avoids shipping a sampled click.
+    data[i] = Math.random() * 2 - 1;
+  }
+  const source = c.createBufferSource();
+  source.buffer = buffer;
+  const filter = c.createBiquadFilter();
+  filter.type = opts.mode ?? 'bandpass';
+  filter.frequency.value = opts.frequency;
+  filter.Q.value = opts.q ?? 1;
+  const amp = c.createGain();
+  amp.gain.setValueAtTime(Math.max(0.0001, opts.gain), at);
+  amp.gain.exponentialRampToValueAtTime(0.0001, at + opts.duration);
+  source.connect(filter).connect(amp).connect(output);
+  source.start(at);
+};
+
+const synth: Record<SoundName, (c: AudioContext, output: AudioNode) => void> = {
+  move: (c, out) => {
+    noise(c, out, { duration: 0.035, gain: 0.5, frequency: 1500, q: 0.8 });
+    tone(c, out, { type: 'sine', from: 190, to: 120, duration: 0.07, gain: 0.28 });
+  },
+  capture: (c, out) => {
+    noise(c, out, { duration: 0.055, gain: 0.7, frequency: 900, q: 0.7 });
+    tone(c, out, { type: 'triangle', from: 140, to: 70, duration: 0.11, gain: 0.35 });
+  },
+  check: (c, out) => {
+    tone(c, out, { type: 'sine', from: 880, to: 880, duration: 0.09, gain: 0.22, delay: 0.01 });
+    tone(c, out, { type: 'sine', from: 1175, to: 1175, duration: 0.11, gain: 0.2, delay: 0.09 });
+  },
+  checkmate: (c, out) => {
+    tone(c, out, { type: 'triangle', from: 660, to: 660, duration: 0.12, gain: 0.24, delay: 0.01 });
+    tone(c, out, { type: 'triangle', from: 523, to: 523, duration: 0.12, gain: 0.24, delay: 0.12 });
+    tone(c, out, { type: 'triangle', from: 392, to: 392, duration: 0.2, gain: 0.26, delay: 0.23 });
+  },
 };
 
 const playOnce = async (name: SoundName, volume: number): Promise<void> => {
@@ -120,14 +168,10 @@ const playOnce = async (name: SoundName, volume: number): Promise<void> => {
       return;
     }
   }
-  const buffer = await load(name);
-  if (!buffer) return;
-  const source = c.createBufferSource();
-  source.buffer = buffer;
-  const gain = c.createGain();
-  gain.gain.value = volume * VOLUME * soundVolume;
-  source.connect(gain).connect(c.destination);
-  source.start();
+  const master = c.createGain();
+  master.gain.value = Math.max(0, volume * VOLUME * soundVolume);
+  master.connect(c.destination);
+  synth[name](c, master);
 };
 
 const gate = createSoundGate((name, volume) => {

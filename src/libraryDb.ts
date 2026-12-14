@@ -335,6 +335,8 @@ export interface ExplorerQuery {
   onlineAccountKey?: string | null;
   onlineAccountKeys?: string[] | null;
   playerId?: string | null;
+  /** Substring player-name search (either side) when no player id is picked. */
+  search?: string | null;
   color?: 'white' | 'black' | 'either' | null;
   opponentPlayerId?: string | null;
   result?: string | null;
@@ -1175,6 +1177,7 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
           onlineAccountKey: input.onlineAccountKey ?? null,
           onlineAccountKeys: input.onlineAccountKeys ?? null,
           playerId: input.playerId ?? null,
+          search: input.search ?? null,
           color: input.color ?? null,
           opponentPlayerId: input.opponentPlayerId ?? null,
           result: input.result ?? null,

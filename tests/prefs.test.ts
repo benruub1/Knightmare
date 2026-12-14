@@ -54,7 +54,7 @@ test('every offered board texture exists in assets/board', () => {
 });
 
 test('piece sets have unique ids, a recorded licence and both colours', () => {
-  assert.ok(PIECE_SETS.length >= 20);
+  assert.ok(PIECE_SETS.length >= 16);
   assert.equal(new Set(PIECE_SETS.map(set => set.id)).size, PIECE_SETS.length);
   assert.ok(PIECE_SETS.some(set => set.id === DEFAULT_PIECE_SET));
   for (const set of PIECE_SETS) {
@@ -157,14 +157,14 @@ test('each preference persists under its own key and round-trips', () => {
   const prefs: AppPreferences = {
     ...DEFAULT_PREFERENCES,
     boardTheme: 'purple-diag',
-    pieceSet: 'staunty',
+    pieceSet: 'merida',
     coordinates: false,
     evalBar: false,
     soundVolume: 0.25,
   };
   savePreferences(store, prefs);
   assert.equal(store.map.get(LS_KEYS.boardTheme), 'purple-diag');
-  assert.equal(store.map.get(LS_KEYS.pieceSet), 'staunty');
+  assert.equal(store.map.get(LS_KEYS.pieceSet), 'merida');
   assert.equal(store.map.get(LS_KEYS.coordinates), 'false');
   assert.equal(store.map.get(LS_KEYS.evalBar), 'false');
   assert.equal(store.map.get(LS_KEYS.soundVolume), '0.25');

@@ -136,6 +136,7 @@ export function validGameDate(value: string, original = ''): boolean {
 export function gameFormDialog(
   defaults: GameSaveDefaults,
   tree: LibraryTree,
+  playerNames: readonly string[] = [],
 ): Promise<GameSaveValues | null> {
   return new Promise(resolve => {
     const { overlay, panel } = dialogShell();
@@ -153,6 +154,11 @@ export function gameFormDialog(
       placeholder: 'Optional',
       inputMode: 'numeric',
     });
+    const suggestions = playerSuggestions(panel, playerNames);
+    if (suggestions) {
+      whiteName.input.setAttribute('list', suggestions.id);
+      blackName.input.setAttribute('list', suggestions.id);
+    }
     const whiteGroup = pairField(whiteName, whiteElo);
     const blackGroup = pairField(blackName, blackElo);
 
@@ -280,6 +286,31 @@ function pairField(
   rating.field.classList.add('cm-field-pair__rating');
   wrapper.append(name.field, rating.field);
   return wrapper;
+}
+
+let suggestionSeq = 0;
+
+/**
+ * Known players as a native datalist. The name fields stay ordinary text
+ * inputs, so a brand-new player can still be typed freely; the shared list
+ * only offers the library's existing names while typing.
+ */
+function playerSuggestions(
+  panel: HTMLElement,
+  names: readonly string[],
+): HTMLDataListElement | null {
+  const unique = [...new Set(names.map(name => name.trim()).filter(Boolean))];
+  if (unique.length === 0) return null;
+  unique.sort((a, b) => a.localeCompare(b));
+  const list = document.createElement('datalist');
+  list.id = `save-game-players-${++suggestionSeq}`;
+  for (const name of unique) {
+    const option = document.createElement('option');
+    option.value = name;
+    list.append(option);
+  }
+  panel.append(list);
+  return list;
 }
 
 function field(

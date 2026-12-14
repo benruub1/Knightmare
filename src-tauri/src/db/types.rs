@@ -1030,6 +1030,9 @@ pub struct ExplorerQueryInput {
     pub online_account_key: Option<String>,
     pub online_account_keys: Option<Vec<String>>,
     pub player_id: Option<String>,
+    /// Substring over both sides' names (and linked player norms) when the
+    /// user types a player name without picking a specific player.
+    pub search: Option<String>,
     pub color: Option<String>,
     pub opponent_player_id: Option<String>,
     pub result: Option<String>,
@@ -1047,6 +1050,7 @@ impl ExplorerQueryInput {
         GameQueryInput {
             game_ids: self.game_ids.clone(),
             player_id: self.player_id.clone(),
+            search: self.search.clone(),
             color: self.color.clone(),
             opponent_player_id: self.opponent_player_id.clone(),
             result: self.result.clone(),
