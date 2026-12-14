@@ -235,6 +235,7 @@ test('the settings view offers the required sections, Board first', () => {
     'sound',
     'other',
     'support',
+    'acknowledgements',
   ]);
   assert.match(html, /<main class="settings" hidden aria-label="Settings">/);
   assert.match(html, /data-view="settings"/, 'reachable from the main navigation bar');

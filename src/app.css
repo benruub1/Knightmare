@@ -6026,6 +6026,24 @@ text.game-analysis__node--hover {
   text-decoration: none;
 }
 
+.settings__link {
+  color: var(--c-primary);
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+}
+
+.acknowledgements__list {
+  margin: 0 0 0.75rem;
+  padding-left: 1.15rem;
+  color: var(--c-font-dim);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.acknowledgements__list li + li {
+  margin-top: 0.25rem;
+}
+
 .settings__group {
   margin-top: 1.35rem;
   padding-top: 1.1rem;

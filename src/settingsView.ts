@@ -1,5 +1,6 @@
 // Settings view: a left-hand section menu (Board, Display, Gameplay, Sound,
-// Other, Support & Feedback) and the controls for the selected section. Board
+// Other, Support & Feedback, Acknowledgements) and the controls for the
+// selected section. Board
 // themes and piece sets are generated from the lila-derived catalogues in
 // prefs.ts, each with a live preview. Every control reports a preference patch;
 // main.ts persists it and repaints the board immediately.
@@ -80,7 +81,7 @@ export interface SettingsView {
   openTemplates: () => void;
 }
 
-const TAB_ORDER = ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other', 'support'] as const;
+const TAB_ORDER = ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other', 'support', 'acknowledgements'] as const;
 type TabId = (typeof TAB_ORDER)[number];
 
 /** Board and piece tiles are buttons with aria-pressed, so the selected one

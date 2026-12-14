@@ -55,7 +55,7 @@ test('the section menu offers Board first and Board is selected', () => {
   const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')];
   assert.deepEqual(
     tabs.map(tab => tab.dataset.settingsTab),
-    ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other', 'support'],
+    ['board', 'display', 'analysis', 'engines', 'gameplay', 'sound', 'other', 'support', 'acknowledgements'],
   );
   assert.equal(tabs[0]!.getAttribute('aria-selected'), 'true');
   assert.ok(tabs[0]!.classList.contains('active'));
@@ -127,7 +127,7 @@ test('arrow keys move between sections', () => {
 
   board.dispatchEvent(new document.defaultView!.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
   assert.equal(
-    root.querySelector('[data-settings-tab="support"]')!.getAttribute('aria-selected'),
+    root.querySelector('[data-settings-tab="acknowledgements"]')!.getAttribute('aria-selected'),
     'true',
   );
 });
@@ -135,11 +135,6 @@ test('arrow keys move between sections', () => {
 test('Support & Feedback links to the donation page and the issue tracker', () => {
   const { root } = setup();
   const tab = root.querySelector<HTMLButtonElement>('[data-settings-tab="support"]')!;
-  assert.equal(
-    [...root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')].at(-1),
-    tab,
-    'Support & Feedback is the last section',
-  );
   assert.ok(tab.querySelector('.settings__tab-icon'), 'the section carries an icon');
 
   const panel = root.querySelector<HTMLElement>('[data-settings-panel="support"]')!;
@@ -160,6 +155,50 @@ test('Support & Feedback links to the donation page and the issue tracker', () =
     [
       ['https://ko-fi.com/benruub', 'Support Knightmare'],
       ['https://github.com/benruub1/Knightmare/issues', 'Report an issue'],
+    ],
+  );
+  for (const link of links) {
+    assert.equal(link.target, '_blank');
+    assert.match(link.rel, /noopener/);
+  }
+});
+
+test('Acknowledgements credits the projects and links the third-party notices', () => {
+  const { root } = setup();
+  const tab = root.querySelector<HTMLButtonElement>('[data-settings-tab="acknowledgements"]')!;
+  assert.equal(
+    [...root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')].at(-1),
+    tab,
+    'Acknowledgements is the last section',
+  );
+
+  const panel = root.querySelector<HTMLElement>('[data-settings-panel="acknowledgements"]')!;
+  assert.equal(panel.hidden, true);
+  tab.click();
+  assert.equal(panel.hidden, false);
+
+  const text = panel.textContent?.replace(/\s+/g, ' ') ?? '';
+  assert.match(text, /Lichess/);
+  assert.match(text, /open-source code available/);
+  assert.match(text, /application layout and chessboard interactions/);
+  assert.match(text, /Chess\.com/);
+  assert.match(text, /API access to retrieve played games/);
+  assert.match(text, /OpeningTree/);
+  assert.match(text, /inspiration and a reference for understanding API handling methods/);
+  assert.match(text, /source license has not yet been selected/);
+  assert.match(text, /AGPL-3\.0-or-later/);
+  assert.match(text, /chessops is used for chess rules and PGN handling/);
+  assert.match(text, /Chessground is used for chessboard rendering and interactions/);
+
+  const links = [...panel.querySelectorAll<HTMLAnchorElement>('a[data-external-link]')];
+  assert.deepEqual(
+    links.map(link => link.href),
+    [
+      'https://lichess.org/',
+      'https://lichess.org/',
+      'https://www.chess.com/',
+      'https://openingtree.com/',
+      'https://github.com/benruub1/Knightmare/blob/main/THIRD_PARTY_NOTICES.md',
     ],
   );
   for (const link of links) {

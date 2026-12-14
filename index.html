@@ -656,6 +656,7 @@
             </svg>
             <span>Support &amp; Feedback</span>
           </button>
+          <button type="button" class="settings__tab" id="settings-tab-acknowledgements" role="tab" aria-selected="false" aria-controls="settings-panel-acknowledgements" data-settings-tab="acknowledgements" tabindex="-1">Acknowledgements</button>
         </nav>
       </aside>
       <div class="settings__content">
@@ -933,6 +934,55 @@
             <div class="support__actions">
               <a class="settings__button support__button" href="https://github.com/benruub1/Knightmare/issues" target="_blank" rel="noopener noreferrer" data-external-link>Report an issue</a>
             </div>
+          </section>
+        </section>
+
+        <section class="settings__panel" id="settings-panel-acknowledgements" role="tabpanel" aria-labelledby="settings-tab-acknowledgements" data-settings-panel="acknowledgements" hidden>
+          <h2 class="settings__panel-title">Acknowledgements</h2>
+          <p class="settings__panel-hint">Knightmare builds on the work of these projects and communities.</p>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">Lichess</h3>
+            <p class="settings__group-hint">
+              Thank you to <a class="settings__link" href="https://lichess.org" target="_blank" rel="noopener noreferrer" data-external-link>Lichess</a>
+              for making their open-source code available. Lichess code was used as a reference
+              for the application layout and chessboard interactions.
+            </p>
+          </section>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">Lichess &amp; Chess.com</h3>
+            <p class="settings__group-hint">
+              Thank you to <a class="settings__link" href="https://lichess.org" target="_blank" rel="noopener noreferrer" data-external-link>Lichess</a>
+              and <a class="settings__link" href="https://www.chess.com" target="_blank" rel="noopener noreferrer" data-external-link>Chess.com</a>
+              for providing API access to retrieve played games.
+            </p>
+          </section>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">OpeningTree</h3>
+            <p class="settings__group-hint">
+              Thank you to <a class="settings__link" href="https://openingtree.com/" target="_blank" rel="noopener noreferrer" data-external-link>OpeningTree</a>
+              for providing inspiration and a reference for understanding API handling methods.
+            </p>
+          </section>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">License &amp; Third-Party Notices</h3>
+            <p class="settings__group-hint">
+              Knightmare's own source license has not yet been selected and will be decided
+              before the first public distribution.
+            </p>
+            <ul class="acknowledgements__list">
+              <li>Reused Lichess lila code is licensed under AGPL-3.0-or-later.</li>
+              <li>chessops is used for chess rules and PGN handling.</li>
+              <li>Chessground is used for chessboard rendering and interactions.</li>
+            </ul>
+            <p class="settings__group-hint">
+              See
+              <a class="settings__link" href="https://github.com/benruub1/Knightmare/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer" data-external-link>THIRD_PARTY_NOTICES.md</a>
+              for the complete list of dependencies and their licenses.
+            </p>
           </section>
         </section>
       </div>
