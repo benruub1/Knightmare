@@ -117,34 +117,6 @@
       <a data-view="library" href="#">Positions</a>
     </nav>
     <main class="analyse">
-      <section class="study-bar" hidden aria-label="Study editor">
-          <div class="study-bar__head">
-            <button type="button" class="study-bar__back">← Studies</button>
-            <span class="study-bar__title"></span>
-            <span class="study-bar__type"></span>
-            <span class="study-bar__status" aria-live="polite"></span>
-          </div>
-          <details class="study-bar__more">
-            <summary>Starting positions &amp; marks</summary>
-            <div class="study-bar__positions">
-              <label class="study-bar__position-label">Starting position
-                <select class="study-bar__position-select" aria-label="Study starting position"></select>
-              </label>
-              <button type="button" class="study-bar__add" title="Capture the current board as a new starting position">+ Add current</button>
-              <button type="button" class="study-bar__rename">Rename</button>
-              <button type="button" class="study-bar__up" title="Move position up" aria-label="Move starting position up">↑</button>
-              <button type="button" class="study-bar__down" title="Move position down" aria-label="Move starting position down">↓</button>
-              <button type="button" class="study-bar__remove" title="Remove this starting position">Remove</button>
-            </div>
-            <div class="study-bar__marks">
-              <span class="study-bar__marks-label">Marks</span>
-              <span class="study-bar__palette" role="group"></span>
-              <span class="study-bar__shape-chips"></span>
-              <button type="button" class="study-bar__clear-marks">Clear marks</button>
-            </div>
-          </details>
-      </section>
-
       <div class="analyse__pages">
         <aside class="analyse__left" data-layout-column="left" aria-label="Library filters and moves">
           <section class="analyse__component" data-component="library" aria-label="Library">
@@ -264,7 +236,40 @@
           <section class="analyse__component" data-component="moveTree" aria-label="Move tree">
             <section class="analyse__moves-panel" aria-label="Move tree">
           <div class="analyse__moves-head">
-            <h2 class="analyse__moves-title">Move tree</h2>
+            <div class="analyse__moves-heading">
+              <h2 class="analyse__moves-title">Move tree</h2>
+              <div class="study-bar" hidden aria-label="Study editor">
+                <button type="button" class="study-bar__toggle" aria-expanded="false" aria-controls="study-bar-panel" title="Study options">
+                  <span class="study-bar__title"></span>
+                  <span class="study-bar__type"></span>
+                </button>
+                <div class="study-bar__panel" id="study-bar-panel" hidden>
+                  <div class="study-bar__head">
+                    <button type="button" class="study-bar__back">← Studies</button>
+                    <span class="study-bar__status" aria-live="polite"></span>
+                  </div>
+                  <details class="study-bar__more">
+                    <summary>Starting positions &amp; marks</summary>
+                    <div class="study-bar__positions">
+                      <label class="study-bar__position-label">Starting position
+                        <select class="study-bar__position-select" aria-label="Study starting position"></select>
+                      </label>
+                      <button type="button" class="study-bar__add" title="Capture the current board as a new starting position">+ Add current</button>
+                      <button type="button" class="study-bar__rename">Rename</button>
+                      <button type="button" class="study-bar__up" title="Move position up" aria-label="Move starting position up">↑</button>
+                      <button type="button" class="study-bar__down" title="Move position down" aria-label="Move starting position down">↓</button>
+                      <button type="button" class="study-bar__remove" title="Remove this starting position">Remove</button>
+                    </div>
+                    <div class="study-bar__marks">
+                      <span class="study-bar__marks-label">Marks</span>
+                      <span class="study-bar__palette" role="group"></span>
+                      <span class="study-bar__shape-chips"></span>
+                      <button type="button" class="study-bar__clear-marks">Clear marks</button>
+                    </div>
+                  </details>
+                </div>
+              </div>
+            </div>
             <button type="button" class="analyse__new-game" title="Start a new game at the starting position">New game</button>
           </div>
           <div class="analyse__moves"></div>

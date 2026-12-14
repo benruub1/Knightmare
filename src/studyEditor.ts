@@ -1,7 +1,8 @@
 // Study editing reuses the normal analysis board and move tree. A study is
 // one or more independent starting positions, each with its own complete
-// tree; this module owns the small bar that switches positions, saves the
-// current tree, edits metadata, and recolours/removes board marks.
+// tree; this module owns the move-tree header label and its popover panel,
+// which switch positions, save the current tree, edit metadata, and
+// recolour/remove board marks.
 import type { App } from './app';
 import { confirmDialog } from './dialogs';
 import {
@@ -66,6 +67,8 @@ export function initStudyEditor(
 ): StudyEditor {
   const titleEl = root.querySelector<HTMLElement>('.study-bar__title')!;
   const typeEl = root.querySelector<HTMLElement>('.study-bar__type')!;
+  const toggleEl = root.querySelector<HTMLButtonElement>('.study-bar__toggle')!;
+  const panelEl = root.querySelector<HTMLElement>('.study-bar__panel')!;
   const backEl = root.querySelector<HTMLButtonElement>('.study-bar__back')!;
   const selectEl = root.querySelector<HTMLSelectElement>('.study-bar__position-select')!;
   const addEl = root.querySelector<HTMLButtonElement>('.study-bar__add')!;
@@ -81,9 +84,17 @@ export function initStudyEditor(
   let study: StudyWithPositions | null = null;
   let currentId: string | null = null;
   let busy = false;
+  let panelOpen = false;
+
+  const setPanel = (open: boolean): void => {
+    panelOpen = open;
+    panelEl.hidden = !open;
+    toggleEl.setAttribute('aria-expanded', String(open));
+  };
 
   const showBar = (on: boolean): void => {
     root.hidden = !on;
+    if (!on) setPanel(false);
   };
 
   const labelOf = (position: StudyPosition, index: number): string =>
@@ -356,6 +367,14 @@ export function initStudyEditor(
     showBar(false);
   };
 
+  toggleEl.addEventListener('click', () => setPanel(!panelOpen));
+  root.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && panelOpen) setPanel(false);
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!panelOpen || !(event.target instanceof Node)) return;
+    if (!root.contains(event.target)) setPanel(false);
+  });
   backEl.addEventListener('click', () => void opts.onExit());
   selectEl.addEventListener('change', () => void selectPosition(selectEl.value));
   addEl.addEventListener('click', () => void addCurrent());

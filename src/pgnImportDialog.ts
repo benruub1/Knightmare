@@ -1,13 +1,15 @@
-// PGN import modal: file and provider only. The provider determines the game
-// classification; ordinary collections are never assigned during import.
+// PGN import modal: file and destination. The destination uses the same
+// provider/folder hierarchy as the library sidebar and the Save Game dialog,
+// so games can be filed directly into a folder instead of only a provider.
 
 import { dialogShell } from './dialogs';
-import { renderProviderPicker } from './providerPicker';
+import { renderFolderPicker } from './folderPicker';
 import type { LibraryTree } from './libraryDb';
 
 export interface PgnImportValues {
   file: File;
   providerId: string;
+  collectionId: string | null;
 }
 
 function field(label: string, control: HTMLElement): HTMLElement {
@@ -41,10 +43,10 @@ export function pgnImportDialog(tree: LibraryTree): Promise<PgnImportValues | nu
     fileRow.className = 'pgn-import__file-row';
     fileRow.append(browse, fileInput, fileInfo);
 
-    const providerTree = document.createElement('div');
-    providerTree.className = 'pgn-import__providers hierarchy-picker';
-    providerTree.dataset.field = 'provider';
-    const picker = renderProviderPicker(providerTree, tree);
+    const destinationTree = document.createElement('div');
+    destinationTree.className = 'pgn-import__destination hierarchy-picker folder-picker';
+    destinationTree.dataset.field = 'destination';
+    const picker = renderFolderPicker(destinationTree, tree);
 
     const actions = document.createElement('div');
     actions.className = 'cm-actions';
@@ -61,7 +63,7 @@ export function pgnImportDialog(tree: LibraryTree): Promise<PgnImportValues | nu
     importButton.disabled = true;
     actions.append(cancel, importButton);
 
-    panel.append(heading, field('PGN file', fileRow), field('Destination', providerTree), actions);
+    panel.append(heading, field('PGN file', fileRow), field('Destination', destinationTree), actions);
 
     let detach: () => void;
     const done = (value: PgnImportValues | null): void => {
@@ -87,9 +89,13 @@ export function pgnImportDialog(tree: LibraryTree): Promise<PgnImportValues | nu
     cancel.addEventListener('click', () => done(null));
     importButton.addEventListener('click', () => {
       const file = fileInput.files?.[0];
-      const providerId = picker.id();
-      if (!file || !providerId) return;
-      done({ file, providerId });
+      const selection = picker.value();
+      if (!file || !selection) return;
+      done({
+        file,
+        providerId: selection.providerId,
+        collectionId: selection.collectionIds[0] ?? null,
+      });
     });
   });
 }

@@ -1238,12 +1238,20 @@ body[data-eval-bar='off'] .eval-gauge {
 }
 
 .analyse__moves-head {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
   padding: 0 0.15rem;
+}
+
+.analyse__moves-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
 }
 
 .analyse__moves-title {
@@ -4889,22 +4897,55 @@ index {
 }
 
 /* ------------------------------------------------------------ study mode
-   Studies reuse the analysis grid; only this compact editor bar and the
-   library browser add new chrome. */
+   Studies reuse the analysis grid. The study name sits in the move-tree
+   header; its editor panel opens as a compact popover from that label. */
 .analyse[hidden],
 .studies[hidden],
-.study-bar[hidden] {
+.study-bar[hidden],
+.study-bar__panel[hidden] {
   display: none;
 }
 
 .study-bar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 0.82rem;
+}
+
+.study-bar__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0.1rem 0.2rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.study-bar__toggle:hover,
+.study-bar__toggle[aria-expanded='true'] {
+  background: #35322e;
+}
+
+.study-bar__panel {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  left: 0;
+  z-index: 40;
   box-sizing: border-box;
-  flex: none;
-  padding: 0.5rem 0.6rem;
+  width: min(24rem, calc(100vw - 2rem));
+  max-width: 100%;
+  padding: 0.55rem 0.6rem;
   border: 1px solid #3d3a36;
   border-left: 3px solid #86a666;
   border-radius: 6px;
   background: #2c2925;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
   font-size: 0.82rem;
 }
 
@@ -4944,9 +4985,12 @@ index {
 }
 
 .study-bar__title {
+  max-width: min(13rem, 40vw);
+  overflow: hidden;
   color: #fff;
   font-weight: 600;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .study-bar__type {
@@ -4960,10 +5004,11 @@ index {
 }
 
 .study-bar__status {
-  flex: 1 1 100%;
+  flex: 1 1 auto;
   min-height: 1.1em;
   color: var(--c-font-dim);
   font-size: 0.75rem;
+  text-align: right;
 }
 
 .study-bar__status--dirty {

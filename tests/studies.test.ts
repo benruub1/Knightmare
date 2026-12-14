@@ -397,6 +397,14 @@ test('study editor saves trees, switches positions, manages order, and edits mar
   });
   assert.equal(await editor.open('s1'), true);
   assert.equal(bar.hidden, false);
+  assert.equal(shell.querySelector('.analyse > .study-bar'), null, 'no study block above the pages');
+  assert.ok(bar.closest('.analyse__moves-head'), 'the study name lives in the move-tree header');
+  const panel = bar.querySelector<HTMLElement>('.study-bar__panel')!;
+  assert.equal(panel.hidden, true, 'the editor panel starts collapsed');
+  click(bar.querySelector('.study-bar__toggle')!);
+  assert.equal(panel.hidden, false);
+  click(bar.querySelector('.study-bar__toggle')!);
+  assert.equal(panel.hidden, true);
   assert.equal(app.node.fen, START);
 
   app.playUci('e2e4');

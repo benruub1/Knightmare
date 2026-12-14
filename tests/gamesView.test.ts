@@ -364,8 +364,8 @@ const harness = (backend = new GamesBackend()): Harness => {
 };
 
 interface ImportOptions {
-  /** Provider node key inside the single-select provider tree. */
-  providerNode?: string;
+  /** Destination node key inside the single-select folder tree. */
+  destinationNode?: string;
 }
 
 /** Drive the single Import PGN button through the modal. */
@@ -383,10 +383,10 @@ const pickFile = async (
   Object.defineProperty(fileInput, 'files', { value: files, configurable: true });
   fileInput.dispatchEvent(new win.Event('change', { bubbles: true }));
 
-  if (options.providerNode) {
+  if (options.destinationNode) {
     overlay
       .querySelector<HTMLButtonElement>(
-        `[data-field="provider"] [data-node-key="${options.providerNode}"]`,
+        `[data-field="destination"] [data-node-key="${options.destinationNode}"]`,
       )!
       .click();
   }
@@ -545,23 +545,46 @@ test('gamesView: tree refresh removes a deleted collection', async () => {
   h.shell.remove();
 });
 
-test('gamesView: PGN import sends exactly the selected provider and no collections', async () => {
+test('gamesView: PGN import sends the selected provider when no folder is chosen', async () => {
   const h = harness();
   await h.view.refresh();
   await pickFile(h, GAME_1, 'online.pgn', {
-    providerNode: 'provider:system-lichess',
+    destinationNode: 'provider:system-lichess',
   });
 
   const imported = h.backend.called('db_game_import').at(-1)!;
   assert.equal(imported.providerId, 'provider-system-lichess');
-  assert.equal(imported.collectionId, null, 'imports are not auto-assigned to a collection');
+  assert.equal(imported.collectionId, null, 'a provider destination has no collection');
   assert.equal(imported.classification, undefined, 'classification is derived from the provider');
   assert.equal(imported.provider, undefined, 'legacy platform hint is not sent');
   assert.equal(imported.collectionIds, undefined, 'no ordinary collection assignment');
   h.shell.remove();
 });
 
-test('gamesView: PGN import is one button with only file and provider in a modal', async () => {
+test('gamesView: PGN import files games into the selected folder', async () => {
+  const h = harness();
+  // The real backend scopes a folder to its provider; mirror that so the
+  // single destination selection carries both ids.
+  const online = h.backend.tree.roots.find(root => root.key === 'online')!;
+  const lichess = online.children.find(child => child.key === 'provider:system-lichess')!;
+  const folder = lichess.children.find(child => child.key === 'collection:c3')!;
+  folder.filter = {
+    ...folder.filter,
+    classification: 'online',
+    providerIds: ['provider-system-lichess'],
+  };
+  await h.view.refresh();
+  await pickFile(h, GAME_1, 'folder.pgn', {
+    destinationNode: 'collection:c3',
+  });
+
+  const imported = h.backend.called('db_game_import').at(-1)!;
+  assert.equal(imported.providerId, 'provider-system-lichess');
+  assert.equal(imported.collectionId, 'c3');
+  h.shell.remove();
+});
+
+test('gamesView: PGN import is one button with a folder hierarchy destination in a modal', async () => {
   const h = harness();
   await h.view.refresh();
   assert.equal(h.shell.querySelectorAll('.games__import-button').length, 1);
@@ -574,24 +597,32 @@ test('gamesView: PGN import is one button with only file and provider in a modal
   assert.ok(overlay.querySelector('input[type="file"]'));
   assert.equal(overlay.querySelector('[data-field="classification"]'), null);
   assert.equal(overlay.querySelector('[data-field="collections"]'), null);
-  const providerField = overlay.querySelector<HTMLElement>('[data-field="provider"]')!;
-  assert.ok(providerField);
-  assert.ok(providerField.querySelector('[data-node-key="provider:system-lichess"]'));
-  assert.ok(providerField.querySelector('[data-node-key="provider:system-chesscom"]'));
-  assert.ok(providerField.querySelector('[data-node-key="provider:otb-club"]'));
+  const destinationField = overlay.querySelector<HTMLElement>('[data-field="destination"]')!;
+  assert.ok(destinationField);
+  assert.ok(destinationField.querySelector('[data-node-key="provider:system-lichess"]'));
+  assert.ok(destinationField.querySelector('[data-node-key="provider:system-chesscom"]'));
+  assert.ok(destinationField.querySelector('[data-node-key="provider:otb-club"]'));
+  assert.ok(
+    destinationField.querySelector('[data-node-key="collection:c3"]'),
+    'folders are nested under their provider like the library tree',
+  );
+  assert.ok(
+    destinationField.querySelector('[data-node-key="collection:c4"]'),
+    'nested folders are shown in the hierarchy',
+  );
   assert.ok(overlay.querySelector('[data-action="import"]'));
   assert.ok(overlay.querySelector('[data-action="cancel"]'));
   overlay.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();
   h.shell.remove();
 });
 
-test('gamesView: provider selector allows exactly one provider', async () => {
+test('gamesView: destination selector allows exactly one folder or provider', async () => {
   const h = harness();
   await h.view.refresh();
   h.importButtonEl.click();
   const overlay = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
-  const field = overlay.querySelector<HTMLElement>('[data-field="provider"]')!;
-  field.querySelector<HTMLButtonElement>('[data-node-key="provider:system-lichess"]')!.click();
+  const field = overlay.querySelector<HTMLElement>('[data-field="destination"]')!;
+  field.querySelector<HTMLButtonElement>('[data-node-key="collection:c3"]')!.click();
   field.querySelector<HTMLButtonElement>('[data-node-key="provider:system-chesscom"]')!.click();
   const selected = [
     ...field.querySelectorAll<HTMLElement>('.hierarchy-picker__option[data-state="full"]'),

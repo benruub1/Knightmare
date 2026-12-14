@@ -861,6 +861,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         source: values.file.name,
         skipDuplicates: true,
         providerId: values.providerId,
+        collectionId: values.collectionId,
         api,
       });
       renderSummary(report, values.file.name);
