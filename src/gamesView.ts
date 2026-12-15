@@ -12,7 +12,7 @@ import { createCollectionDialog } from './collectionDialog';
 import { pgnImportDialog } from './pgnImportDialog';
 import { textExportDialog } from './transferDialogs';
 import { gameFormDialog } from './saveTree';
-import { bulkProviderDialog } from './bulkProviderDialog';
+import { bulkDestinationDialog } from './bulkDestinationDialog';
 import { folderDeleteDialog, formatGameCount } from './folderDeleteDialog';
 import { providerIdOf } from './providerPicker';
 import { moveProviderGamesFromPrompt, type MoveSource } from './moveGamesDialog';
@@ -936,7 +936,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   bulkDeleteBtn.addEventListener('click', () => void deleteSelected());
   bulkEditBtn.addEventListener('click', () => {
     if (selectedGames.size === 1) void editSelected();
-    else void editSelectedProviders();
+    else void editSelectedDestinations();
   });
   selectAllEl.addEventListener('click', () => void toggleSelectAll());
 
@@ -1002,13 +1002,17 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     }
   };
 
-  const editSelectedProviders = async (): Promise<void> => {
+  const editSelectedDestinations = async (): Promise<void> => {
     const ids = [...selectedGames];
     if (ids.length < 2) return;
     try {
-      const values = await bulkProviderDialog(tree, ids.length);
+      const values = await bulkDestinationDialog(tree, ids.length);
       if (!values) return;
-      const changed = await api.setGamesProvider(ids, values.providerId);
+      const changed = await api.setGamesDestination(
+        ids,
+        values.providerId,
+        values.collectionIds,
+      );
       selectedGames.clear();
       showInfo(`Moved ${changed} games to the chosen destination.`);
       await refresh();

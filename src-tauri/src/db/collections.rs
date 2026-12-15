@@ -1713,27 +1713,43 @@ pub fn delete_games(conn: &Connection, ids: &[String]) -> Result<i64, String> {
     Ok(deleted)
 }
 
-/// Move a set of games to one provider, deriving classification from it.
-pub fn set_games_provider(
+/// Move a set of games to one destination: the provider (which derives their
+/// classification) plus the folder memberships scoped below it. The folder
+/// list is authoritative, so moving to a bare provider clears memberships.
+pub fn set_games_destination(
     conn: &Connection,
     ids: &[String],
     provider_id: &str,
+    collection_ids: &[String],
 ) -> Result<i64, String> {
     let provider = providers::get(conn, provider_id)?;
+    for id in collection_ids {
+        get_collection(conn, id)?;
+        assert_folder_can_receive_games(conn, id)?;
+    }
     let tx = conn
         .unchecked_transaction()
-        .map_err(|e| format!("cannot start provider change: {e}"))?;
+        .map_err(|e| format!("cannot start destination change: {e}"))?;
     let mut changed = 0i64;
     for id in ids {
         changed += tx
             .execute(
-                "UPDATE games SET provider_id = ?2, classification = ?3 WHERE id = ?1",
-                params![id, provider_id, provider.classification],
+                "UPDATE games SET provider_id = ?2, classification = ?3, modified_at = ?4
+                 WHERE id = ?1",
+                params![id, provider_id, provider.classification, now_ms()],
             )
             .map_err(|e| e.to_string())? as i64;
+        set_game_collections(&tx, id, collection_ids)?;
+        // Memberships are authoritative once replaced; clear the legacy
+        // single-folder pointer so the game does not linger in both places.
+        tx.execute(
+            "UPDATE games SET collection_id = NULL WHERE id = ?1",
+            params![id],
+        )
+        .map_err(|e| e.to_string())?;
     }
     tx.commit()
-        .map_err(|e| format!("cannot commit provider change: {e}"))?;
+        .map_err(|e| format!("cannot commit destination change: {e}"))?;
     Ok(changed)
 }
 
@@ -2471,11 +2487,42 @@ mod tests {
         assert!(found.contains(&first.id) && found.contains(&second.id));
 
         let provider = providers::create(&conn, "Online personal", "online").unwrap();
-        assert_eq!(set_games_provider(&conn, &ids, &provider.id).unwrap(), 2);
+        // The provider must stay empty until its subfolder exists; creating a
+        // folder below a destination that already holds games is rejected.
+        let folder = create_collection_scoped(
+            &conn,
+            "Bulk destination",
+            None,
+            None,
+            None,
+            Some("online"),
+            Some(PROVIDER_LICHESS),
+            Some(&provider.id),
+        )
+        .unwrap();
+        assert_eq!(
+            set_games_destination(&conn, &ids, &provider.id, &[]).unwrap(),
+            2
+        );
         for id in &ids {
             let game = get_game(&conn, id).unwrap();
             assert_eq!(game.provider_id, provider.id);
             assert_eq!(game.classification, "online");
+            assert!(game.collection_ids.is_empty());
+        }
+
+        // A folder destination keeps the provider scope and replaces any
+        // previous memberships.
+        assert_eq!(
+            set_games_destination(&conn, &ids, &provider.id, std::slice::from_ref(&folder.id))
+                .unwrap(),
+            2
+        );
+        for id in &ids {
+            let game = get_game(&conn, id).unwrap();
+            assert_eq!(game.provider_id, provider.id);
+            assert_eq!(game.collection_ids, vec![folder.id.clone()]);
+            assert!(game.collection_id.is_none(), "legacy pointer is cleared");
         }
 
         assert_eq!(delete_games(&conn, &ids).unwrap(), 2);

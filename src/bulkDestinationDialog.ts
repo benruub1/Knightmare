@@ -1,22 +1,21 @@
 // Bulk edit modal: when several games are selected, the only editable field is
-// their provider (which also sets their classification). No other game data is
-// touched.
+// their destination. The picker mirrors the library folder hierarchy, so the
+// chosen provider and folder scope apply to every selected game and nothing
+// else about the games is touched.
 
 import { dialogShell } from './dialogs';
+import { renderFolderPicker, type FolderSelection } from './folderPicker';
 import type { LibraryTree } from './libraryDb';
-import { renderProviderPicker } from './providerPicker';
 
-export interface BulkProviderValues {
-  providerId: string;
-}
+export interface BulkDestinationValues extends FolderSelection {}
 
-export function bulkProviderDialog(
+export function bulkDestinationDialog(
   tree: LibraryTree,
   gameCount: number,
-): Promise<BulkProviderValues | null> {
+): Promise<BulkDestinationValues | null> {
   return new Promise(resolve => {
     const { overlay, panel } = dialogShell();
-    overlay.dataset.dialog = 'bulk-provider';
+    overlay.dataset.dialog = 'bulk-destination';
 
     const heading = document.createElement('p');
     heading.className = 'cm-dialog-title';
@@ -26,10 +25,10 @@ export function bulkProviderDialog(
     note.className = 'cm-dialog-note';
     note.textContent = `${gameCount} ${gameCount === 1 ? 'game' : 'games'} selected — only the destination changes.`;
 
-    const providerTree = document.createElement('div');
-    providerTree.className = 'hierarchy-picker';
-    providerTree.dataset.field = 'provider';
-    const picker = renderProviderPicker(providerTree, tree);
+    const destinationTree = document.createElement('div');
+    destinationTree.className = 'hierarchy-picker folder-picker';
+    destinationTree.dataset.field = 'destination';
+    const picker = renderFolderPicker(destinationTree, tree);
 
     const actions = document.createElement('div');
     actions.className = 'cm-actions';
@@ -41,11 +40,11 @@ export function bulkProviderDialog(
     const apply = document.createElement('button');
     apply.type = 'button';
     apply.className = 'cm-btn cm-btn--primary';
-    apply.dataset.action = 'apply-provider';
+    apply.dataset.action = 'apply-destination';
     apply.textContent = 'Change destination';
     actions.append(cancel, apply);
 
-    panel.append(heading, note, providerTree, actions);
+    panel.append(heading, note, destinationTree, actions);
 
     const detach = (() => {
       const onKey = (event: KeyboardEvent): void => {
@@ -54,15 +53,15 @@ export function bulkProviderDialog(
       document.addEventListener('keydown', onKey, true);
       return () => document.removeEventListener('keydown', onKey, true);
     })();
-    function done(value: BulkProviderValues | null): void {
+    function done(value: BulkDestinationValues | null): void {
       detach();
       overlay.remove();
       resolve(value);
     }
     cancel.addEventListener('click', () => done(null));
     apply.addEventListener('click', () => {
-      const providerId = picker.id();
-      if (providerId) done({ providerId });
+      const selection = picker.value();
+      if (selection) done(selection);
     });
   });
 }

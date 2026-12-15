@@ -1030,14 +1030,18 @@ pub fn db_game_delete_many(state: DbHandle, ids: Vec<String>) -> Result<i64, Str
     state.with(|conn| collections::delete_games(conn, &ids))
 }
 
-/// Change the provider (and therefore classification) of several games.
+/// Move several games to one destination: provider (which also derives their
+/// classification) plus the folder memberships selected in the library tree.
 #[tauri::command]
-pub fn db_game_set_provider(
+pub fn db_game_set_destination(
     state: DbHandle,
     ids: Vec<String>,
     provider_id: String,
+    collection_ids: Vec<String>,
 ) -> Result<i64, String> {
-    state.with(|conn| collections::set_games_provider(conn, &ids, &provider_id))
+    state.with(|conn| {
+        collections::set_games_destination(conn, &ids, &provider_id, &collection_ids)
+    })
 }
 
 /// Every game id matching a query, without pagination (used by Select All).

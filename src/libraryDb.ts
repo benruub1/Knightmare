@@ -884,8 +884,12 @@ export interface LibraryApi {
   ): Promise<Game>;
   deleteGame(id: string): Promise<void>;
   deleteGames(ids: string[]): Promise<number>;
-  /** Change provider (and classification) for several games at once. */
-  setGamesProvider(ids: string[], providerId: string): Promise<number>;
+  /** Move several games to one provider plus optional folder destination. */
+  setGamesDestination(
+    ids: string[],
+    providerId: string,
+    collectionIds: string[],
+  ): Promise<number>;
   /** All ids matching a game query, ignoring pagination. */
   queryGameIds(input?: GameQuery): Promise<string[]>;
   importGames(
@@ -1200,8 +1204,8 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
       }),
     deleteGame: id => inv<void>('db_game_delete', { id }),
     deleteGames: ids => inv<number>('db_game_delete_many', { ids }),
-    setGamesProvider: (ids, providerId) =>
-      inv<number>('db_game_set_provider', { ids, providerId }),
+    setGamesDestination: (ids, providerId, collectionIds) =>
+      inv<number>('db_game_set_destination', { ids, providerId, collectionIds }),
     queryGameIds: (input = {}) =>
       inv<string[]>('db_game_query_ids', {
         input: {

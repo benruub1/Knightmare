@@ -225,7 +225,7 @@ class GamesBackend {
           this.games = this.games.filter(game => game.id !== id);
         }
         return (args.ids as string[]).length;
-      case 'db_game_set_provider':
+      case 'db_game_set_destination':
         return (args.ids as string[]).length;
       case 'db_game_folder_delete':
         return { gamesMoved: 0, gamesDeleted: 0, foldersDeleted: 1, childrenPromoted: 0 };
@@ -838,7 +838,7 @@ test('gamesView: delete asks for confirmation with the selected count', async ()
   h.shell.remove();
 });
 
-test('gamesView: bulk edit only changes the provider for multiple games', async () => {
+test('gamesView: bulk edit moves games to a provider destination', async () => {
   const h = harness();
   h.backend.games = [row('g1'), row('g2')];
   await h.view.refresh();
@@ -848,15 +848,49 @@ test('gamesView: bulk edit only changes the provider for multiple games', async 
   h.bulkEditBtn.click();
   await tick();
   const overlay = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
-  assert.equal(overlay.dataset.dialog, 'bulk-provider');
+  assert.equal(overlay.dataset.dialog, 'bulk-destination');
   assert.match(overlay.textContent ?? '', /2 games selected/);
+  assert.ok(overlay.querySelector('[data-field="destination"]'), 'folder hierarchy destination');
   overlay.querySelector<HTMLElement>('[data-node-key="provider:system-lichess"]')!.click();
-  overlay.querySelector<HTMLButtonElement>('[data-action="apply-provider"]')!.click();
+  overlay.querySelector<HTMLButtonElement>('[data-action="apply-destination"]')!.click();
   await tick();
   await tick();
-  assert.deepEqual(h.backend.called('db_game_set_provider').at(-1), {
+  assert.deepEqual(h.backend.called('db_game_set_destination').at(-1), {
     ids: ['g1', 'g2'],
     providerId: 'provider-system-lichess',
+    collectionIds: [],
+  });
+  h.shell.remove();
+});
+
+test('gamesView: bulk edit files games into a folder destination', async () => {
+  const h = harness();
+  h.backend.games = [row('g1'), row('g2')];
+  // The real backend scopes a folder to its provider; mirror that so the
+  // single destination selection carries both ids.
+  const online = h.backend.tree.roots.find(root => root.key === 'online')!;
+  const lichess = online.children.find(child => child.key === 'provider:system-lichess')!;
+  const folder = lichess.children.find(child => child.key === 'collection:c3')!;
+  folder.filter = {
+    ...folder.filter,
+    classification: 'online',
+    providerIds: ['provider-system-lichess'],
+  };
+  await h.view.refresh();
+  const rows = [...h.rowsEl.querySelectorAll<HTMLElement>('.games__browse-row')];
+  rows[0].click();
+  rows[1].click();
+  h.bulkEditBtn.click();
+  await tick();
+  const overlay = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  overlay.querySelector<HTMLElement>('[data-node-key="collection:c3"]')!.click();
+  overlay.querySelector<HTMLButtonElement>('[data-action="apply-destination"]')!.click();
+  await tick();
+  await tick();
+  assert.deepEqual(h.backend.called('db_game_set_destination').at(-1), {
+    ids: ['g1', 'g2'],
+    providerId: 'provider-system-lichess',
+    collectionIds: ['c3'],
   });
   h.shell.remove();
 });

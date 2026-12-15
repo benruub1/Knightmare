@@ -618,10 +618,13 @@ fn dispatch_command(
         "db_game_delete_many" => {
             call!(args, db::db_game_delete_many, (db.clone(),), { ids: Vec<String> })
         }
-        "db_game_set_provider" => call!(args, db::db_game_set_provider, (db.clone(),), {
-            ids: Vec<String>,
-            provider_id: String,
-        }),
+        "db_game_set_destination" => {
+            call!(args, db::db_game_set_destination, (db.clone(),), {
+                ids: Vec<String>,
+                provider_id: String,
+                collection_ids: Vec<String>,
+            })
+        }
         "db_game_import" => call!(args, db::db_game_import, (db.clone(),), {
             games: Vec<db::GameInput>,
             #[serde(default)] collection_id: Option<String>,

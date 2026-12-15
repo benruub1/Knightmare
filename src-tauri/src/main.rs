@@ -133,7 +133,7 @@ fn main() {
             db::db_game_update,
             db::db_game_delete,
             db::db_game_delete_many,
-            db::db_game_set_provider,
+            db::db_game_set_destination,
             db::db_game_import,
             db::db_online_account_create,
             db::db_online_account_list,
