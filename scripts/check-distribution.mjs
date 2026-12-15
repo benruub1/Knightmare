@@ -303,6 +303,11 @@ check(
   'the main build workflow must build and upload a Linux .deb artifact',
 );
 check(
+  devWorkflow.includes('workflow_dispatch:') &&
+    !/\n\s*push:/.test(devWorkflow),
+  'the dev workflow must only run manually (workflow_dispatch), not on pushes',
+);
+check(
   devWorkflow.includes('linux-deb') &&
     devWorkflow.includes('--bundles deb') &&
     devWorkflow.includes('bundle/deb'),

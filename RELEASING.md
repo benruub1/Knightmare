@@ -18,8 +18,9 @@ GitHub Actions is the **only release-signing environment**.
   (it builds the stable application identity) and never publishes a release.
   The verifier rejects a build signed by the other channel's key.
 - The workflows do not run on `pull_request`, so fork pull requests cannot
-  access signing secrets. They run on pushes to this repository (`dev` and
-  `main`) and on Stable version tags.
+  access signing secrets. The main build workflow runs on pushes to `main`, the
+  Dev workflow runs only on manual `workflow_dispatch`, and the Stable workflow
+  runs on Stable version tags.
 - Private keys are never written to the workspace, committed, or uploaded as
   release assets. The verifier fails if the release directory contains
   anything other than the two installers, their `.sig` files and
@@ -146,9 +147,13 @@ Never reuse or move a published tag.
 
 ## Dev release procedure
 
-Dev releases are automatic and prerelease-only.
+Dev releases are manual and prerelease-only. Pushes to `dev` do not build or
+publish releases.
 
-1. Push to `dev` (or run the Dev workflow manually with `workflow_dispatch`).
+1. Run the Dev workflow manually with `workflow_dispatch`, for example:
+   ```sh
+   gh workflow run dev-release.yml --ref dev
+   ```
 2. The workflow computes `<base>-dev.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>`,
    builds MSI and NSIS, signs with the Dev key, verifies the signatures, and
    publishes a prerelease tagged `dev-<version>`.
@@ -316,8 +321,8 @@ vice versa. Do not treat one as proof of the other.
 
 - A Dev build cannot be published as Stable: the Stable workflow requires a
   stable SemVer tag reachable from `main` and only reads the Stable secrets.
-- A Stable build cannot be published as Dev: the Dev workflow only runs from
-  `dev` and only reads the Dev secrets.
+- A Stable build cannot be published as Dev: the Dev workflow only runs on
+  manual `workflow_dispatch` and only reads the Dev secrets.
 - A wrong-channel signature fails verification and stops publication.
 - A tampered artifact fails verification and stops publication.
 - Builds installed before the 2026-12-06 key replacement embed the previous

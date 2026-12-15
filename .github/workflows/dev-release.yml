@@ -1,9 +1,6 @@
 name: Knightmare Dev release
 
 on:
-  push:
-    branches:
-      - dev
   workflow_dispatch:
 
 permissions:

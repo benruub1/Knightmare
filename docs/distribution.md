@@ -253,8 +253,9 @@ passed explicitly.
   secret and the Dev workflow never reads a Stable secret. The main build
   workflow uses only the Stable secret because its artifacts have the stable
   identity.
-- The workflows run on pushes to this repository (`main`, `dev`) and on Stable
-  tags, not on `pull_request`, so fork pull requests cannot access the signing
+- The main build workflow runs on pushes to `main`, the Dev workflow runs only
+  on manual `workflow_dispatch`, and the Stable workflow runs on Stable tags.
+  None run on `pull_request`, so fork pull requests cannot access the signing
   secrets.
 - The private key is never written to the workspace or uploaded. The release
   directory is verified to contain only the installers, their `.sig` files and
@@ -295,8 +296,8 @@ non-prerelease Stable release.
 
 ### Dev workflow
 
-`.github/workflows/dev-release.yml` runs on every push to the `dev` branch
-and on manual `workflow_dispatch`.
+`.github/workflows/dev-release.yml` runs only on manual `workflow_dispatch`.
+Pushes to the `dev` branch do not build or publish Dev releases.
 
 1. Preflight checks the Dev signing secrets and the optional releases token.
 2. Runs `pnpm typecheck`, `pnpm test`, `pnpm check:distribution`,
