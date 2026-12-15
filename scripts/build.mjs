@@ -42,4 +42,6 @@ await cp('Knightmare_logo.png', 'dist/Knightmare_logo.png');
 // Board textures and piece sets (Settings → Board) are static files served
 // next to the app; the Tauri asset resolver embeds dist/ as-is.
 await cp('assets', 'dist/assets', { recursive: true });
+// Move/capture sample playback fetches these at runtime.
+await cp('sounds', 'dist/sounds', { recursive: true });
 // CSS (chessground themes + app.css) is bundled by esbuild into dist/app.css

@@ -1,18 +1,26 @@
-// Move/capture/check sounds, synthesised with WebAudio.
+// Move/capture/check sounds. Moves and captures play the bundled
+// `sounds/Chess_move.ogg` sample; check and checkmate remain short WebAudio
+// syntheses. Every sampled cue keeps a synth fallback, so a missing or
+// unplayable asset never leaves the board silent.
 //
 // The playback engine follows the shape of Lichess lila's UI sound module
 // (ui/site/src/sound.ts): one global 100ms gate with latest-call-wins trailing
 // playback, volume 0.7 as the base, SAN-driven layering (capture on 'x',
 // check/mate from '+'/'#'), and the AudioContext resumed inside the first user
-// gesture. Unlike lila, Knightmare ships no sampled audio: every cue is a
-// short additive/noise synthesis created at playback time, so the application
-// contains no third-party sound recordings and needs no audio assets at
-// runtime.
+// gesture.
 
 export type SoundName = 'move' | 'capture' | 'check' | 'checkmate';
 
 const VOLUME = 0.7; // lila's getVolume() default
 const THROTTLE_MS = 100;
+
+// Move and capture are deliberately distinct sound names even while they share
+// one sample, so capture can get its own recording without changing callers.
+const MOVE_SAMPLE = './sounds/Chess_move.ogg';
+const SAMPLES: Partial<Record<SoundName, string>> = {
+  move: MOVE_SAMPLE,
+  capture: MOVE_SAMPLE,
+};
 
 /** User preferences, read by every playback. Kept module-local so the engine
  *  (and its tests) stay synchronous; Settings → Sound updates them live. */
@@ -158,7 +166,35 @@ const synth: Record<SoundName, (c: AudioContext, output: AudioNode) => void> = {
   },
 };
 
+const sampleElements = new Map<string, HTMLAudioElement>();
+
+/** Play a bundled sample through an HTMLAudioElement. Each cue gets its own
+ *  clone so overlapping moves do not cut the previous one off. Returns false
+ *  when the asset cannot play, which falls through to the synth. */
+const playSample = async (url: string, volume: number): Promise<boolean> => {
+  if (typeof window === 'undefined') return false;
+  const AudioCtor = window.Audio;
+  if (!AudioCtor) return false;
+  let base = sampleElements.get(url);
+  if (!base) {
+    base = new AudioCtor(url);
+    base.preload = 'auto';
+    sampleElements.set(url, base);
+  }
+  const element = base.cloneNode(true) as HTMLAudioElement;
+  element.volume = Math.min(1, Math.max(0, volume));
+  try {
+    await element.play();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const playOnce = async (name: SoundName, volume: number): Promise<void> => {
+  const level = Math.max(0, volume * VOLUME * soundVolume);
+  const sample = SAMPLES[name];
+  if (sample && (await playSample(sample, level))) return;
   const c = audioCtx();
   if (!c) return;
   if (c.state === 'suspended') {
@@ -169,7 +205,7 @@ const playOnce = async (name: SoundName, volume: number): Promise<void> => {
     }
   }
   const master = c.createGain();
-  master.gain.value = Math.max(0, volume * VOLUME * soundVolume);
+  master.gain.value = level;
   master.connect(c.destination);
   synth[name](c, master);
 };
