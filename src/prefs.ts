@@ -13,6 +13,15 @@
 // style-only operation: no Chessground re-init, no game state touched.
 
 import { LS_KEYS, type KeyValueStore } from './settings';
+import {
+  DEFAULT_SOUND_VOLUME,
+  SOUND_NAMES,
+  defaultSoundVolumes,
+  emptyCustomSounds,
+  isSoundDataUrl,
+  type CustomSounds,
+  type SoundVolumes,
+} from './soundEvents';
 
 // ------------------------------------------------------------------ board
 
@@ -151,8 +160,12 @@ export interface AppPreferences {
   showLastMove: boolean;
   showCheck: boolean;
   soundEnabled: boolean;
-  /** 0..1, multiplied by the base sound volume. */
+  /** Master volume, 0..1, multiplied by each event's own volume. */
   soundVolume: number;
+  /** Per-event volume, 0..1, applied on top of the master volume. */
+  soundVolumes: SoundVolumes;
+  /** Per-event custom audio data URLs; '' plays the bundled/default cue. */
+  soundCustom: CustomSounds;
   fullscreen: boolean;
   reduceMotion: boolean;
   /** Restore the Game Analysis panel's open/closed state on launch. */
@@ -170,6 +183,8 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   showCheck: true,
   soundEnabled: true,
   soundVolume: 0.7,
+  soundVolumes: defaultSoundVolumes(),
+  soundCustom: emptyCustomSounds(),
   fullscreen: false,
   reduceMotion: false,
   rememberPanelOpen: true,
@@ -185,6 +200,48 @@ const readVolume = (raw: string | null, fallback: number): number => {
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.round(Math.min(1, Math.max(0, n)) * 100) / 100;
+};
+
+/** Read the per-event sound volume map. Missing, malformed or unknown values
+ *  fall back to the default; each accepted value keeps the master's 0..1
+ *  rounding rules. */
+const readSoundVolumes = (raw: string | null): SoundVolumes => {
+  const volumes = defaultSoundVolumes();
+  if (raw === null) return volumes;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return volumes;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return volumes;
+  const record = parsed as Record<string, unknown>;
+  for (const name of SOUND_NAMES) {
+    const value = record[name];
+    if (typeof value !== 'number' && typeof value !== 'string') continue;
+    volumes[name] = readVolume(String(value), DEFAULT_SOUND_VOLUME);
+  }
+  return volumes;
+};
+
+/** Read the per-event custom audio map. Anything that is not a persisted data
+ *  URL is ignored, so a tampered key can never point at an arbitrary URL. */
+const readCustomSounds = (raw: string | null): CustomSounds => {
+  const sounds = emptyCustomSounds();
+  if (raw === null) return sounds;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return sounds;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return sounds;
+  const record = parsed as Record<string, unknown>;
+  for (const name of SOUND_NAMES) {
+    const value = record[name];
+    if (isSoundDataUrl(value)) sounds[name] = value;
+  }
+  return sounds;
 };
 
 /** Load every preference, validated. Unknown theme/piece ids and malformed
@@ -206,6 +263,8 @@ export function loadPreferences(store: KeyValueStore): AppPreferences {
     showCheck: readBool(store.getItem(LS_KEYS.showCheck), DEFAULT_PREFERENCES.showCheck),
     soundEnabled: readBool(store.getItem(LS_KEYS.soundEnabled), DEFAULT_PREFERENCES.soundEnabled),
     soundVolume: readVolume(store.getItem(LS_KEYS.soundVolume), DEFAULT_PREFERENCES.soundVolume),
+    soundVolumes: readSoundVolumes(store.getItem(LS_KEYS.soundVolumes)),
+    soundCustom: readCustomSounds(store.getItem(LS_KEYS.soundCustom)),
     fullscreen: readBool(store.getItem(LS_KEYS.fullscreen), DEFAULT_PREFERENCES.fullscreen),
     reduceMotion: readBool(store.getItem(LS_KEYS.reduceMotion), DEFAULT_PREFERENCES.reduceMotion),
     rememberPanelOpen: readBool(
@@ -228,6 +287,8 @@ const KEY_OF: Record<keyof AppPreferences, string> = {
   showCheck: LS_KEYS.showCheck,
   soundEnabled: LS_KEYS.soundEnabled,
   soundVolume: LS_KEYS.soundVolume,
+  soundVolumes: LS_KEYS.soundVolumes,
+  soundCustom: LS_KEYS.soundCustom,
   fullscreen: LS_KEYS.fullscreen,
   reduceMotion: LS_KEYS.reduceMotion,
   rememberPanelOpen: LS_KEYS.rememberPanel,
@@ -239,7 +300,10 @@ export function savePreference<K extends keyof AppPreferences>(
   key: K,
   value: AppPreferences[K],
 ): void {
-  store.setItem(KEY_OF[key], String(value));
+  // Per-event maps are persisted as JSON; scalar preferences keep their
+  // plain string form so existing stored keys remain readable.
+  const raw = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
+  store.setItem(KEY_OF[key], raw);
 }
 
 /** Persist a whole preference set (used by Reset). */

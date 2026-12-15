@@ -23,6 +23,7 @@ import {
   type AppPreferences,
 } from '../src/prefs';
 import { LS_KEYS } from '../src/settings';
+import { defaultSoundVolumes, emptyCustomSounds } from '../src/soundEvents';
 
 const makeStore = (initial: Record<string, string> = {}) => {
   const map = new Map(Object.entries(initial));
@@ -119,6 +120,8 @@ test('stored preferences load when valid', () => {
     showCheck: false,
     soundEnabled: false,
     soundVolume: 0.35,
+    soundVolumes: defaultSoundVolumes(),
+    soundCustom: emptyCustomSounds(),
     fullscreen: true,
     reduceMotion: true,
     rememberPanelOpen: false,
@@ -150,6 +153,44 @@ test('volume is clamped to 0..1 and rounded to two decimals', () => {
   assert.equal(loadPreferences(makeStore({ [LS_KEYS.soundVolume]: '0.456' })).soundVolume, 0.46);
 });
 
+test('per-event volumes and custom cues load validated from JSON maps', () => {
+  const prefs = loadPreferences(
+    makeStore({
+      [LS_KEYS.soundVolumes]: JSON.stringify({
+        move: 0.2,
+        capture: '0.55',
+        check: 4,
+        castling: 'loud',
+        bogus: 0.5,
+      }),
+      [LS_KEYS.soundCustom]: JSON.stringify({
+        move: 'data:audio/ogg;base64,AAAA',
+        capture: 'https://example.com/sound.ogg',
+        check: 42,
+      }),
+    }),
+  );
+  assert.equal(prefs.soundVolumes.move, 0.2);
+  assert.equal(prefs.soundVolumes.capture, 0.55);
+  assert.equal(prefs.soundVolumes.check, 1, 'out-of-range volume falls back');
+  assert.equal(prefs.soundVolumes.castling, 1, 'malformed volume falls back');
+  assert.equal(prefs.soundVolumes.enPassant, 1, 'missing event keeps the default');
+  assert.equal(prefs.soundCustom.move, 'data:audio/ogg;base64,AAAA');
+  assert.equal(prefs.soundCustom.capture, '', 'non-data URLs are rejected');
+  assert.equal(prefs.soundCustom.check, '', 'non-string entries are rejected');
+});
+
+test('malformed sound maps fall back to their defaults', () => {
+  const prefs = loadPreferences(
+    makeStore({
+      [LS_KEYS.soundVolumes]: '{not json',
+      [LS_KEYS.soundCustom]: '[]',
+    }),
+  );
+  assert.deepEqual(prefs.soundVolumes, defaultSoundVolumes());
+  assert.deepEqual(prefs.soundCustom, emptyCustomSounds());
+});
+
 // -------------------------------------------------------------------- saves
 
 test('each preference persists under its own key and round-trips', () => {
@@ -176,6 +217,29 @@ test('savePreference writes a single key without touching the rest', () => {
   savePreference(store, 'rememberPanelOpen', false);
   assert.equal(store.map.get(LS_KEYS.rememberPanel), 'false');
   assert.equal(store.map.size, 1);
+});
+
+test('per-event sound maps persist as JSON and round-trip', () => {
+  const store = makeStore();
+  const prefs: AppPreferences = {
+    ...DEFAULT_PREFERENCES,
+    soundVolumes: { ...DEFAULT_PREFERENCES.soundVolumes, capture: 0.4 },
+    soundCustom: {
+      ...DEFAULT_PREFERENCES.soundCustom,
+      check: 'data:audio/mpeg;base64,AAAA',
+    },
+  };
+  savePreferences(store, prefs);
+  assert.equal(
+    JSON.parse(store.map.get(LS_KEYS.soundVolumes)!).capture,
+    0.4,
+    'the volume map is stored as JSON, not [object Object]',
+  );
+  assert.equal(
+    JSON.parse(store.map.get(LS_KEYS.soundCustom)!).check,
+    'data:audio/mpeg;base64,AAAA',
+  );
+  assert.deepEqual(loadPreferences(store), prefs);
 });
 
 // ---------------------------------------------------------------- applying

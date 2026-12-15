@@ -5974,12 +5974,6 @@ text.game-analysis__node--hover {
   margin-top: 0.35rem;
 }
 
-.settings__tab-icon {
-  flex: none;
-  width: 1.05rem;
-  height: 1.05rem;
-}
-
 .settings__tab:hover {
   background: #2e2b27;
   color: var(--c-font);
@@ -6026,30 +6020,8 @@ text.game-analysis__node--hover {
   line-height: 1.5;
 }
 
-/* Support & Feedback: a heart-handshake mark heads the panel, and the two
-   destinations (donation, issue tracker) are ordinary external links. */
-.support__header {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-  margin-bottom: 0.95rem;
-}
-
-.support__icon {
-  flex: none;
-  width: 2.5rem;
-  height: 2.5rem;
-  color: var(--c-primary);
-}
-
-.support__header .settings__panel-title {
-  margin-bottom: 0.2rem;
-}
-
-.support__header .settings__panel-hint {
-  margin-bottom: 0;
-}
-
+/* Support & Feedback: the two destinations (donation, issue tracker) are
+   ordinary external links. */
 .support__copy {
   margin: 0 0 0.75rem;
   color: var(--c-font-dim);
@@ -6209,6 +6181,83 @@ text.game-analysis__node--hover {
   color: var(--c-font-dim);
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+/* Sound events: one row per move event, each with its own recording, volume
+   and test action. Actions wrap under the slider on narrow screens. */
+.sound-events {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.sound-event {
+  padding: 0.6rem 0.7rem;
+  border: 1px solid #3d3a36;
+  border-radius: 6px;
+  background: #2c2925;
+}
+
+.sound-event__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.sound-event__name {
+  color: var(--c-font);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.sound-event__file {
+  flex: none;
+  color: var(--c-font-dim);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sound-event__controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.3rem 0.75rem;
+  align-items: center;
+}
+
+.sound-event__volume {
+  margin: 0.25rem 0 0;
+}
+
+.sound-event__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  justify-content: flex-end;
+  margin-top: 0.25rem;
+}
+
+.sound-event__status {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--c-font-dim);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.sound-event__status[data-state='error'] {
+  color: #e3b8b8;
+}
+
+@media (max-width: 560px) {
+  .sound-event__controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sound-event__actions {
+    justify-content: flex-start;
+  }
 }
 
 .settings__button {

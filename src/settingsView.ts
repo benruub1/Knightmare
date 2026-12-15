@@ -14,6 +14,13 @@ import {
 } from './prefs';
 import { canDeletePage, type AnalysisPage, type PageKind } from './layout/layoutModel';
 import { previewSound } from './sound';
+import {
+  MAX_CUSTOM_SOUND_BYTES,
+  SOUND_EVENTS,
+  SOUND_FILE_ACCEPT,
+  isSupportedSoundFile,
+  type SoundName,
+} from './soundEvents';
 import { confirmDialog } from './dialogs';
 import { initExternalLinks } from './externalLinks';
 import { CONFIGURED_ENGINE_PREFIX } from './settings';
@@ -229,6 +236,84 @@ const templateBadge = (doc: Document, text: string, kind: string): HTMLElement =
   return badge;
 };
 
+/** One Settings → Sound row per event: a name, the current source (Default or
+ *  Custom), a volume slider and Choose/Use default/Test actions. The file
+ *  input stays hidden; Choose opens it. */
+const renderSoundEvents = (container: HTMLElement): void => {
+  const doc = container.ownerDocument;
+  container.replaceChildren();
+  for (const event of SOUND_EVENTS) {
+    const row = doc.createElement('div');
+    row.className = 'sound-event';
+    row.dataset.soundEvent = event.name;
+
+    const head = doc.createElement('div');
+    head.className = 'sound-event__head';
+    const name = doc.createElement('span');
+    name.className = 'sound-event__name';
+    name.textContent = event.label;
+    const file = doc.createElement('span');
+    file.className = 'sound-event__file';
+    file.dataset.soundFileLabel = event.name;
+    file.textContent = 'Default';
+    head.append(name, file);
+
+    const controls = doc.createElement('div');
+    controls.className = 'sound-event__controls';
+
+    const volume = doc.createElement('label');
+    volume.className = 'settings__slider sound-event__volume';
+    const volumeText = doc.createElement('span');
+    volumeText.textContent = 'Volume';
+    const range = doc.createElement('input');
+    range.type = 'range';
+    range.min = '0';
+    range.max = '100';
+    range.step = '1';
+    range.dataset.soundVolume = event.name;
+    range.setAttribute('aria-label', `${event.label} volume`);
+    const output = doc.createElement('output');
+    output.className = 'settings__slider-value';
+    output.dataset.soundVolumeValue = event.name;
+    volume.append(volumeText, range, output);
+
+    const actions = doc.createElement('div');
+    actions.className = 'sound-event__actions';
+    const makeButton = (label: string, action: 'choose' | 'clear' | 'test'): HTMLButtonElement => {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'settings__button';
+      button.textContent = label;
+      if (action === 'choose') button.dataset.soundChoose = event.name;
+      else if (action === 'clear') {
+        button.dataset.soundClear = event.name;
+        button.hidden = true;
+      } else button.dataset.soundTest = event.name;
+      return button;
+    };
+    const fileInput = doc.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = SOUND_FILE_ACCEPT;
+    fileInput.hidden = true;
+    fileInput.dataset.soundFile = event.name;
+    actions.append(
+      makeButton('Choose file…', 'choose'),
+      makeButton('Use default', 'clear'),
+      makeButton('Test', 'test'),
+      fileInput,
+    );
+
+    const status = doc.createElement('p');
+    status.className = 'sound-event__status';
+    status.dataset.soundStatus = event.name;
+    status.setAttribute('aria-live', 'polite');
+
+    controls.append(volume, actions, status);
+    row.append(head, controls);
+    container.append(row);
+  }
+};
+
 export const initSettingsView = (
   root: HTMLElement,
   handlers: SettingsHandlers,
@@ -238,11 +323,17 @@ export const initSettingsView = (
   const pieceGrid = root.querySelector<HTMLElement>('[data-piece-sets]');
   const currentTheme = root.querySelector<HTMLElement>('[data-current-theme]');
   const currentPieces = root.querySelector<HTMLElement>('[data-current-pieces]');
-  if (!themeGrid || !pieceGrid) throw new Error('settings markup is incomplete');
+  const soundEvents = root.querySelector<HTMLElement>('[data-sound-events]');
+  if (!themeGrid || !pieceGrid || !soundEvents) throw new Error('settings markup is incomplete');
 
   renderBoardThemes(themeGrid, initial.boardTheme);
   renderPieceSets(pieceGrid, initial.pieceSet);
+  renderSoundEvents(soundEvents);
   initExternalLinks(root);
+
+  // The most recent preferences, used by the per-event handlers to build a
+  // new map without dropping the other entries.
+  let currentPrefs = initial;
 
   // --- tabs ------------------------------------------------------------
   const tabButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')];
@@ -305,8 +396,120 @@ export const initSettingsView = (
   const fullscreen = root.querySelector<HTMLInputElement>('[data-fullscreen]');
   fullscreen?.addEventListener('change', () => handlers.onFullscreen(fullscreen.checked));
 
-  root.querySelector<HTMLButtonElement>('[data-sound-preview]')?.addEventListener('click', () => {
-    previewSound('move');
+  // --- sound events ----------------------------------------------------
+  const soundStatus = (
+    name: SoundName,
+    message: string,
+    state: 'ok' | 'error' = 'ok',
+  ): void => {
+    const status = soundEvents.querySelector<HTMLElement>(`[data-sound-status="${name}"]`);
+    if (!status) return;
+    status.textContent = message;
+    if (state === 'error') status.dataset.state = 'error';
+    else delete status.dataset.state;
+  };
+
+  const applySoundPatch = (name: SoundName, patch: Partial<AppPreferences>): boolean => {
+    try {
+      handlers.onChange(patch);
+      // Keep the next event's map patch based on this one even when the
+      // host does not immediately push preferences back through update().
+      currentPrefs = { ...currentPrefs, ...patch };
+      return true;
+    } catch (error) {
+      const quota = error instanceof Error && /quota/i.test(error.name);
+      soundStatus(
+        name,
+        quota
+          ? 'Not enough local storage for this file. Remove another custom sound and try again.'
+          : error instanceof Error
+            ? error.message
+            : 'Could not save the sound.',
+        'error',
+      );
+      return false;
+    }
+  };
+
+  const readSoundFile = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () =>
+        reject(reader.error ?? new Error('Could not read the audio file.'));
+      reader.readAsDataURL(file);
+    });
+
+  soundEvents.addEventListener('click', event => {
+    const target = (event.target as Element | null)?.closest<HTMLElement>(
+      '[data-sound-choose],[data-sound-clear],[data-sound-test]',
+    );
+    if (!target) return;
+    const name = (target.dataset.soundChoose ??
+      target.dataset.soundClear ??
+      target.dataset.soundTest) as SoundName;
+    if (target.dataset.soundTest) {
+      previewSound(name);
+      return;
+    }
+    if (target.dataset.soundClear) {
+      if (applySoundPatch(name, { soundCustom: { ...currentPrefs.soundCustom, [name]: '' } })) {
+        soundStatus(name, 'Default sound restored.');
+      }
+      return;
+    }
+    soundEvents.querySelector<HTMLInputElement>(`[data-sound-file="${name}"]`)?.click();
+  });
+
+  soundEvents.addEventListener('input', event => {
+    const range = (event.target as Element | null)?.closest<HTMLInputElement>(
+      '[data-sound-volume]',
+    );
+    if (!range) return;
+    const name = range.dataset.soundVolume as SoundName;
+    applySoundPatch(name, {
+      soundVolumes: { ...currentPrefs.soundVolumes, [name]: Number(range.value) / 100 },
+    });
+  });
+
+  soundEvents.addEventListener('change', event => {
+    const input = (event.target as Element | null)?.closest<HTMLInputElement>(
+      '[data-sound-file]',
+    );
+    const file = input?.files?.[0];
+    if (!input || !file) return;
+    const name = input.dataset.soundFile as SoundName;
+    void (async () => {
+      if (!isSupportedSoundFile(file.name)) {
+        soundStatus(name, 'Choose an .ogg, .wav or .mp3 file.', 'error');
+        input.value = '';
+        return;
+      }
+      if (file.size > MAX_CUSTOM_SOUND_BYTES) {
+        soundStatus(name, 'Choose an audio file smaller than 1 MB.', 'error');
+        input.value = '';
+        return;
+      }
+      try {
+        const dataUrl = await readSoundFile(file);
+        if (!dataUrl.startsWith('data:')) throw new Error('Could not read the audio file.');
+        if (
+          applySoundPatch(name, {
+            soundCustom: { ...currentPrefs.soundCustom, [name]: dataUrl },
+          })
+        ) {
+          soundStatus(name, 'Custom sound saved.');
+        }
+      } catch (error) {
+        soundStatus(
+          name,
+          error instanceof Error ? error.message : 'Could not read the audio file.',
+          'error',
+        );
+      } finally {
+        input.value = '';
+      }
+    })();
   });
 
   root.querySelector<HTMLButtonElement>('[data-settings-reset]')?.addEventListener('click', () => {
@@ -798,6 +1001,7 @@ export const initSettingsView = (
 
   // --- state reflection ----------------------------------------------
   const update = (prefs: AppPreferences): void => {
+    currentPrefs = prefs;
     for (const button of themeGrid.querySelectorAll<HTMLButtonElement>('[data-theme]')) {
       button.setAttribute('aria-pressed', String(button.dataset.theme === prefs.boardTheme));
     }
@@ -816,6 +1020,26 @@ export const initSettingsView = (
       } else if (input.type === 'checkbox') {
         input.checked = Boolean(prefs[key]);
       }
+    }
+    for (const event of SOUND_EVENTS) {
+      const volume = prefs.soundVolumes[event.name] ?? 1;
+      const range = soundEvents.querySelector<HTMLInputElement>(
+        `[data-sound-volume="${event.name}"]`,
+      );
+      if (range) range.value = String(Math.round(volume * 100));
+      const output = soundEvents.querySelector<HTMLElement>(
+        `[data-sound-volume-value="${event.name}"]`,
+      );
+      if (output) output.textContent = `${Math.round(volume * 100)}%`;
+      const custom = Boolean(prefs.soundCustom[event.name]);
+      const clear = soundEvents.querySelector<HTMLButtonElement>(
+        `[data-sound-clear="${event.name}"]`,
+      );
+      if (clear) clear.hidden = !custom;
+      const label = soundEvents.querySelector<HTMLElement>(
+        `[data-sound-file-label="${event.name}"]`,
+      );
+      if (label) label.textContent = custom ? 'Custom' : 'Default';
     }
     if (fullscreen) fullscreen.checked = prefs.fullscreen;
   };

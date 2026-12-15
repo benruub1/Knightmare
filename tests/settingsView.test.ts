@@ -135,9 +135,10 @@ test('arrow keys move between sections', () => {
 test('Support & Feedback links to the donation page and the issue tracker', () => {
   const { root } = setup();
   const tab = root.querySelector<HTMLButtonElement>('[data-settings-tab="support"]')!;
-  assert.ok(tab.querySelector('.settings__tab-icon'), 'the section carries an icon');
+  assert.equal(tab.querySelector('svg'), null, 'the section carries no heart icon');
 
   const panel = root.querySelector<HTMLElement>('[data-settings-panel="support"]')!;
+  assert.equal(panel.querySelector('svg'), null, 'the panel carries no heart icon');
   assert.equal(panel.hidden, true);
   tab.click();
   assert.equal(panel.hidden, false);
@@ -217,7 +218,15 @@ test('checkbox and volume controls report preference changes', () => {
   volume.value = '25';
   volume.dispatchEvent(new root.ownerDocument.defaultView!.Event('input', { bubbles: true }));
 
-  assert.deepEqual(calls, [{ coordinates: false }, { soundVolume: 0.25 }]);
+  const capture = root.querySelector<HTMLInputElement>('[data-sound-volume="capture"]')!;
+  capture.value = '40';
+  capture.dispatchEvent(new root.ownerDocument.defaultView!.Event('input', { bubbles: true }));
+
+  assert.deepEqual(calls, [
+    { coordinates: false },
+    { soundVolume: 0.25 },
+    { soundVolumes: { ...DEFAULT_PREFERENCES.soundVolumes, capture: 0.4 } },
+  ]);
 });
 
 test('the full-screen switch, preview and reset buttons are wired', () => {
@@ -228,7 +237,18 @@ test('the full-screen switch, preview and reset buttons are wired', () => {
   fullscreen.dispatchEvent(new document.defaultView!.Event('change', { bubbles: true }));
   assert.deepEqual(ctx.fullscreenCalls, [true]);
 
-  assert.ok(root.querySelector('[data-sound-preview]'), 'sound preview button exists');
+  const rows = [...root.querySelectorAll<HTMLElement>('[data-sound-event]')];
+  assert.deepEqual(
+    rows.map(row => row.dataset.soundEvent),
+    ['move', 'capture', 'castling', 'enPassant', 'promotion', 'check', 'checkmate'],
+    'every configurable event has a row',
+  );
+  for (const row of rows) {
+    assert.ok(row.querySelector('[data-sound-choose]'), 'each event can choose a file');
+    assert.ok(row.querySelector('[data-sound-clear]'), 'each event can return to the default');
+    assert.ok(row.querySelector('[data-sound-test]'), 'each event can be tested');
+    assert.ok(row.querySelector('input[type="file"]'), 'each event has a file input');
+  }
   root.querySelector<HTMLButtonElement>('[data-settings-reset]')!.click();
   assert.equal(ctx.resets, 1);
 });
@@ -243,6 +263,11 @@ test('update() mirrors preferences back into every control', () => {
     evalBar: false,
     fullscreen: true,
     soundVolume: 0.25,
+    soundVolumes: { ...DEFAULT_PREFERENCES.soundVolumes, check: 0.3 },
+    soundCustom: {
+      ...DEFAULT_PREFERENCES.soundCustom,
+      move: 'data:audio/ogg;base64,AAAA',
+    },
   });
 
   const theme = root.querySelector<HTMLButtonElement>('.board-theme[data-theme="purple-diag"]')!;
@@ -260,6 +285,12 @@ test('update() mirrors preferences back into every control', () => {
   assert.equal(root.querySelector<HTMLInputElement>('[data-fullscreen]')!.checked, true);
   assert.equal(root.querySelector<HTMLInputElement>('[data-pref="soundVolume"]')!.value, '25');
   assert.equal(root.querySelector('[data-sound-volume-label]')!.textContent, '25%');
+  assert.equal(root.querySelector<HTMLInputElement>('[data-sound-volume="check"]')!.value, '30');
+  assert.equal(root.querySelector('[data-sound-volume-value="check"]')!.textContent, '30%');
+  assert.equal(root.querySelector('[data-sound-file-label="move"]')!.textContent, 'Custom');
+  assert.equal(root.querySelector<HTMLButtonElement>('[data-sound-clear="move"]')!.hidden, false);
+  assert.equal(root.querySelector('[data-sound-file-label="capture"]')!.textContent, 'Default');
+  assert.equal(root.querySelector<HTMLButtonElement>('[data-sound-clear="capture"]')!.hidden, true);
   assert.equal(root.querySelector('[data-current-theme]')!.textContent, 'Purple Diag');
   assert.equal(root.querySelector('[data-current-pieces]')!.textContent, 'Merida');
 });

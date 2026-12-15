@@ -211,6 +211,9 @@ export const LS_KEYS = {
   /** Sound preferences (Settings → Sound). */
   soundEnabled: 'sound.enabled',
   soundVolume: 'sound.volume',
+  /** Per-event volumes and custom audio data URLs, stored as JSON maps. */
+  soundVolumes: 'sound.volumes',
+  soundCustom: 'sound.custom',
   /** Display preferences (Settings → Display). */
   fullscreen: 'display.fullscreen',
   reduceMotion: 'display.reduce-motion',

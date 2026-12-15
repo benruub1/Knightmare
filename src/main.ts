@@ -184,7 +184,12 @@ if (IS_DEV) {
 // Preferences are loaded and painted before the board exists, so the very
 // first frame already uses the chosen theme, pieces and notation.
 let preferences: AppPreferences = loadPreferences(localStorage);
-setSoundPreferences(preferences.soundEnabled, preferences.soundVolume);
+setSoundPreferences({
+  enabled: preferences.soundEnabled,
+  masterVolume: preferences.soundVolume,
+  volumes: preferences.soundVolumes,
+  custom: preferences.soundCustom,
+});
 applyPreferences(preferences);
 
 // A browser cannot enter full-screen without a user gesture, so a stored
@@ -1160,7 +1165,11 @@ const redraw = (): void => {
     app.path.startsWith(lastPath) &&
     app.path.length === lastPath.length + app.node.id.length
   ) {
-    playMoveSound(app.node.san!);
+    playMoveSound({
+      san: app.node.san!,
+      uci: app.node.uci,
+      fenBefore: app.tree.parentNode(app.path).fen,
+    });
   }
   lastPath = app.path;
   // Auto-restart analysis on position change whenever the engine itself is
@@ -2227,7 +2236,12 @@ async function addSavedPositionToStudy(position: Position): Promise<void> {
 
 const syncPreferences = (): void => {
   applyPreferences(preferences);
-  setSoundPreferences(preferences.soundEnabled, preferences.soundVolume);
+  setSoundPreferences({
+    enabled: preferences.soundEnabled,
+    masterVolume: preferences.soundVolume,
+    volumes: preferences.soundVolumes,
+    custom: preferences.soundCustom,
+  });
   app.setBoardOptions(boardOptions(preferences));
   settingsView?.update(preferences);
 };
