@@ -186,6 +186,10 @@ check(
     buildScript.includes('TAURI_ENV_DEBUG'),
   'the frontend build must mark tauri dev bundles so the updater can skip them',
 );
+check(
+  buildScript.includes("cp('sounds'") && buildScript.includes("dist/sounds"),
+  'the frontend build must copy the sound samples into dist',
+);
 
 // Release workflows must keep their signing credentials isolated and must
 // verify the signed artifacts before publishing.
@@ -290,6 +294,25 @@ check(
   mainWorkflow.includes('scripts/main-version.mjs') &&
     mainWorkflow.includes('--version'),
   'the main build workflow must use a unique main version',
+);
+check(
+  mainWorkflow.includes('linux-deb') &&
+    mainWorkflow.includes('ubuntu-22.04') &&
+    mainWorkflow.includes('--bundles deb') &&
+    mainWorkflow.includes('bundle/deb'),
+  'the main build workflow must build and upload a Linux .deb artifact',
+);
+check(
+  devWorkflow.includes('linux-deb') &&
+    devWorkflow.includes('--bundles deb') &&
+    devWorkflow.includes('bundle/deb'),
+  'the dev workflow must build and attach a Linux .deb',
+);
+check(
+  prodWorkflow.includes('linux-deb') &&
+    prodWorkflow.includes('--bundles deb') &&
+    prodWorkflow.includes('bundle/deb'),
+  'the production workflow must build and attach a Linux .deb',
 );
 
 check(

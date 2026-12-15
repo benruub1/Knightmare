@@ -20,9 +20,10 @@ identity, version shape `1.2.3-main.<run>.<attempt>`, and the Stable signing
 key, but they are uploaded only as 30-day workflow artifacts. They never
 publish release metadata.
 
-Both channels ship MSI and NSIS installers on Windows. The Dev identifier is
-the stable identifier plus `.dev`, so the two share the existing company
-prefix without inventing a new one.
+Both channels ship MSI and NSIS installers on Windows, plus a Debian package
+(`.deb`) built by the Linux CI jobs. The Dev identifier is the stable
+identifier plus `.dev`, so the two share the existing company prefix without
+inventing a new one.
 
 The stable application keeps its production identifier, product name, data
 directory and versioning. The Dev application uses a different identifier,
@@ -85,6 +86,21 @@ release:
 
 These links always resolve to the newest non-prerelease Stable release. Dev
 and main branch builds never appear there.
+
+## Linux installation
+
+The Linux CI jobs also produce a Debian package. Install the `.deb` attached
+to a Stable or Dev release with the system package manager:
+
+```sh
+sudo apt install ./Knightmare_<version>_amd64.deb
+```
+
+Stable and Dev use different package identifiers and binary names
+(`knightmare` and `knightmare-dev`), so both can be installed side by side.
+Linux builds do not participate in the Tauri updater channel; install a newer
+`.deb` to upgrade. A main-branch `.deb` is available as a 30-day workflow
+artifact rather than a release asset.
 
 ## Versioning
 
@@ -212,7 +228,8 @@ Tauri writes bundles under `src-tauri/target/release/bundle/`:
     `Knightmare_<version>_x64_en-US.msi`.
   - Dev: `Knightmare Dev_<version>_x64-setup.exe`,
     `Knightmare Dev_<version>_x64_en-US.msi`.
-- Linux: `deb/*.deb` and `appimage/*.AppImage`.
+- Linux: `deb/*.deb` (the CI jobs build this target) and
+  `appimage/*.AppImage` when the local platform config includes it.
 - The signed update manifest is generated separately by
   `scripts/release-manifest.mjs` in CI. It renames the assets to
   `knightmare-setup.exe` / `knightmare.msi` and
@@ -224,10 +241,11 @@ because the manifest has no Linux entry.
 
 ## CI publishing
 
-The release workflows run on `windows-latest` and use the official Tauri
-updater signing flow. **GitHub Actions is the only release-signing
-environment.** Local `pnpm build:stable` / `pnpm build:dev` builds are unsigned
-unless `--sign` is passed explicitly.
+The Windows release jobs run on `windows-latest` and use the official Tauri
+updater signing flow. Separate Ubuntu jobs build the Linux `.deb` for the same
+version. **GitHub Actions is the only release-signing environment.** Local
+`pnpm build:stable` / `pnpm build:dev` builds are unsigned unless `--sign` is
+passed explicitly.
 
 - Each workflow maps its channel secret onto Tauri's standard
   `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
@@ -259,9 +277,13 @@ unless `--sign` is passed explicitly.
 5. Generates a **test-only** `latest.json` whose URLs point at a
    `main-<version>` tag that is never published, then verifies the MSI and NSIS
    signatures with `scripts/verify-signatures.mjs`.
-6. Uploads three workflow artifacts, retained for 30 days:
+6. A separate Ubuntu job builds the same main version with
+   `--bundles deb`, producing a Linux Debian package without updater
+   signatures.
+7. Uploads four workflow artifacts, retained for 30 days:
    - `Knightmare-<version>-<sha>-NSIS` (installer and `.sig`);
    - `Knightmare-<version>-<sha>-MSI` (installer and `.sig`);
+   - `Knightmare-<version>-<sha>-DEB` (Linux `.deb`);
    - `Knightmare-<version>-<sha>-updater` (`latest.json` and `.sig` files).
 
 The workflow has `contents: read` and no release commands. A main push can
@@ -287,7 +309,8 @@ and on manual `workflow_dispatch`.
    Stable public key must reject them, a tampered copy must be rejected, and
    the release directory must contain no unexpected files.
 7. Publishes a prerelease tagged `dev-<version>` containing the MSI and NSIS
-   installers and the manifest.
+   installers and the manifest, then a Linux job builds the matching `.deb`
+   with `--bundles deb` and attaches it to the same prerelease.
 8. Creates the rolling `dev` release if needed and uploads the newest
    `latest.json` to it with `--clobber`.
 
@@ -297,9 +320,9 @@ Because it is a fixed URL, the newest Dev build is always served from the
 rolling `dev` release. The versioned prerelease keeps the history and the
 installers.
 
-Both channels ship NSIS and MSI. The Dev MSI uses the numeric
-`<major>.<minor>.<run>.<attempt>` WiX version derived at build time while the
-app version remains a SemVer prerelease.
+Both channels ship NSIS and MSI on Windows and a `.deb` on Linux. The Dev MSI
+uses the numeric `<major>.<minor>.<run>.<attempt>` WiX version derived at build
+time while the app version remains a SemVer prerelease.
 
 ### Production workflow
 
@@ -322,6 +345,8 @@ app version remains a SemVer prerelease.
    the release directory must contain no unexpected files.
 10. Publishes the stable release `v<version>` with the installers and
     `latest.json`, and marks it as the latest release.
+11. A separate Ubuntu job builds the matching `.deb` with `--bundles deb` and
+    attaches it to the same stable release.
 
 The stable endpoint is
 `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`.

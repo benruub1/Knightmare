@@ -173,3 +173,73 @@ jobs:
               --notes "Stable pointer to the newest development build. Do not install manually."
           fi
           gh release upload dev release/latest.json --repo "$UPDATE_REPO" --clobber
+
+  linux-deb:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libxdo-dev \
+            patchelf \
+            file
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.14.0
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Compute development version
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(node scripts/dev-version.mjs)
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Development version: $VERSION"
+
+      - name: Build Linux .deb
+        env:
+          KNIGHTMARE_CHANNEL: dev
+          KNIGHTMARE_UPDATE_REPO: ${{ env.UPDATE_REPO }}
+        run: >-
+          node scripts/build-channel.mjs dev
+          --version "${{ steps.version.outputs.VERSION }}"
+          --no-restore
+          --bundles deb
+
+      - name: Attach Debian package to prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          gh release upload "dev-$VERSION" \
+            src-tauri/target/release/bundle/deb/*.deb \
+            --repo "$UPDATE_REPO" \
+            --clobber

@@ -19,7 +19,7 @@ const requestedChannel = args[0];
 const channel = requestedChannel === 'stable' ? 'prod' : requestedChannel;
 if (channel !== 'dev' && channel !== 'main' && channel !== 'prod') {
   console.error(
-    'usage: node scripts/build-channel.mjs <dev|main|stable|prod> [--version <version>] [--sign] [--no-restore] [--update-repo <owner/repo>]',
+    'usage: node scripts/build-channel.mjs <dev|main|stable|prod> [--version <version>] [--sign] [--no-restore] [--update-repo <owner/repo>] [--bundles <list>]',
   );
   process.exit(2);
 }
@@ -33,6 +33,9 @@ const flag = name => args.includes(name);
 const explicitVersion = option('--version');
 const restore = !flag('--no-restore');
 const updateRepo = option('--update-repo') ?? process.env.KNIGHTMARE_UPDATE_REPO;
+// Optional bundle override for platform CI jobs, e.g. `--bundles deb` on
+// Linux so the job builds only the requested installer format.
+const bundles = option('--bundles');
 
 // Tauri's updater CLI only reads the standard signing variables. Map the
 // channel-specific names used by CI onto them, without ever printing the key
@@ -196,6 +199,7 @@ try {
     tauriArgs.push('-c', 'src-tauri/tauri.dev.conf.json');
   }
   tauriArgs.push('-c', buildConfigFile);
+  if (bundles) tauriArgs.push('--bundles', bundles);
 
   const result = spawnSync('pnpm', tauriArgs, {
     stdio: 'inherit',

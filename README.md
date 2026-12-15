@@ -66,6 +66,9 @@ The installer does not require administrator rights, Git, pnpm, Rust, or a
 terminal. Knightmare checks for updates automatically and notifies you when a
 new version is available.
 
+On Linux, download the matching `.deb` from the same release and install it
+with `sudo apt install ./Knightmare_<version>_amd64.deb`.
+
 The optional development channel, **Knightmare Dev**, installs alongside
 Stable with its own Start Menu shortcut and its own data directory.
 
