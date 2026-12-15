@@ -187,7 +187,7 @@ check(
   'the frontend build must mark tauri dev bundles so the updater can skip them',
 );
 check(
-  buildScript.includes("cp('sounds'") && buildScript.includes("dist/sounds"),
+  buildScript.includes("cp('sound'") && buildScript.includes("dist/sound"),
   'the frontend build must copy the sound samples into dist',
 );
 

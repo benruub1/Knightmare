@@ -1,4 +1,4 @@
-// Pure pieces of the sound engine: the SAN-driven layering rule and the
+// Pure pieces of the sound engine: the SAN-driven move/capture cue and the
 // global gate (lila's throttle(100, play): immediate first call, single
 // latest-call-wins trailing call while the delay runs).
 import assert from 'node:assert/strict';
@@ -6,13 +6,13 @@ import { test } from 'node:test';
 
 import { createSoundGate, soundsForSan, type SoundName } from '../src/sound';
 
-test('soundsForSan follows the lila rule (capture on x, mate/check layered)', () => {
+test('soundsForSan chooses move or capture and ignores check/mate suffixes', () => {
   assert.deepEqual(soundsForSan('e4'), ['move']);
   assert.deepEqual(soundsForSan('exd5'), ['capture']);
-  assert.deepEqual(soundsForSan('Qh5+'), ['move', 'check']);
-  assert.deepEqual(soundsForSan('Bxf7+'), ['capture', 'check']);
-  assert.deepEqual(soundsForSan('Qxf7#'), ['capture', 'checkmate']);
-  assert.deepEqual(soundsForSan('Nf3#'), ['move', 'checkmate']);
+  assert.deepEqual(soundsForSan('Qh5+'), ['move']);
+  assert.deepEqual(soundsForSan('Bxf7+'), ['capture']);
+  assert.deepEqual(soundsForSan('Qxf7#'), ['capture']);
+  assert.deepEqual(soundsForSan('Nf3#'), ['move']);
 });
 
 test('gate: first call fires immediately, later calls collapse to one trailing latest', () => {
@@ -27,7 +27,7 @@ test('gate: first call fires immediately, later calls collapse to one trailing l
   now = 20;
   gate('capture');
   now = 50;
-  gate('check', 0.5);
+  gate('move', 0.5);
   assert.deepEqual(played, [['move', 1]]);
 
   // trailing fires at the end of the delay window (80ms remaining when the
@@ -37,7 +37,7 @@ test('gate: first call fires immediately, later calls collapse to one trailing l
     setTimeout(() => {
       assert.deepEqual(played, [
         ['move', 1],
-        ['check', 0.5],
+        ['move', 0.5],
       ]);
 
       // after the window has fully elapsed a fresh call fires immediately

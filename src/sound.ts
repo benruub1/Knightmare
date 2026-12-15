@@ -1,22 +1,21 @@
-// Move/capture/check sounds. Moves and captures play the bundled
-// `sounds/Chess_move.ogg` sample; check and checkmate remain short WebAudio
-// syntheses. Every sampled cue keeps a synth fallback, so a missing or
-// unplayable asset never leaves the board silent.
+// Move/capture sounds. Both play the bundled `sound/Chess_move.ogg` sample;
+// checks and mates use the same cue instead of adding their own. Every sampled
+// cue keeps a synth fallback, so a missing or unplayable asset never leaves the
+// board silent.
 //
 // The playback engine follows the shape of Lichess lila's UI sound module
 // (ui/site/src/sound.ts): one global 100ms gate with latest-call-wins trailing
-// playback, volume 0.7 as the base, SAN-driven layering (capture on 'x',
-// check/mate from '+'/'#'), and the AudioContext resumed inside the first user
-// gesture.
+// playback, volume 0.7 as the base, capture detected from 'x' in the SAN, and
+// the AudioContext resumed inside the first user gesture.
 
-export type SoundName = 'move' | 'capture' | 'check' | 'checkmate';
+export type SoundName = 'move' | 'capture';
 
 const VOLUME = 0.7; // lila's getVolume() default
 const THROTTLE_MS = 100;
 
 // Move and capture are deliberately distinct sound names even while they share
 // one sample, so capture can get its own recording without changing callers.
-const MOVE_SAMPLE = './sounds/Chess_move.ogg';
+const MOVE_SAMPLE = './sound/Chess_move.ogg';
 const SAMPLES: Partial<Record<SoundName, string>> = {
   move: MOVE_SAMPLE,
   capture: MOVE_SAMPLE,
@@ -33,13 +32,10 @@ export const setSoundPreferences = (enabled: boolean, volume: number): void => {
   soundVolume = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
 };
 
-// lila's move(): capture on 'x' layered with check/mate from the SAN suffix.
-export const soundsForSan = (san: string): SoundName[] => {
-  const names: SoundName[] = [san.includes('x') ? 'capture' : 'move'];
-  if (san.includes('#')) names.push('checkmate');
-  else if (san.includes('+')) names.push('check');
-  return names;
-};
+// A capture is detected from 'x'; checks and mates reuse the same cue.
+export const soundsForSan = (san: string): SoundName[] => [
+  san.includes('x') ? 'capture' : 'move',
+];
 
 // lila's throttle(delay, play): the first request fires immediately; any
 // request while the delay is running collapses into a single trailing call
@@ -154,15 +150,6 @@ const synth: Record<SoundName, (c: AudioContext, output: AudioNode) => void> = {
   capture: (c, out) => {
     noise(c, out, { duration: 0.055, gain: 0.7, frequency: 900, q: 0.7 });
     tone(c, out, { type: 'triangle', from: 140, to: 70, duration: 0.11, gain: 0.35 });
-  },
-  check: (c, out) => {
-    tone(c, out, { type: 'sine', from: 880, to: 880, duration: 0.09, gain: 0.22, delay: 0.01 });
-    tone(c, out, { type: 'sine', from: 1175, to: 1175, duration: 0.11, gain: 0.2, delay: 0.09 });
-  },
-  checkmate: (c, out) => {
-    tone(c, out, { type: 'triangle', from: 660, to: 660, duration: 0.12, gain: 0.24, delay: 0.01 });
-    tone(c, out, { type: 'triangle', from: 523, to: 523, duration: 0.12, gain: 0.24, delay: 0.12 });
-    tone(c, out, { type: 'triangle', from: 392, to: 392, duration: 0.2, gain: 0.26, delay: 0.23 });
   },
 };
 
