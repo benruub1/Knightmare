@@ -303,13 +303,32 @@ pub fn update(conn: &Connection, input: &EngineConfigUpdate) -> Result<EngineCon
 }
 
 /// Remove a configuration. The executable is never touched.
+/// Engine profiles of configured engines carry this prefix on their
+/// `engine_id` (the frontend's engine namespace).
+const CONFIGURED_PROFILE_PREFIX: &str = "configured:";
+
+/// Remove a configured engine. Its saved analyses go with it: once the engine
+/// is gone they can never be selected again, and keeping them would only leave
+/// orphaned datasets behind. Other engines' analyses are untouched.
 pub fn delete(conn: &Connection, id: &str) -> Result<(), String> {
-    let changed = conn
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start engine delete: {e}"))?;
+    tx.execute(
+        "DELETE FROM analysis_datasets
+          WHERE engine_profile_id IN
+                (SELECT id FROM engine_profiles WHERE engine_id = ?1)",
+        params![format!("{CONFIGURED_PROFILE_PREFIX}{id}")],
+    )
+    .map_err(|e| e.to_string())?;
+    let changed = tx
         .execute("DELETE FROM engines WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     if changed == 0 {
         return Err(format!("engine not found: {id}"));
     }
+    tx.commit()
+        .map_err(|e| format!("cannot commit engine delete: {e}"))?;
     Ok(())
 }
 
@@ -493,6 +512,83 @@ mod tests {
         assert!(create(&conn, &input("Broken", &failing))
             .unwrap_err()
             .contains("unknown"));
+    }
+
+    #[test]
+    fn removing_an_engine_removes_only_its_own_analyses() {
+        let conn = open_test_db();
+        let dir = temp_dir("remove-analyses");
+        let gone = create(
+            &conn,
+            &input("Gone", &fake_engine(&dir, "gone", Some("GoneFish"), Some("1"))),
+        )
+        .unwrap();
+        let kept = create(
+            &conn,
+            &input("Kept", &fake_engine(&dir, "kept", Some("KeptFish"), Some("1"))),
+        )
+        .unwrap();
+        let profile = |engine_id: &str, tag: &str, fp: u8| -> String {
+            conn.query_row(
+                "INSERT INTO engine_profiles
+                   (id, engine_id, engine_name, engine_version, engine_type,
+                    executable_ref, options_json, fingerprint, metadata_json,
+                    availability_status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, '1', 'stockfish', '/tmp/x', '{}', ?4, '{}',
+                         'available', 1, 1)
+                 RETURNING id",
+                params![format!("ep_{tag}"), engine_id, tag, format!("{fp:02x}").repeat(32)],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let gone_profile = profile(&format!("configured:{}", gone.id), "gone", 1);
+        let kept_profile = profile(&format!("configured:{}", kept.id), "kept", 2);
+        let game = crate::db::collections::create_game(
+            &conn,
+            None,
+            &crate::db::types::GameInput {
+                white_id: None,
+                black_id: None,
+                white_name: None,
+                black_name: None,
+                white_elo: None,
+                black_elo: None,
+                result: None,
+                date: None,
+                event: None,
+                site: None,
+                round: None,
+                comments: None,
+                pgn: "[Event \"x\"]\n\n*".into(),
+            },
+        )
+        .unwrap();
+        let dataset = |profile_id: &str, tag: &str| {
+            conn.execute(
+                "INSERT INTO analysis_datasets
+                   (id, game_id, engine_profile_id, policy_name, policy_json,
+                    configuration_key, dedupe_key, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'custom', '{}', ?1, ?1, 1, 1)",
+                params![format!("ad_{tag}"), game.id, profile_id],
+            )
+            .unwrap();
+        };
+        dataset(&gone_profile, "gone");
+        dataset(&kept_profile, "kept");
+
+        delete(&conn, &gone.id).unwrap();
+
+        let remaining: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM analysis_datasets ORDER BY id")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(remaining, vec!["ad_kept"], "only the removed engine's analysis goes");
     }
 
     #[test]

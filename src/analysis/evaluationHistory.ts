@@ -5,7 +5,6 @@
 // acceptance flags.
 
 import type { AnalysisPolicy } from './analysisPolicy';
-import { checkpointSatisfiesPolicy } from './checkpointPolicy';
 import type { EvaluationCheckpoint } from './positionEvaluationRepository';
 import type { GraphEvaluationState } from '../gameAnalysis';
 
@@ -191,16 +190,15 @@ export class UnifiedEvaluationHistory {
 
   state(
     positionKey: string,
-    policy: AnalysisPolicy,
+    _policy: AnalysisPolicy,
     engineProfileId?: string,
   ): GraphEvaluationState {
     if (this.isRunning(positionKey, engineProfileId)) return 'running';
     const checkpoint = this.visible(positionKey, engineProfileId);
     if (!checkpoint) return 'missing';
-    if (checkpoint.searchCompleted && checkpointSatisfiesPolicy(policy, checkpoint)) {
-      return 'accepted';
-    }
-    return 'provisional';
+    // A completed evaluation is accepted at whatever depth it reached; there
+    // is no minimum-depth requirement for using it.
+    return checkpoint.searchCompleted ? 'accepted' : 'provisional';
   }
 
   states(

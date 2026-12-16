@@ -464,9 +464,9 @@ export class GameAnalysisOrchestrator {
             pv: result.pv,
             searchCompleted: true,
           });
-          const sufficient =
-            checkpoint.isAccepted &&
-            checkpointSatisfiesPolicy(request.policy, checkpoint);
+          // No sufficiency threshold: any completed evaluation with a depth
+          // is valid. Interrupted searches keep their distinct acceptance.
+          const sufficient = checkpoint.isAccepted && checkpoint.searchCompleted;
           if (sufficient) accepted.set(position.positionKey, checkpoint);
           else failed += 1;
           analysed += 1;
@@ -538,23 +538,10 @@ export class GameAnalysisOrchestrator {
     }
 
     const derived = reportDerived();
-    if (accepted.size < total) {
-      const errorText = `only ${accepted.size}/${total} positions have sufficient accepted evaluations`;
-      current = await finishStatus('failed');
-      await this.deps.events.emit({
-        ...base,
-        kind: 'analysis-failed',
-        completed: accepted.size,
-        total,
-        error: errorText,
-      });
-      return {
-        ...this.result('failed', current, derived, accepted.size, total, reused, analysed, failed, startedAt),
-        error: errorText,
-      };
-    }
-
-    current = await finishStatus('completed');
+    // Partial coverage is a valid result. The dataset status records it, the
+    // run itself completed and its evaluations stay usable.
+    if (accepted.size >= total) current = await finishStatus('completed');
+    else if (current.status === 'running') current = await finishStatus('partially-analysed');
     await this.deps.events.emit({
       ...base,
       kind: 'analysis-completed',

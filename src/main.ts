@@ -559,8 +559,10 @@ const loadSavedHistory = async (): Promise<void> => {
   const request = ++savedHistorySeq;
   if (!app) return;
   if (!currentGameId) {
+    analysisChoices = [];
     selectedAnalysisId = undefined;
     displayAnalysisProfile = undefined;
+    refreshAnalysisOptions();
     return;
   }
   const gameId = currentGameId;
@@ -657,20 +659,25 @@ const loadSavedHistory = async (): Promise<void> => {
 
     currentHistory.clearPersisted();
     for (const analysis of latestByProfile.values()) {
-      const loaded = await occurrenceAnalysisRepository.loadSelected(analysis.id);
-      if (stale()) return;
-      if (
-        !loaded.revision ||
-        !sameRevision(
-          { startFen: loaded.revision.startFen, moves: loaded.revision.moves },
-          revision,
-        )
-      ) {
-        continue;
+      // One unreadable dataset must not hide every other engine's graph.
+      try {
+        const loaded = await occurrenceAnalysisRepository.loadSelected(analysis.id);
+        if (stale()) return;
+        if (
+          !loaded.revision ||
+          !sameRevision(
+            { startFen: loaded.revision.startFen, moves: loaded.revision.moves },
+            revision,
+          )
+        ) {
+          continue;
+        }
+        const working = workingCheckpointsFromSelected(loaded, gameId);
+        currentHistory.mergePersisted(working.map(toEvaluationCheckpoint));
+        workingAnalysis.replacePersisted(revisionKey, analysis.engineProfileId, working);
+      } catch (error) {
+        console.warn('Could not load stored analysis', analysis.id, error);
       }
-      const working = workingCheckpointsFromSelected(loaded, gameId);
-      currentHistory.mergePersisted(working.map(toEvaluationCheckpoint));
-      workingAnalysis.replacePersisted(revisionKey, analysis.engineProfileId, working);
     }
     selectedAnalysisId = wanted?.id ?? null;
     displayAnalysisProfile = wanted
@@ -2368,10 +2375,15 @@ const analysisOptionLabel = (analysis: AnalysisDataset): string => {
   return `${engine} · ${analysisPolicyLabel(analysis.policy)}`;
 };
 
-/** Fill the displayed-analysis selector. Identical labels stay distinguishable. */
+/** Fill the displayed-analysis selector. Only analyses whose engine is still
+ *  configured are offered; identical labels stay distinguishable. */
 const refreshAnalysisOptions = (): void => {
   const seen = new Map<string, number>();
-  const options: SavedAnalysisOption[] = analysisChoices.map(analysis => {
+  const configured = (analysis: AnalysisDataset): boolean => {
+    const engineId = profileForAnalysis(analysis.engineProfileId).engineId;
+    return ENGINE_REGISTRY.some(def => def.id === engineId);
+  };
+  const options: SavedAnalysisOption[] = analysisChoices.filter(configured).map(analysis => {
     const base = analysisOptionLabel(analysis);
     const count = (seen.get(base) ?? 0) + 1;
     seen.set(base, count);
@@ -2532,8 +2544,35 @@ const registerBuiltinWorkingProfile = async (
   if (!isBuiltinEngineProfileId(builtinId)) return undefined;
   const engineId = builtinId.slice(BUILTIN_PROFILE_PREFIX.length);
   const def = ENGINE_REGISTRY.find(item => item.id === engineId);
-  if (!def || engine.getState().settings.engineId !== def.id) return undefined;
-  return ensurePersistentProfile();
+  if (!def) return undefined;
+  // A registered profile of that engine already owns the identity.
+  const existing = profiles.find(item => item.engineId === def.id);
+  if (existing) return existing;
+  const settings = engine.getState().settings;
+  let registered: EngineProfile | undefined;
+  if (settings.engineId === def.id) {
+    // The engine in the process can be registered from its live identity.
+    registered = await ensurePersistentProfile();
+  } else {
+    // Another engine is running now: register from the configured metadata
+    // so a multi-profile save still has a real owner for every analysis.
+    try {
+      registered = await engineProfileRepository.register({
+        engineId: def.id,
+        engineName: def.label,
+        engineVersion: def.detectedVersion ?? null,
+        engineType: def.engineType,
+        executableRef: def.executablePath ?? '',
+        options: { threads: String(settings.threads), hash: String(settings.hashMb) },
+        metadata: { builtin: true },
+      });
+    } catch (error) {
+      console.warn('Could not register the analysis engine profile', def.id, error);
+      return undefined;
+    }
+  }
+  if (registered && !profiles.some(item => item.id === registered.id)) profiles.push(registered);
+  return registered;
 };
 
 /** Remap pending built-in results to their registered identity before saving.
@@ -2657,6 +2696,9 @@ const saveGameFromTree = async (): Promise<void> => {
   }
   const saved = await occurrenceAnalysisRepository.save(input);
   currentGameId = saved.game.id;
+  // The tree and its analyses are now stored: the saved state is the new
+  // baseline, so closing or starting a new game no longer warns.
+  app.dirty = false;
   for (const analysis of saved.analyses) {
     if (!analysisChoices.some(item => item.id === analysis.id)) analysisChoices.push(analysis);
   }

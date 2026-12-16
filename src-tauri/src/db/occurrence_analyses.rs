@@ -1214,6 +1214,18 @@ mod tests {
             .filter(|c| c.is_latest)
             .count();
         assert_eq!((sf_total, lc_total), (1, 1), "results never mix");
+
+        // Reopening restores each profile's evaluations, depths and coverage.
+        let sf = load_selected_analysis(&conn, &first.analyses[0].id).unwrap();
+        let lc = load_selected_analysis(&conn, &second.analyses[0].id).unwrap();
+        assert_eq!(sf.checkpoints[0].ply, 0);
+        assert_eq!(sf.checkpoints[0].depth, 20);
+        assert_eq!(sf.checkpoints[0].cp, Some(10));
+        assert_eq!(lc.checkpoints[0].ply, 1);
+        assert_eq!(lc.checkpoints[0].depth, 15);
+        assert_eq!(lc.checkpoints[0].cp, Some(-50));
+        assert_eq!(sf.checkpoints.len(), 1, "partial coverage stays partial");
+        assert_eq!(lc.checkpoints.len(), 1);
     }
 
     #[test]

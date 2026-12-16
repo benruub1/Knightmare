@@ -275,11 +275,12 @@ export const initGameAnalysisView = (
   let hoveredMarker: Element | undefined;
   let seq = 0;
 
-  /** Name of the engine or stored analysis the display below belongs to. */
+  /** Name of the engine profile or stored analysis the display below belongs
+   *  to. Always names the profile, never just the engine type. */
   const renderAnalysisLabel = (text: string): void => {
     if (!engineLabelEl) return;
-    engineLabelEl.textContent = text;
-    engineLabelEl.title = text;
+    engineLabelEl.textContent = text ? `Analysis: ${text}` : '';
+    engineLabelEl.title = engineLabelEl.textContent;
   };
 
   const renderEngineLabel = (engineId: string): void => {

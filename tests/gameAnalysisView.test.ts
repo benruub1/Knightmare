@@ -549,8 +549,8 @@ test('the engine profile label sits between Live and Analyze', () => {
     assert.equal(selector.nextElementSibling?.className, 'game-analysis__analyze');
     assert.equal(label.nextElementSibling, selector, 'the selector sits between Live and Analyze');
     view.setEngineId('configured:engine-b');
-    assert.equal(label.textContent, 'Lc0');
-    assert.equal(label.title, 'Lc0');
+    assert.equal(label.textContent, 'Analysis: Lc0');
+    assert.equal(label.title, 'Analysis: Lc0');
   } finally {
     setConfiguredEngines([]);
   }
@@ -585,7 +585,11 @@ test('the analysis selector lists stored analyses and reports the choice', () =>
     'same-engine analyses stay individually distinguishable',
   );
   assert.equal(select.value, 'analysis-b');
-  assert.equal(label.textContent, 'Leela Chess Zero · 4 s', 'the label names the displayed profile');
+  assert.equal(
+    label.textContent,
+    'Analysis: Leela Chess Zero · 4 s',
+    'the label names the displayed profile',
+  );
 
   select.value = 'analysis-a';
   select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));

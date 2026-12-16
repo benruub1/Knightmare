@@ -149,10 +149,21 @@ test('graph states distinguish accepted, provisional, running, and missing', () 
   const quick = policyFor('quick');
   const standard = policyFor('standard');
   history.mergePersisted([checkpoint('accepted', 14)]);
-  history.mergePersisted([checkpoint('provisional', 14)]);
+  history.recordProvisional(
+    checkpoint('provisional', 18, {
+      searchCompleted: false,
+      acceptance: 'interrupted',
+      isAccepted: false,
+    }),
+  );
   history.setRunning('provisional', true);
   history.setRunning('running', true);
   assert.equal(history.state('accepted', quick), 'accepted');
+  assert.equal(
+    history.state('accepted', standard),
+    'accepted',
+    'no minimum-depth sufficiency gate',
+  );
   assert.equal(history.state('provisional', standard), 'running');
   history.setRunning('provisional', false);
   assert.equal(history.state('provisional', standard), 'provisional');
