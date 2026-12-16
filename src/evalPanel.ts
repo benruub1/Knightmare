@@ -62,6 +62,13 @@ export const npsText = (nodes: number, millis: number): string => {
     : `${Math.round(knps)} kn/s`;
 };
 
+/** Group digits so a total node count stays readable once it reaches
+ *  millions ("12,345,678"). */
+export const nodeTotalText = (nodes: number): string => {
+  if (!Number.isFinite(nodes) || nodes <= 0) return '';
+  return String(Math.round(nodes)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+};
+
 const MAX_PV_MOVES = 16;
 
 // lila's stepwiseScroll treats tiny pixel deltas as macOS trackpad jitter;
@@ -143,9 +150,9 @@ export class EvalPanel {
   private metaEl!: HTMLElement;
   private depthEl!: HTMLElement;
   private nodesEl!: HTMLElement;
-  private movesEl!: HTMLElement;
-  /** Settings → Engines: append the root-move count after the node rate. */
-  private showEvalMoves = false;
+  private nodeTotalEl!: HTMLElement;
+  /** Settings → Engines: append the total node count after the node rate. */
+  private showEvalNodes = false;
   private progressEl!: HTMLElement;
   private retryEl!: HTMLButtonElement;
   private gearEl!: HTMLButtonElement;
@@ -335,9 +342,10 @@ export class EvalPanel {
     if (this.lastState) this.renderPvs(this.lastState);
   }
 
-  /** Settings → Engines: show the engine's evaluated root-move count. */
-  setShowEvaluatedMoves(show: boolean): void {
-    this.showEvalMoves = show;
+  /** Settings → Engines: show the total number of evaluated positions
+   *  (nodes) after the node rate. */
+  setShowEvaluatedNodes(show: boolean): void {
+    this.showEvalNodes = show;
     if (this.lastState) this.update(this.lastState, this.orientation);
   }
 
@@ -408,9 +416,9 @@ export class EvalPanel {
     this.depthEl.className = 'ceval__depth';
     this.nodesEl = this.doc.createElement('span');
     this.nodesEl.className = 'ceval__nodes';
-    this.movesEl = this.doc.createElement('span');
-    this.movesEl.className = 'ceval__moves';
-    statsRow.append(this.depthEl, this.nodesEl, this.movesEl, progress);
+    this.nodeTotalEl = this.doc.createElement('span');
+    this.nodeTotalEl.className = 'ceval__node-total';
+    statsRow.append(this.depthEl, this.nodesEl, this.nodeTotalEl, progress);
 
     bar.append(mainRow, statsRow);
     host.append(bar);
@@ -740,18 +748,10 @@ export class EvalPanel {
     const evalNow = on && hasEngine ? state.eval : undefined;
     this.depthEl.textContent = evalNow ? `Depth ${evalNow.depth}` : '';
     this.nodesEl.textContent = evalNow ? npsText(evalNow.nodes, evalNow.millis) : '';
-    // Optional move count, after the node rate (Settings → Engines). The
-    // engine's own progress is only reported late by Stockfish, so the root
-    // move total is shown on its own until progress arrives.
-    const evaluated = evalNow?.moves ?? 0;
-    const total = evalNow?.totalMoves ?? 0;
-    this.movesEl.textContent =
-      evalNow && this.showEvalMoves
-        ? evaluated > 0 && total > 0
-          ? `Moves ${evaluated}/${total}`
-          : total > 0
-            ? `Moves ${total}`
-            : ''
+    // Optional total node count, after the node rate (Settings → Engines).
+    this.nodeTotalEl.textContent =
+      evalNow && this.showEvalNodes && evalNow.nodes > 0
+        ? `Nodes ${nodeTotalText(evalNow.nodes)}`
         : '';
 
     const pct =

@@ -187,15 +187,6 @@ pub enum EngineEvent {
         bestmove: Option<String>,
         ponder: Option<String>,
     },
-    /// Root-move progress from a scoreless `info ... currmovenumber N` line.
-    /// Engines print it while iterating the root moves, before a PV exists.
-    #[serde(rename_all = "camelCase")]
-    RootMoves {
-        gen: u64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        fen: Option<String>,
-        moves: u32,
-    },
     #[serde(rename_all = "camelCase")]
     Error {
         gen: u64,
@@ -243,8 +234,6 @@ pub enum ParsedLine {
         value: String,
     },
     Info(InfoLine),
-    /// A scoreless progress line: the number of root moves searched so far.
-    RootMoves { currmovenumber: u32 },
     InfoString(String),
     Bestmove {
         bestmove: Option<String>,
@@ -303,7 +292,6 @@ fn parse_info(rest: &str) -> Option<ParsedLine> {
     let mut nodes = 0u64;
     let mut millis = 0u64;
     let mut score = None;
-    let mut currmovenumber = None;
     let mut pv: Vec<String> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -322,10 +310,6 @@ fn parse_info(rest: &str) -> Option<ParsedLine> {
             }
             "time" if i + 1 < tokens.len() => {
                 millis = tokens[i + 1].parse().unwrap_or(0);
-                i += 2;
-            }
-            "currmovenumber" if i + 1 < tokens.len() => {
-                currmovenumber = tokens[i + 1].parse().ok();
                 i += 2;
             }
             "score" if i + 2 < tokens.len() => {
@@ -348,12 +332,6 @@ fn parse_info(rest: &str) -> Option<ParsedLine> {
             }
             _ => i += 1,
         }
-    }
-    // Root-move progress lines carry no score and no PV. They are the only
-    // source for the "evaluated moves" figure, so surface them separately
-    // instead of dropping them with the other scoreless noise.
-    if score.is_none() {
-        return currmovenumber.map(|currmovenumber| ParsedLine::RootMoves { currmovenumber });
     }
     Some(ParsedLine::Info(InfoLine {
         depth: depth?,
@@ -1478,16 +1456,6 @@ fn reader_loop(shared: Arc<EngineShared>, stdout: ChildStdout, epoch: u64) {
                     }
                 }
             }
-            Some(ParsedLine::RootMoves { currmovenumber }) => {
-                let Some(token) = shared.active_token() else {
-                    continue;
-                };
-                shared.emit(EngineEvent::RootMoves {
-                    gen: token.gen,
-                    fen: Some(token.fen),
-                    moves: currmovenumber,
-                });
-            }
             Some(ParsedLine::InfoString(text)) => {
                 shared.debug(&format!("<< info string {text}"));
                 if text.to_lowercase().contains("error") {
@@ -2216,14 +2184,12 @@ mod tests {
     }
 
     #[test]
-    fn keeps_scoreless_info_only_for_root_move_progress() {
-        // currmove lines carry no score: only the move counter is useful.
+    fn skips_scoreless_info_and_defaults_multipv() {
+        // currmove lines carry no score and must be dropped entirely
         assert_eq!(
-            parse_line("info depth 5 seldepth 8 currmove e2e4 currmovenumber 3"),
-            Some(ParsedLine::RootMoves { currmovenumber: 3 })
+            parse_line("info depth 5 seldepth 8 currmove e2e4 currmovenumber 1"),
+            None
         );
-        // Other scoreless lines stay noise.
-        assert_eq!(parse_line("info depth 5 seldepth 8 nodes 40"), None);
         assert_eq!(
             parse_line("info depth 4 score cp 13 nodes 100 time 1 pv e2e4"),
             Some(ParsedLine::Info(InfoLine {

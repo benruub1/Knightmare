@@ -184,7 +184,7 @@ export const LS_KEYS = {
    *  toggle state, kept across re-renders and app restarts. */
   expandedLines: 'ceval.expanded-lines',
   /** Append the evaluated root-move count to the engine info bar. */
-  showEvalMoves: 'ceval.show-evaluated-moves',
+  showEvalNodes: 'ceval.show-evaluated-nodes',
   /** Pre-split "Lines" key; migrated to `lines` when that one is absent. */
   legacyMultipv: 'ceval.multipv',
   /** Explicitly registered analysis profile selected for M5/M6. */

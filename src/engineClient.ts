@@ -29,12 +29,6 @@ export interface EvalSnapshot {
   nodes: number;
   millis: number;
   pvs: PvLine[]; // multipv order, index 0 = best
-  /** Root moves the engine has reached so far (`currmovenumber`). Modern
-   *  Stockfish only prints it after 10M nodes per thread, so it is often
-   *  absent; `totalMoves` is always known instead. */
-  moves?: number;
-  /** Legal root moves in the searched position. */
-  totalMoves?: number;
 }
 
 export type EngineStatus =
@@ -89,7 +83,7 @@ export interface ClientState {
 }
 
 export interface EngineEventPayload {
-  kind: 'status' | 'info' | 'bestmove' | 'rootMoves' | 'error' | 'diagnostic';
+  kind: 'status' | 'info' | 'bestmove' | 'error' | 'diagnostic';
   gen: number;
   /** Exact position sent with the search that emitted this line. */
   fen?: string;
@@ -100,8 +94,6 @@ export interface EngineEventPayload {
   nodes?: number;
   millis?: number;
   pv?: string[];
-  /** Root-move count from `rootMoves` events. */
-  moves?: number;
   bestmove?: string | null;
   ponder?: string | null;
   message?: string;
@@ -182,15 +174,6 @@ export function legalPv(fen: string, moves: readonly string[]): string[] {
   return legal;
 }
 
-/** How many moves the engine has to evaluate at the root of this position. */
-export function legalMoveCount(fen: string): number {
-  const parsed = parseFen(fen).chain(setup => Chess.fromSetup(setup));
-  if (parsed.isErr) return 0;
-  let count = 0;
-  for (const dests of parsed.value.allDests().values()) count += dests.size();
-  return count;
-}
-
 const MAX_RESTARTS = 2;
 const WATCHDOG_GRACE_MS = 2500;
 const RECOVERY_DELAY_MS = 120;
@@ -232,10 +215,6 @@ export function failureCategory(message: string): EngineFailureCategory {
 export class EngineClient {
   private gen = 0;
   private pvs = new Map<number, PvLine>();
-  /** `currmovenumber` of the search in progress; reset with the PV map. */
-  private rootMoves = 0;
-  /** Legal root moves of the position being searched; 0 until analysed. */
-  private rootMoveTotal = 0;
   private currentFen?: string;
   private currentStm?: SideToMove;
   private lastFen?: string;
@@ -349,7 +328,6 @@ export class EngineClient {
     this.currentFen = undefined;
     this.currentStm = undefined;
     this.pvs.clear();
-    this.rootMoves = 0;
     this.emit({
       enabled: false,
       status: 'off',
@@ -389,8 +367,6 @@ export class EngineClient {
     this.lastFen = fen;
     this.gen += 1;
     this.pvs.clear();
-    this.rootMoves = 0;
-    this.rootMoveTotal = legalMoveCount(fen);
     this.emit({
       status: 'computing',
       fen,
@@ -469,7 +445,6 @@ export class EngineClient {
     this.currentFen = undefined;
     this.currentStm = undefined;
     this.pvs.clear();
-    this.rootMoves = 0;
     if (wasEnabled) {
       this.emit({
         status: 'ready',
@@ -538,7 +513,6 @@ export class EngineClient {
     if (!this.state.enabled) return;
     this.clearWatchdog();
     this.pvs.clear();
-    this.rootMoves = 0;
     const failure: EngineFailure = { category, message };
     this.emit({
       status: 'failed',
@@ -588,8 +562,6 @@ export class EngineClient {
     this.currentFen = fen;
     this.currentStm = stm;
     this.pvs.clear();
-    this.rootMoves = 0;
-    this.rootMoveTotal = legalMoveCount(fen);
     this.emit({
       status: 'recovering',
       fen,
@@ -665,23 +637,13 @@ export class EngineClient {
       this.debug(`drop stale gen=${payload.gen} current=${this.gen}`);
       return;
     }
-    if (payload.kind === 'info' || payload.kind === 'bestmove' || payload.kind === 'rootMoves') {
+    if (payload.kind === 'info' || payload.kind === 'bestmove') {
       if (!payload.fen || payload.fen !== this.currentFen) {
         this.debug(`drop wrong-position gen=${payload.gen} fen=${payload.fen ?? 'none'}`);
         return;
       }
     }
     switch (payload.kind) {
-      case 'rootMoves': {
-        if (!this.state.enabled) return;
-        this.rootMoves = payload.moves ?? 0;
-        // Progress can arrive before the first scored line; there is nothing
-        // to annotate until a search snapshot exists.
-        if (this.state.eval) {
-          this.emit({ eval: { ...this.state.eval, moves: this.rootMoves } });
-        }
-        break;
-      }
       case 'info': {
         if (!this.state.enabled || !payload.score || !payload.pv) return;
         const moves = legalPv(payload.fen!, payload.pv);
@@ -704,8 +666,6 @@ export class EngineClient {
             nodes: payload.nodes ?? 0,
             millis: payload.millis ?? 0,
             pvs,
-            moves: this.rootMoves,
-            totalMoves: this.rootMoveTotal,
           },
           // A real eval line proves the restarted engine is healthy.
           error: undefined,

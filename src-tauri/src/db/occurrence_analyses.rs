@@ -1112,6 +1112,31 @@ mod tests {
     }
 
     #[test]
+    fn saved_games_without_names_add_no_players() {
+        let conn = open_test_db();
+        let manual = players::create(&conn, "Manual entry", None).unwrap();
+        let mut game = game_input("[Event \"nameless\"]\n\n1. e4 e5 *");
+        game.white_name = None;
+        game.black_name = None;
+        let saved = save_game(&conn, None, game, &["e2e4", "e7e5"]);
+
+        assert!(saved.game.white_id.is_none());
+        assert!(saved.game.black_id.is_none());
+        assert!(saved.game.white_name.is_none());
+        assert!(saved.game.black_name.is_none());
+        let listed: Vec<String> = players::list(&conn, 100, 0)
+            .unwrap()
+            .into_iter()
+            .map(|player| player.name)
+            .collect();
+        assert_eq!(
+            listed,
+            vec![manual.name],
+            "a nameless save never invents an Unknown player"
+        );
+    }
+
+    #[test]
     fn saved_games_reuse_existing_players_for_new_spellings() {
         let conn = open_test_db();
         let mut first = game_input("[Event \"one\"]\n\n1. e4 e5 *");

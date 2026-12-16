@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import { renderFolderPicker, defaultFolderSelection } from '../src/folderPicker';
-import { gameFormDialog, todayGameDate, validGameDate } from '../src/saveTree';
+import { gameFormDialog, todayGameDate, validGameDate, withPgnHeaders } from '../src/saveTree';
 import type { LibraryTree } from '../src/libraryDb';
 
 const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
@@ -179,7 +179,7 @@ test('save-game defaults: today, empty names, Unknown on save and event suggesti
   );
   assert.deepEqual(events, ['Berlin', 'Wijk aan Zee'], 'events are unique and sorted');
 
-  // Saving without names records Unknown for both sides.
+  // Saving without names records absence (null), never an Unknown identity.
   white.value = '  ';
   black.value = '';
   const save = [...overlay.querySelectorAll<HTMLButtonElement>('.cm-btn')].find(
@@ -188,6 +188,40 @@ test('save-game defaults: today, empty names, Unknown on save and event suggesti
   save.click();
   const values = await pending;
   assert.ok(values, 'the dialog resolves');
-  assert.equal(values.whiteName, 'Unknown');
-  assert.equal(values.blackName, 'Unknown');
+  assert.equal(values.whiteName, null);
+  assert.equal(values.blackName, null);
+});
+
+test('an absent saved name reopens as an empty field', async () => {
+  // The library passes a null name as '' (game.whiteName ?? '').
+  const pending = gameFormDialog(
+    { whiteName: '', blackName: 'Magnus Carlsen', result: '*', date: '', event: '', providerId: null },
+    tree(),
+  );
+  const overlay = document.querySelector<HTMLElement>('.cm-overlay')!;
+  assert.equal(overlay.querySelector<HTMLInputElement>('[data-field="white"]')!.value, '');
+  assert.equal(
+    overlay.querySelector<HTMLInputElement>('[data-field="black"]')!.value,
+    'Magnus Carlsen',
+  );
+  const cancel = [...overlay.querySelectorAll<HTMLButtonElement>('.cm-btn')].find(
+    button => button.textContent === 'Cancel',
+  )!;
+  cancel.click();
+  assert.equal(await pending, null);
+});
+
+test('withPgnHeaders upserts names and removes an absent player header', () => {
+  const pgn = '[Event "Test"]\n[White "?"]\n[Black "Magnus"]\n\n1. e4 *';
+  const patched = withPgnHeaders(pgn, {
+    White: null,
+    Black: 'Magnus Carlsen',
+    Date: '2026.12.16',
+  });
+  assert.equal(
+    patched,
+    '[Event "Test"]\n[Black "Magnus Carlsen"]\n[Date "2026.12.16"]\n\n1. e4 *',
+    'a null name removes the header instead of storing a fake player',
+  );
+  assert.equal(withPgnHeaders(pgn, { White: null }), '[Event "Test"]\n[Black "Magnus"]\n\n1. e4 *');
 });

@@ -86,8 +86,10 @@ export interface GameSaveDefaults {
 }
 
 export interface GameSaveValues {
-  whiteName: string;
-  blackName: string;
+  /** null = no player recorded. The UI displays Unknown, but no player row
+   *  is ever created from that label. */
+  whiteName: string | null;
+  blackName: string | null;
   whiteElo: number | null;
   blackElo: number | null;
   result: string;
@@ -143,6 +145,27 @@ export function todayGameDate(now: Date = new Date()): string {
 /** A missing name is an empty field, never a literal `?` the user has to type
  *  over; PGNs commonly use `?` for an unknown player. */
 const editableName = (value: string): string => (value.trim() === '?' ? '' : value);
+
+/** Upsert standard PGN headers without disturbing the movetext. */
+export const withPgnHeaders = (pgn: string, patch: Record<string, string | null>): string => {
+  const splitAt = pgn.indexOf('\n\n');
+  const head = splitAt >= 0 ? pgn.slice(0, splitAt) : '';
+  const body = splitAt >= 0 ? pgn.slice(splitAt + 2) : pgn;
+  const lines = head ? head.split('\n') : [];
+  for (const [key, value] of Object.entries(patch)) {
+    const at = lines.findIndex(item => item.startsWith(`[${key} `));
+    // A null value removes the header: a missing player must not come back
+    // as a fake name that player discovery would turn into a player row.
+    if (value === null) {
+      if (at >= 0) lines.splice(at, 1);
+      continue;
+    }
+    const line = `[${key} "${value.replace(/"/g, '\\"')}"]`;
+    if (at >= 0) lines[at] = line;
+    else lines.push(line);
+  }
+  return `${lines.join('\n')}\n\n${body}`;
+};
 
 export function gameFormDialog(
   defaults: GameSaveDefaults,
@@ -276,10 +299,10 @@ export function gameFormDialog(
         return fail('Choose a folder. If the list is empty, create one in Games first.');
       }
       done({
-        // An unnamed side is recorded as Unknown rather than dropped: every
-        // saved game keeps two player slots.
-        whiteName: whiteName.input.value.trim() || 'Unknown',
-        blackName: blackName.input.value.trim() || 'Unknown',
+        // An unnamed side stays absent (null): Unknown is a display label,
+        // never a player identity.
+        whiteName: whiteName.input.value.trim() || null,
+        blackName: blackName.input.value.trim() || null,
         whiteElo: whiteRating.value,
         blackElo: blackRating.value,
         result: result.value,

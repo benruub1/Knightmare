@@ -14,6 +14,7 @@ import type { ClientState } from '../src/engineClient';
 import { DEFAULT_SETTINGS } from '../src/engineClient';
 import {
   EvalPanel,
+  nodeTotalText,
   npsText,
   pvMoveDisplays,
   pvSans,
@@ -135,6 +136,13 @@ test('npsText mirrors lila kn/s → Mn/s formatting', () => {
   assert.equal(npsText(0, 0), '');
 });
 
+test('nodeTotalText groups digits of the evaluated position count', () => {
+  assert.equal(nodeTotalText(0), '');
+  assert.equal(nodeTotalText(999), '999');
+  assert.equal(nodeTotalText(12_345_678), '12,345,678');
+  assert.equal(nodeTotalText(1_234_567_890), '1,234,567,890');
+});
+
 test('winningChances: 0cp = 0, large positive → ~1, mate 3 near max', () => {
   assert.ok(Math.abs(winningChances({ cp: 0 })) < 1e-9);
   assert.ok(winningChances({ cp: 1000 }) > 0.9);
@@ -225,7 +233,7 @@ test('computing: thinking ellipsis then depth meta; pv rows with scores for mult
   assert.equal(rows[1]!.querySelector('strong')?.textContent, '−#5');
 });
 
-test('evaluated move count is off by default and follows nodes when enabled', () => {
+test('the evaluated node total is off by default and follows the node rate', () => {
   setConfiguredEngines([
     { id: 'engine-1', label: 'TestFish 19', executablePath: '/opt/testfish' },
   ]);
@@ -239,48 +247,24 @@ test('evaluated move count is off by default and follows nodes when enabled', ()
         settings: { ...DEFAULT_SETTINGS, engineId: 'configured:engine-1' },
         eval: {
           depth: 12,
-          nodes: 800_000,
+          nodes: 12_345_678,
           millis: 1000,
           pvs: [{ score: { cp: 20 }, moves: ['e2e4'] }],
-          moves: 23,
-          totalMoves: 40,
         },
       }),
       'white',
     );
-    const moves = host.querySelector<HTMLElement>('.ceval__moves')!;
-    assert.equal(moves.textContent, '', 'hidden until the preference is enabled');
+    const total = host.querySelector<HTMLElement>('.ceval__node-total')!;
+    assert.equal(total.textContent, '', 'hidden until the preference is enabled');
 
     const stats = [...host.querySelector('.ceval__row--stats')!.children];
     assert.equal(stats[1], host.querySelector('.ceval__nodes'), 'nodes come first');
-    assert.equal(stats[2], moves, 'the count follows the node rate');
+    assert.equal(stats[2], total, 'the total follows the node rate');
 
-    panel.setShowEvaluatedMoves(true);
-    assert.equal(moves.textContent, 'Moves 23/40', 'engine progress over the root move total');
-    panel.setShowEvaluatedMoves(false);
-    assert.equal(moves.textContent, '');
-
-    // Stockfish reports no progress for most searches (it only prints
-    // currmovenumber after 10M nodes per thread); the root move total is
-    // still available and shown.
-    panel.update(
-      state({
-        enabled: true,
-        status: 'computing',
-        fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
-        settings: { ...DEFAULT_SETTINGS, engineId: 'configured:engine-1' },
-        eval: {
-          depth: 12,
-          nodes: 800_000,
-          millis: 1000,
-          pvs: [{ score: { cp: 20 }, moves: ['e2e4'] }],
-          totalMoves: 20,
-        },
-      }),
-      'white',
-    );
-    panel.setShowEvaluatedMoves(true);
-    assert.equal(moves.textContent, 'Moves 20');
+    panel.setShowEvaluatedNodes(true);
+    assert.equal(total.textContent, 'Nodes 12,345,678', 'the full evaluated position count');
+    panel.setShowEvaluatedNodes(false);
+    assert.equal(total.textContent, '');
   } finally {
     setConfiguredEngines([]);
   }
@@ -455,7 +439,7 @@ test('the engine header splits into a tall main row and a compact stats row', ()
   const stats = [...bar.children[1]!.children].map(child => child.className);
   assert.equal(stats[0], 'ceval__depth');
   assert.equal(stats[1], 'ceval__nodes');
-  assert.equal(stats[2], 'ceval__moves', 'evaluated moves follow the node rate');
+  assert.equal(stats[2], 'ceval__node-total', 'the evaluated total follows the node rate');
   assert.equal(stats[3], 'ceval__progress');
 });
 

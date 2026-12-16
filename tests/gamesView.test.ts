@@ -787,6 +787,18 @@ test('gamesView: rows select on click; opening is an explicit action', async () 
   h.shell.remove();
 });
 
+test('gamesView: an absent player is shown as Unknown, never as a name', async () => {
+  const h = harness();
+  h.backend.games = [row('g1', { whiteName: null, blackName: 'Beta' })];
+  await h.view.refresh();
+  const cells = [...h.rowsEl.querySelectorAll('.games__browse-row td')].map(td => td.textContent);
+  assert.equal(cells[1], 'Unknown');
+  assert.equal(cells[2], 'Beta');
+  const firstRow = h.rowsEl.querySelector<HTMLElement>('.games__browse-row')!;
+  assert.match(firstRow.getAttribute('aria-label') ?? '', /^Unknown vs Beta/);
+  h.shell.remove();
+});
+
 test('gamesView: a fast double-click opens the row', async () => {
   const h = harness();
   h.backend.games = [row('g1'), row('g2', { whiteName: 'Gamma', blackName: 'Delta' })];

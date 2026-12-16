@@ -255,13 +255,31 @@ export class App {
       return;
     }
 
-    // No prior selection: your own piece keeps the normal piece-first flow;
-    // anything else (empty square, opponent piece) starts square-first mode.
+    // No prior selection: your own piece keeps the normal piece-first flow.
     if (own) return;
     event.preventDefault();
     event.stopPropagation();
-    this.setSelectedSquare(key);
+    // A click that can only mean one move wins over picking the square, even
+    // when square-first is also on.
+    const source = this.uniqueSourceFor(key);
+    if (source) this.userMove(source, key);
+    else this.setSelectedSquare(key);
   };
+
+  /** The only piece that can move to `key`, when the square is empty and the
+   *  single-move shortcut is enabled. */
+  private uniqueSourceFor(key: Key): Key | undefined {
+    if (!this.clickSingleLegalMove) return undefined;
+    const pos = this.node.pos().unwrap(
+      p => p,
+      () => undefined,
+    );
+    if (!pos || pos.board.get(parseSquare(key as SquareName))) return undefined;
+    const sources = [...this.node.dests()]
+      .filter(([, dests]) => dests.includes(key))
+      .map(([from]) => from);
+    return sources.length === 1 ? sources[0] : undefined;
+  }
 
   /** Pick a square, painting it exactly like a selected piece. */
   private setSelectedSquare(key: Key): void {
@@ -488,18 +506,10 @@ export class App {
             if (targets?.length === 1) this.userMove(key, targets[0]);
             return;
           }
-          if (selected) return;
-          // No piece selected: clicking a bare square can still play the move
-          // when exactly one piece can go there.
-          const pos = this.node.pos().unwrap(
-            p => p,
-            () => undefined,
-          );
-          if (!pos || pos.board.get(parseSquare(key as SquareName))) return;
-          const sources = [...this.node.dests()]
-            .filter(([, dests]) => dests.includes(key))
-            .map(([from]) => from);
-          if (sources.length === 1) this.userMove(sources[0], key);
+          // Clicking a bare square can play the move when exactly one piece
+          // can go there, even with another piece selected.
+          const source = this.uniqueSourceFor(key);
+          if (source) this.userMove(source, key);
         },
       },
       draggable: { showGhost: true },

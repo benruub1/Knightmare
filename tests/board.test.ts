@@ -698,3 +698,48 @@ test('W: the normal piece-first way still works with square-first on', async () 
   assert.equal(app.node.san, 'e4');
   app.setBoardOptions(boardOptions(false, false));
 });
+
+test('X: with both click options on, a unique move wins over square selection', async () => {
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(true, true));
+  await flush();
+  const [x, y] = squareCenter('b3'); // only the b2 pawn can reach b3
+  fire(liveBoard(), 'mousedown', x, y);
+  await flush();
+  assert.equal(app.node.san, 'b3', 'the only possible move is played');
+  assert.deepEqual(selectedSquareKeys(), [], 'no square stays selected');
+  fire(win.document, 'mouseup', x, y);
+  await flush();
+
+  // A square with no unique source is still picked for square-first.
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(true, true));
+  await flush();
+  const [dx, dy] = squareCenter('d5'); // no piece can reach d5 from the start
+  fire(liveBoard(), 'mousedown', dx, dy);
+  await flush();
+  assert.equal(app.node.ply, 0);
+  assert.deepEqual(selectedSquareKeys(), ['d5']);
+  fire(win.document, 'mouseup', dx, dy);
+  await flush();
+  app.setBoardOptions(boardOptions(false, false));
+});
+
+test('Y: a selected piece does not block a unique move to the clicked square', async () => {
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(true, false));
+  await flush();
+  const [ex, ey] = squareCenter('e2');
+  fire(liveBoard(), 'mousedown', ex, ey);
+  fire(win.document, 'mouseup', ex, ey);
+  await flush();
+  assert.equal(app.cg.state.selected, 'e2');
+
+  const [bx, by] = squareCenter('b3'); // only the b2 pawn can reach b3
+  fire(liveBoard(), 'mousedown', bx, by);
+  await flush();
+  assert.equal(app.node.san, 'b3', 'the unique source plays despite the selected piece');
+  fire(win.document, 'mouseup', bx, by);
+  await flush();
+  app.setBoardOptions(boardOptions(false, false));
+});

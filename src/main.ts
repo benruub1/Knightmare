@@ -96,7 +96,7 @@ import { initPlayersView } from './playersView';
 import { listenSyncTasks } from './onlineDb';
 import { saveCurrentPosition, saveFenPosition } from './positionSave';
 import { STUDY_HIDDEN_FOLDERS, scopedFolders } from './positionForm';
-import { chooseSaveTarget, gameFormDialog } from './saveTree';
+import { chooseSaveTarget, gameFormDialog, withPgnHeaders } from './saveTree';
 import { textExportDialog, textImportDialog } from './transferDialogs';
 import {
   ENGINE_REGISTRY,
@@ -1095,7 +1095,7 @@ panel = new EvalPanel(cevalEl, gaugeEl, {
 // user previously expanded (ceval.expanded-lines).
 panel.setExpandedLines(loadExpandedLines(localStorage));
 // Evaluated-move count is a general engine-info preference (Settings → Engines).
-panel.setShowEvaluatedMoves(preferences.showEvalMoves);
+panel.setShowEvaluatedNodes(preferences.showEvalNodes);
 
 /**
  * Show the tags of the game currently loaded in the analysis tree. Called from
@@ -2245,7 +2245,7 @@ const syncPreferences = (): void => {
     custom: preferences.soundCustom,
   });
   app.setBoardOptions(boardOptions(preferences));
-  panel.setShowEvaluatedMoves(preferences.showEvalMoves);
+  panel.setShowEvaluatedNodes(preferences.showEvalNodes);
   settingsView?.update(preferences);
 };
 
@@ -2364,20 +2364,6 @@ const flashSaveLabel = (): void => {
   }, 1500);
 };
 
-/** Upsert standard PGN headers without disturbing the movetext. */
-const withPgnHeaders = (pgn: string, patch: Record<string, string>): string => {
-  const splitAt = pgn.indexOf('\n\n');
-  const head = splitAt >= 0 ? pgn.slice(0, splitAt) : '';
-  const body = splitAt >= 0 ? pgn.slice(splitAt + 2) : pgn;
-  const lines = head ? head.split('\n') : [];
-  for (const [key, value] of Object.entries(patch)) {
-    const line = `[${key} "${value.replace(/"/g, '\\"')}"]`;
-    const at = lines.findIndex(item => item.startsWith(`[${key} `));
-    if (at >= 0) lines[at] = line;
-    else lines.push(line);
-  }
-  return `${lines.join('\n')}\n\n${body}`;
-};
 
 /** Give a built-in engine result a stable database identity at explicit save
  *  time. Normal startup already registers the selected built-in, so this is a

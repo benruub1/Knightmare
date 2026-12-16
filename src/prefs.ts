@@ -156,7 +156,7 @@ export interface AppPreferences {
   coordinates: boolean;
   evalBar: boolean;
   /** Append the engine's evaluated root-move count to the engine info bar. */
-  showEvalMoves: boolean;
+  showEvalNodes: boolean;
   pieceAnimation: boolean;
   showDests: boolean;
   showLastMove: boolean;
@@ -183,7 +183,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   pieceSet: DEFAULT_PIECE_SET,
   coordinates: true,
   evalBar: true,
-  showEvalMoves: false,
+  showEvalNodes: false,
   pieceAnimation: true,
   showDests: true,
   showLastMove: true,
@@ -263,9 +263,9 @@ export function loadPreferences(store: KeyValueStore): AppPreferences {
     pieceSet: PIECE_SETS.some(s => s.id === pieces) ? pieces : DEFAULT_PREFERENCES.pieceSet,
     coordinates: readBool(store.getItem(LS_KEYS.coordinates), DEFAULT_PREFERENCES.coordinates),
     evalBar: readBool(store.getItem(LS_KEYS.evalBar), DEFAULT_PREFERENCES.evalBar),
-    showEvalMoves: readBool(
-      store.getItem(LS_KEYS.showEvalMoves),
-      DEFAULT_PREFERENCES.showEvalMoves,
+    showEvalNodes: readBool(
+      store.getItem(LS_KEYS.showEvalNodes),
+      DEFAULT_PREFERENCES.showEvalNodes,
     ),
     pieceAnimation: readBool(
       store.getItem(LS_KEYS.pieceAnimation),
@@ -302,7 +302,7 @@ const KEY_OF: Record<keyof AppPreferences, string> = {
   pieceSet: LS_KEYS.pieceSet,
   coordinates: LS_KEYS.coordinates,
   evalBar: LS_KEYS.evalBar,
-  showEvalMoves: LS_KEYS.showEvalMoves,
+  showEvalNodes: LS_KEYS.showEvalNodes,
   pieceAnimation: LS_KEYS.pieceAnimation,
   showDests: LS_KEYS.showDests,
   showLastMove: LS_KEYS.showLastMove,

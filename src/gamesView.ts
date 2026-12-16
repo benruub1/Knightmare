@@ -635,9 +635,13 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       item.tabIndex = 0;
       item.setAttribute('role', 'button');
       item.setAttribute('aria-pressed', item.dataset.selected);
+      // An absent player is a display label, not an identity: Unknown is
+      // never stored or added to the player list.
+      const whiteLabel = row.whiteName ?? 'Unknown';
+      const blackLabel = row.blackName ?? 'Unknown';
       item.setAttribute(
         'aria-label',
-        `${row.whiteName ?? '?'} vs ${row.blackName ?? '?'}, ${row.result}, ${row.date ?? 'no date'}`,
+        `${whiteLabel} vs ${blackLabel}, ${row.result}, ${row.date ?? 'no date'}`,
       );
       const cell = (className: string, text: string | null): HTMLTableCellElement => {
         const td = document.createElement('td');
@@ -647,8 +651,8 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       };
       item.append(
         cell('games__browse-date', row.date),
-        cell('games__browse-white', row.whiteName),
-        cell('games__browse-black', row.blackName),
+        cell('games__browse-white', whiteLabel),
+        cell('games__browse-black', blackLabel),
         cell('games__browse-result', row.result),
         cell('games__browse-event', row.event),
         cell('games__browse-eco', row.eco),
@@ -1118,8 +1122,8 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       if (!values) return;
       await api.updateGame({
         id,
-        whiteName: values.whiteName || null,
-        blackName: values.blackName || null,
+        whiteName: values.whiteName,
+        blackName: values.blackName,
         whiteElo: values.whiteElo,
         blackElo: values.blackElo,
         result: values.result,

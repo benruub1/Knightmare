@@ -732,8 +732,8 @@ export function initExplorerView(
     item.dataset.id = game.id;
     item.tabIndex = 0;
     item.setAttribute('role', 'link');
-    const white = game.whiteName ?? '?';
-    const black = game.blackName ?? '?';
+    const white = game.whiteName ?? 'Unknown';
+    const black = game.blackName ?? 'Unknown';
     item.setAttribute(
       'aria-label',
       `Open ${white} vs ${black}, ${game.result}, ${game.date ?? 'no date'}`,
@@ -745,7 +745,7 @@ export function initExplorerView(
     const player = (name: string | null, color: 'white' | 'black'): HTMLElement => {
       const el = document.createElement('span');
       el.className = `analysis-filter__game-player analysis-filter__game-player--${color}`;
-      el.textContent = name ?? '—';
+      el.textContent = name ?? 'Unknown';
       return el;
     };
     players.append(player(game.whiteName, 'white'), player(game.blackName, 'black'));

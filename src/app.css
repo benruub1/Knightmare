@@ -2088,7 +2088,7 @@ body[data-eval-bar='off'] .eval-gauge {
 
 .ceval__depth,
 .ceval__nodes,
-.ceval__moves {
+.ceval__node-total {
   flex: none;
   white-space: nowrap;
 }
