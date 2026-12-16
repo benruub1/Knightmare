@@ -549,8 +549,8 @@ test('the engine profile label sits between Live and Analyze', () => {
     assert.equal(selector.nextElementSibling?.className, 'game-analysis__analyze');
     assert.equal(label.nextElementSibling, selector, 'the selector sits between Live and Analyze');
     view.setEngineId('configured:engine-b');
-    assert.equal(label.textContent, 'Analysis: Lc0');
-    assert.equal(label.title, 'Analysis: Lc0');
+    assert.equal(label.textContent, 'Lc0');
+    assert.equal(label.title, 'Lc0');
   } finally {
     setConfiguredEngines([]);
   }
@@ -568,36 +568,29 @@ test('the analysis selector lists stored analyses and reports the choice', () =>
 
   view.setAnalysisOptions(
     [
-      { id: 'analysis-a', label: 'Stockfish 19 · 8 s' },
-      { id: 'analysis-b', label: 'Leela Chess Zero · 4 s' },
-      { id: 'analysis-c', label: 'Stockfish 19 · 8 s #2' },
+      { id: 'analysis-a', label: 'Stockfish 19' },
+      { id: 'analysis-b', label: 'Leela Chess Zero v0.31.2' },
     ],
     'analysis-b',
   );
   assert.deepEqual(
     [...select.options].map(option => [option.value, option.textContent]),
     [
-      ['', 'Live / working'],
-      ['analysis-a', 'Stockfish 19 · 8 s'],
-      ['analysis-b', 'Leela Chess Zero · 4 s'],
-      ['analysis-c', 'Stockfish 19 · 8 s #2'],
+      ['analysis-a', 'Stockfish 19'],
+      ['analysis-b', 'Leela Chess Zero v0.31.2'],
     ],
-    'same-engine analyses stay individually distinguishable',
+    'one entry per engine profile, without policy or source',
   );
   assert.equal(select.value, 'analysis-b');
   assert.equal(
     label.textContent,
-    'Analysis: Leela Chess Zero · 4 s',
+    'Leela Chess Zero v0.31.2',
     'the label names the displayed profile',
   );
 
   select.value = 'analysis-a';
   select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   assert.deepEqual(changes, ['analysis-a']);
-
-  select.value = '';
-  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-  assert.deepEqual(changes, ['analysis-a', ''], 'working analysis is selectable');
 });
 
 test('the time per half-move is restored from the last used value', () => {

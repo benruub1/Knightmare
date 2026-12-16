@@ -1834,7 +1834,6 @@ pub struct GameAnalysesBundle {
 pub struct ReusablePrefixInput {
     pub game_id: String,
     pub engine_profile_id: String,
-    pub policy: AnalysisPolicy,
     pub start_fen: String,
     pub moves: Vec<String>,
 }

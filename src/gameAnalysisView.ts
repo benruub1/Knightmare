@@ -279,8 +279,8 @@ export const initGameAnalysisView = (
    *  to. Always names the profile, never just the engine type. */
   const renderAnalysisLabel = (text: string): void => {
     if (!engineLabelEl) return;
-    engineLabelEl.textContent = text ? `Analysis: ${text}` : '';
-    engineLabelEl.title = engineLabelEl.textContent;
+    engineLabelEl.textContent = text;
+    engineLabelEl.title = text;
   };
 
   const renderEngineLabel = (engineId: string): void => {
@@ -720,10 +720,6 @@ export const initGameAnalysisView = (
     setAnalysisOptions(nextOptions, selectedId) {
       if (!analysisEl) return;
       analysisEl.replaceChildren();
-      const working = document.createElement('option');
-      working.value = '';
-      working.textContent = 'Live / working';
-      analysisEl.append(working);
       for (const option of nextOptions) {
         const item = document.createElement('option');
         item.value = option.id;

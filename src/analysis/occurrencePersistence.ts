@@ -115,7 +115,6 @@ export interface GameAnalysesBundle {
 export interface ReusablePrefixInput {
   gameId: string;
   engineProfileId: string;
-  policy: AnalysisPolicy;
   startFen: string;
   moves: string[];
 }

@@ -3,11 +3,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { policyFor } from '../src/analysis/analysisPolicy';
 import {
   analysisSelectorOptions,
   engineProfileName,
-  policyLabel,
 } from '../src/analysis/analysisSelection';
 import type { AnalysisDataset } from '../src/analysis/analysisDatasetRepository';
 import type { EngineProfile } from '../src/analysis/engineProfileRepository';
@@ -63,15 +61,13 @@ test('profile names show the version once and never just the engine type', () =>
     'Stockfish 19',
     'a version already in the name is not repeated',
   );
-  assert.equal(policyLabel(policyFor('standard')), 'depth 20', 'the policy target is named');
-  assert.equal(policyLabel({ name: 'custom', requestedTimeMs: 8000 }), '8 s');
 });
 
-test('the selector offers only configured profiles and disambiguates duplicates', () => {
+test('the selector has one entry per configured engine, named by profile', () => {
   const choices = analysisSelectorOptions(
     [
       dataset('a1', 'ep_sf', 20),
-      dataset('a2', 'ep_sf', 20),
+      dataset('a2', 'ep_sf', 30),
       dataset('b1', 'ep_lc0', 15),
       dataset('gone', 'ep_gone', 12),
     ],
@@ -80,10 +76,10 @@ test('the selector offers only configured profiles and disambiguates duplicates'
   );
   assert.deepEqual(
     choices.map(choice => choice.label),
-    ['Stockfish 19 · depth 20', 'Stockfish 19 · depth 20 #2', 'Lc0 v0.31.2 · depth 15'],
-    'removed engines disappear and same-profile analyses stay distinguishable',
+    ['Stockfish 19', 'Lc0 v0.31.2'],
+    'no policy, no source, no removed engine',
   );
-  assert.deepEqual(choices.map(choice => choice.id), ['a1', 'a2', 'b1']);
+  assert.deepEqual(choices.map(choice => choice.id), ['a1', 'b1'], 'the newest per engine wins');
 });
 
 test('nothing configured leaves no stale choices', () => {

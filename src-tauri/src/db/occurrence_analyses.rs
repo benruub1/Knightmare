@@ -405,15 +405,16 @@ fn find_maintained_analysis(
     game_id: &str,
     revision_id: &str,
     engine_profile_id: &str,
-    configuration_key: &str,
 ) -> Result<Option<String>, String> {
+    // The policy is not part of the identity: Live and Analyze Game, at any
+    // time setting, contribute to the same per-profile dataset.
     conn.query_row(
         "SELECT id FROM analysis_datasets
           WHERE game_id = ?1 AND game_revision_id = ?2 AND engine_profile_id = ?3
-            AND configuration_key = ?4 AND identity_model = 'occurrence'
+            AND identity_model = 'occurrence'
           ORDER BY created_at DESC, id DESC
           LIMIT 1",
-        params![game_id, revision_id, engine_profile_id, configuration_key],
+        params![game_id, revision_id, engine_profile_id],
         |row| row.get(0),
     )
     .optional()
@@ -508,7 +509,6 @@ fn compatible_source(
     conn: &Connection,
     game_id: &str,
     profile_id: &str,
-    configuration_key: &str,
     target_revision: &GameRevision,
 ) -> Result<Option<CompatibleSource>, String> {
     let row: Option<(String, String)> = conn
@@ -517,12 +517,11 @@ fn compatible_source(
              FROM analysis_datasets ad
              JOIN game_revisions gr ON gr.id = ad.game_revision_id
              WHERE ad.game_id = ?1 AND ad.engine_profile_id = ?2
-               AND ad.configuration_key = ?3
                AND ad.identity_model = 'occurrence'
-               AND ad.game_revision_id != ?4
+               AND ad.game_revision_id != ?3
              ORDER BY ad.created_at DESC, ad.rowid DESC
              LIMIT 1",
-            params![game_id, profile_id, configuration_key, target_revision.id],
+            params![game_id, profile_id, target_revision.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
@@ -780,16 +779,8 @@ fn save_within_transaction(
     let mut reused_checkpoints = 0;
 
     for analysis_input in &input.analyses {
-        let profile = engine_profiles::get(conn, &analysis_input.engine_profile_id)?;
-        let config_key = analysis_datasets::configuration_key(&profile, &analysis_input.policy)?;
         let source = if revision_created {
-            compatible_source(
-                conn,
-                &game.id,
-                &analysis_input.engine_profile_id,
-                &config_key,
-                &revision,
-            )?
+            compatible_source(conn, &game.id, &analysis_input.engine_profile_id, &revision)?
         } else {
             None
         };
@@ -802,7 +793,6 @@ fn save_within_transaction(
             &game.id,
             &revision.id,
             &analysis_input.engine_profile_id,
-            &config_key,
         )?;
         let analysis = match maintained {
             Some(id) => analysis_datasets::get(conn, &id)?,
@@ -909,13 +899,10 @@ pub fn reusable_prefix(
         moves: normalize_moves(&input.moves)?,
         created_at: 0,
     };
-    let profile = engine_profiles::get(conn, &input.engine_profile_id)?;
-    let config_key = analysis_datasets::configuration_key(&profile, &input.policy)?;
     let Some(source) = compatible_source(
         conn,
         &input.game_id,
         &input.engine_profile_id,
-        &config_key,
         &target,
     )?
     else {
@@ -1226,6 +1213,41 @@ mod tests {
         assert_eq!(lc.checkpoints[0].cp, Some(-50));
         assert_eq!(sf.checkpoints.len(), 1, "partial coverage stays partial");
         assert_eq!(lc.checkpoints.len(), 1);
+    }
+
+    #[test]
+    fn a_different_time_policy_keeps_the_same_profile_dataset() {
+        let conn = open_test_db();
+        let profile = profile(&conn, "sf", "/tmp/sf");
+        let first = save(
+            &conn,
+            None,
+            "[Event \"policy\"]\n\n1. e4 e5 *",
+            &["e2e4", "e7e5"],
+            vec![analysis(&profile.id, vec![checkpoint(0, 10, 20)])],
+        );
+        let mut slower = analysis(&profile.id, vec![checkpoint(1, 20, 18)]);
+        slower.policy = AnalysisPolicy {
+            requested_time_ms: Some(30_000),
+            ..AnalysisPolicy::standard()
+        };
+        let second = save(
+            &conn,
+            Some(&first.game.id),
+            "[Event \"policy\"]\n\n1. e4 e5 *",
+            &["e2e4", "e7e5"],
+            vec![slower],
+        );
+        assert_eq!(
+            second.analyses[0].id, first.analyses[0].id,
+            "the time policy is not part of the dataset identity"
+        );
+        let latest: Vec<_> = checkpoints_for_analysis(&conn, &first.analyses[0].id)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.is_latest)
+            .collect();
+        assert_eq!(latest.len(), 2, "both evaluations live in one dataset");
     }
 
     #[test]
