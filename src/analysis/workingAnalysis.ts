@@ -93,6 +93,23 @@ const keyOf = (checkpoint: Pick<
   'revisionKey' | 'engineProfileId' | 'ply'
 >): string => `${checkpoint.revisionKey}\u0000${checkpoint.engineProfileId}\u0000${checkpoint.ply}`;
 
+/** One checkpoint row as persistence receives it. */
+const occurrenceInput = (entry: WorkingCheckpoint): OccurrenceCheckpointInput => ({
+  ply: entry.ply,
+  fen: entry.fen,
+  positionKey: entry.positionKey,
+  cp: entry.cp,
+  mate: entry.mate,
+  depth: entry.depth,
+  selDepth: entry.selDepth,
+  nodes: entry.nodes,
+  timeMs: entry.timeMs,
+  multipv: entry.multipv,
+  bestmove: entry.bestmove,
+  pv: entry.pv,
+  searchCompleted: entry.searchCompleted,
+});
+
 const normalize = (input: WorkingCheckpointInput): WorkingCheckpoint => ({
   gameId: input.gameId,
   revisionKey: input.revisionKey,
@@ -136,8 +153,17 @@ export class WorkingAnalysisOverlay {
   mergePersisted(checkpoints: Iterable<WorkingCheckpointInput>): void {
     for (const raw of checkpoints) {
       const checkpoint = normalize(raw);
-      if (!checkpoint.searchCompleted) continue;
       const key = keyOf(checkpoint);
+      if (!checkpoint.searchCompleted) {
+        // Interrupted Live snapshots are stored for display only. Keep them in
+        // the baseline so a later explicit save carries them forward, but
+        // never as accepted completed results.
+        const currentPersisted = this.persisted.get(key);
+        if (!currentPersisted || checkpoint.depth > currentPersisted.depth) {
+          this.persisted.set(key, checkpoint);
+        }
+        continue;
+      }
 
       const currentPersisted = this.persisted.get(key);
       if (!currentPersisted || completedIsBetter(checkpoint, currentPersisted)) {
@@ -241,21 +267,7 @@ export class WorkingAnalysisOverlay {
         entry => entry.revisionKey === revisionKey && entry.engineProfileId === engineProfileId,
       )
       .sort((left, right) => left.ply - right.ply)
-      .map(entry => ({
-        ply: entry.ply,
-        fen: entry.fen,
-        positionKey: entry.positionKey,
-        cp: entry.cp,
-        mate: entry.mate,
-        depth: entry.depth,
-        selDepth: entry.selDepth,
-        nodes: entry.nodes,
-        timeMs: entry.timeMs,
-        multipv: entry.multipv,
-        bestmove: entry.bestmove,
-        pv: entry.pv,
-        searchCompleted: true,
-      }));
+      .map(entry => occurrenceInput(entry));
   }
 
   /** After a successful save, treat every current accepted value as persisted. */
@@ -265,6 +277,49 @@ export class WorkingAnalysisOverlay {
       this.persisted.set(key, entry);
       this.dirty.delete(key);
     }
+    // Live snapshots were just stored as interrupted rows too. Keep them for
+    // display, but the baseline now matches so they are not saved again.
+    for (const [key, entry] of this.provisional) {
+      if (entry.revisionKey !== revisionKey) continue;
+      const current = this.persisted.get(key);
+      if (!current || entry.depth > current.depth) this.persisted.set(key, entry);
+    }
+  }
+
+  /** Engine profiles with something an explicit save should keep: accepted
+   *  results not yet stored, or Live snapshots the baseline does not have. */
+  saveEngines(revisionKey: string): string[] {
+    const engines = new Set<string>(this.pendingEngines(revisionKey));
+    for (const [key, entry] of this.provisional) {
+      if (entry.revisionKey !== revisionKey) continue;
+      const persisted = this.persisted.get(key);
+      if (!persisted || entry.depth > persisted.depth) engines.add(entry.engineProfileId);
+    }
+    return [...engines].sort();
+  }
+
+  /** Everything an explicit save must keep for one engine: the values the
+   *  graph shows (completed or still running) plus the persisted baseline
+   *  underneath them, so an earlier save is never narrowed by a new one. */
+  saveInputs(revisionKey: string, engineProfileId: string): OccurrenceCheckpointInput[] {
+    const plies = new Set<number>();
+    const collect = (entries: Iterable<{ revisionKey: string; engineProfileId: string; ply: number }>): void => {
+      for (const entry of entries) {
+        if (entry.revisionKey === revisionKey && entry.engineProfileId === engineProfileId) {
+          plies.add(entry.ply);
+        }
+      }
+    };
+    collect(this.accepted.values());
+    collect(this.provisional.values());
+    collect(this.persisted.values());
+    return [...plies]
+      .sort((left, right) => left - right)
+      .flatMap(ply => {
+        const key = keyOf({ revisionKey, engineProfileId, ply });
+        const best = this.bestForDisplay(revisionKey, engineProfileId, ply) ?? this.persisted.get(key);
+        return best ? [occurrenceInput(best)] : [];
+      });
   }
 
   /**
@@ -573,13 +628,13 @@ export const buildOccurrenceSaveInput = (
   const revisionKey = revisionKeyOf(revision);
   const mainlinePlies = new Set(options.mainline.positions.map(position => position.ply));
   const analyses: NewGameAnalysisInput[] = options.overlay
-    .pendingEngines(revisionKey)
+    .saveEngines(revisionKey)
     .map(engineProfileId => ({
       engineProfileId,
       label: options.label ?? 'Analysis',
       policy: options.policies?.get(engineProfileId) ?? options.defaultPolicy,
       checkpoints: options.overlay
-        .checkpointInputs(revisionKey, engineProfileId)
+        .saveInputs(revisionKey, engineProfileId)
         .filter(checkpoint => mainlinePlies.has(checkpoint.ply)),
     }))
     .filter(analysis => analysis.checkpoints.length > 0);

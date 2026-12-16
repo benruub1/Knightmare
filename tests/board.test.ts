@@ -743,3 +743,33 @@ test('Y: a selected piece does not block a unique move to the clicked square', a
   await flush();
   app.setBoardOptions(boardOptions(false, false));
 });
+
+test('Z: a capture square reachable by exactly one piece plays the capture', async () => {
+  // The a1 rook is the only piece that can take the a4 knight.
+  app.setPgn(
+    '[Event "capture"]\n[Result "*"]\n[SetUp "1"]\n[FEN "7k/8/8/8/n7/8/8/R6K w - - 0 1"]\n\n*',
+  );
+  app.setBoardOptions(boardOptions(true));
+  await flush();
+  const [x, y] = squareCenter('a4');
+  fire(liveBoard(), 'mousedown', x, y);
+  await flush();
+  assert.equal(app.node.san, 'Rxa4', 'the only capture is played');
+  fire(win.document, 'mouseup', x, y);
+  await flush();
+
+  // Several pieces could take it: nothing is played, the square is picked.
+  app.setPgn(
+    '[Event "capture2"]\n[Result "*"]\n[SetUp "1"]\n[FEN "7k/8/8/8/n7/1K6/8/R7 w - - 0 1"]\n\n*',
+  );
+  app.setBoardOptions(boardOptions(true, true));
+  await flush();
+  fire(liveBoard(), 'mousedown', x, y);
+  await flush();
+  assert.equal(app.node.ply, 0, 'two attackers: the move is not guessed');
+  assert.deepEqual(selectedSquareKeys(), ['a4'], 'square-first picks the target');
+  fire(win.document, 'mouseup', x, y);
+  await flush();
+  app.setBoardOptions(boardOptions(false, false));
+  app.setPgn('*');
+});

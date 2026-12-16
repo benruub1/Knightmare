@@ -266,15 +266,23 @@ export class App {
     else this.setSelectedSquare(key);
   };
 
-  /** The only piece that can move to `key`, when the square is empty and the
-   *  single-move shortcut is enabled. */
+  /** The only piece that can move to `key`, when the square holds no piece of
+   *  the side to move and the single-move shortcut is enabled. Empty squares
+   *  and capturable opponent pieces both count. */
   private uniqueSourceFor(key: Key): Key | undefined {
     if (!this.clickSingleLegalMove) return undefined;
+    // A click on the destination of the move just played re-enters here with
+    // the moved piece on the square; it must never be read as a capture
+    // target for the other side.
+    if (this.node.uci && this.node.uci.slice(2, 4) === key) return undefined;
     const pos = this.node.pos().unwrap(
       p => p,
       () => undefined,
     );
-    if (!pos || pos.board.get(parseSquare(key as SquareName))) return undefined;
+    const occupant = pos?.board.get(parseSquare(key as SquareName));
+    if (!pos || (occupant !== undefined && occupant.color === this.turnColor())) {
+      return undefined;
+    }
     const sources = [...this.node.dests()]
       .filter(([, dests]) => dests.includes(key))
       .map(([from]) => from);

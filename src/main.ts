@@ -27,10 +27,8 @@ import {
   initGameAnalysisView,
   type GameAnalysisView,
   type GraphSelection,
-  type SavedAnalysisOption,
 } from './gameAnalysisView';
 import type { AnalysisPolicy } from './analysis/analysisPolicy';
-import type { AnalysisDataset } from './analysis/analysisDatasetRepository';
 import { createAnalysisPipeline } from './analysis/analysisPipeline';
 import { onAnalysisEvent } from './analysis/analysisEvents';
 import { DerivedGameAnalysisService, type DerivedAnalysis } from './analysis/derivedGameAnalysis';
@@ -97,11 +95,13 @@ import { listenSyncTasks } from './onlineDb';
 import { saveCurrentPosition, saveFenPosition } from './positionSave';
 import { STUDY_HIDDEN_FOLDERS, scopedFolders } from './positionForm';
 import { chooseSaveTarget, gameFormDialog, withPgnHeaders } from './saveTree';
+import type { GameSaveValues } from './saveTree';
 import { textExportDialog, textImportDialog } from './transferDialogs';
 import {
   ENGINE_REGISTRY,
   LS_KEYS,
   DEFAULT_GAME_ANALYSIS_TIME_MS,
+  GAME_ANALYSIS_TIME_OPTIONS_MS,
   loadAnalysisProfileId,
   loadAnalysisPanelOpen,
   loadEngineSettings,
@@ -112,7 +112,6 @@ import {
   hashCapMb,
   hashSliderValues,
   loadExpandedLines,
-  movetimeLabel,
   saveExpandedLines,
   threadsMax,
   type EngineDef,
@@ -246,9 +245,14 @@ let currentGameId: string | undefined;
 let liveEnabled = false;
 let profiles: EngineProfile[] = [];
 let selectedProfile: EngineProfile | undefined;
+/** Time per half-move used by game analysis, restored from preferences. */
+const storedGameAnalysisTime = (): number => {
+  const raw = Number(localStorage.getItem(LS_KEYS.gameAnalysisTime));
+  return GAME_ANALYSIS_TIME_OPTIONS_MS.includes(raw) ? raw : DEFAULT_GAME_ANALYSIS_TIME_MS;
+};
 let currentPolicy: AnalysisPolicy = {
   name: 'custom',
-  requestedTimeMs: DEFAULT_GAME_ANALYSIS_TIME_MS,
+  requestedTimeMs: storedGameAnalysisTime(),
 };
 let currentHistory = new UnifiedEvaluationHistory();
 const mistakeNavigator = new MistakeNavigator();
@@ -269,7 +273,6 @@ let displayAnalysisProfile: EngineProfile | undefined;
 /** `undefined` chooses the newest stored analysis on load; `null` explicitly
  *  selects working results; a string selects that stored analysis. */
 let selectedAnalysisId: string | null | undefined;
-let savedAnalyses: AnalysisDataset[] = [];
 let loadedRevisionKey: string | undefined;
 let loadedRevision: ReturnType<typeof revisionFromMainline> | undefined;
 let savedHistorySeq = 0;
@@ -401,30 +404,6 @@ const profileForAnalysis = (engineProfileId: string): EngineProfile => {
     createdAt: 0,
     updatedAt: 0,
   };
-};
-
-const analysisPolicyLabel = (policy: AnalysisPolicy): string => {
-  if (policy.requestedTimeMs) return movetimeLabel(policy.requestedTimeMs);
-  if (policy.requestedDepth) return `depth ${policy.requestedDepth}`;
-  if (policy.requestedNodes) return `${policy.requestedNodes} nodes`;
-  if (policy.minDepth) return `min depth ${policy.minDepth}`;
-  return policy.name;
-};
-
-const analysisOptionLabel = (analysis: AnalysisDataset): string => {
-  const profile = profileForAnalysis(analysis.engineProfileId);
-  const engine = profile.engineVersion
-    ? `${profile.engineName} ${profile.engineVersion}`
-    : profile.engineName;
-  return `${engine} · ${analysisPolicyLabel(analysis.policy)}`;
-};
-
-const refreshAnalysisOptions = (): void => {
-  const options: SavedAnalysisOption[] = savedAnalyses.map(analysis => ({
-    id: analysis.id,
-    label: analysisOptionLabel(analysis),
-  }));
-  gameAnalysisView?.setAnalysisOptions(options, selectedAnalysisId ?? '');
 };
 
 /** Give the built-in engine a real database profile. Without this its analysis
@@ -562,10 +541,8 @@ const loadSavedHistory = async (): Promise<void> => {
   const request = ++savedHistorySeq;
   if (!app) return;
   if (!currentGameId) {
-    savedAnalyses = [];
     selectedAnalysisId = undefined;
     displayAnalysisProfile = undefined;
-    refreshAnalysisOptions();
     return;
   }
   const gameId = currentGameId;
@@ -591,10 +568,8 @@ const loadSavedHistory = async (): Promise<void> => {
       // Legacy position-keyed fallback for games saved before occurrence
       // persistence existed. It is only consulted when the game has no
       // occurrence analyses at all, so the identity models cannot be mixed.
-      savedAnalyses = [];
       selectedAnalysisId = null;
       displayAnalysisProfile = undefined;
-      refreshAnalysisOptions();
       const profile = sessionProfile();
       const keys = [...new Set(mainline.positions.map(position => position.positionKey))];
       currentHistory.clearPersisted();
@@ -619,13 +594,11 @@ const loadSavedHistory = async (): Promise<void> => {
       sameRevision({ startFen: item.startFen, moves: item.moves }, revision),
     );
     const choices = analysesForRevision(occurrenceAnalyses, storedRevision?.id);
-    savedAnalyses = choices;
 
     // `null` is an explicit request for working results; `undefined` picks
     // the newest stored analysis once one exists.
     if (selectedAnalysisId === null) {
       displayAnalysisProfile = undefined;
-      refreshAnalysisOptions();
       applyWorkingDisplay(revisionKey);
       renderUnified();
       return;
@@ -636,7 +609,6 @@ const loadSavedHistory = async (): Promise<void> => {
     if (!chosen) {
       selectedAnalysisId = null;
       displayAnalysisProfile = undefined;
-      refreshAnalysisOptions();
       applyWorkingDisplay(revisionKey);
       renderUnified();
       return;
@@ -644,7 +616,6 @@ const loadSavedHistory = async (): Promise<void> => {
 
     selectedAnalysisId = chosen.id;
     displayAnalysisProfile = profileForAnalysis(chosen.engineProfileId);
-    refreshAnalysisOptions();
 
     const loaded = await occurrenceAnalysisRepository.loadSelected(chosen.id);
     if (stale()) return;
@@ -681,13 +652,6 @@ const resetAnalysisSession = (): void => {
   }
   renderUnified();
   refreshAnalyzeAvailability();
-  void loadSavedHistory();
-};
-
-/** User choice in the saved-analysis selector. An empty id means working
- *  results for the live engine rather than any stored analysis. */
-const selectStoredAnalysis = (analysisId: string): void => {
-  selectedAnalysisId = analysisId ? analysisId : null;
   void loadSavedHistory();
 };
 
@@ -937,6 +901,7 @@ const cancelGameAnalysis = (): void => {
 
 const startGameAnalysis = (movetimeMs: number): void => {
   currentPolicy = policyForTime(movetimeMs);
+  localStorage.setItem(LS_KEYS.gameAnalysisTime, String(movetimeMs));
   if (!app || pipelineRunning) return;
   if (!hasMoveTree()) {
     errorEl.textContent = 'Play or import a game before running full-game analysis.';
@@ -960,7 +925,6 @@ const startGameAnalysis = (movetimeMs: number): void => {
   selectedAnalysisId = null;
   displayAnalysisProfile = undefined;
   applyWorkingDisplay(revisionKey);
-  refreshAnalysisOptions();
   pipelineRunning = true;
   currentHistory.clearRunning();
   lastLiveKey = undefined;
@@ -1023,7 +987,6 @@ const setLiveEnabled = (enabled: boolean): void => {
       displayAnalysisProfile = undefined;
       currentHistory.clearPersisted();
       applyWorkingDisplay(revisionKey);
-      refreshAnalysisOptions();
       renderUnified();
     }
     if (!pipelineRunning) {
@@ -1267,16 +1230,18 @@ const navigateToMistake = (judgement: Judgement, color: Color): void => {
 };
 
 gameAnalysisView = initGameAnalysisView(gameAnalysisEl, {
+  initialTimeMs: currentPolicy.requestedTimeMs ?? undefined,
   onJumpPly: jumpToMainlinePly,
   onAnalyze: startGameAnalysis,
   onCancel: cancelGameAnalysis,
   onEngineChange: engineId => void selectEngine(engineId),
   onTimeChange: movetimeMs => {
     currentPolicy = policyForTime(movetimeMs);
+    // Remember the chosen time per half-move across restarts.
+    localStorage.setItem(LS_KEYS.gameAnalysisTime, String(movetimeMs));
     renderUnified();
   },
   onLiveChange: enabled => setLiveEnabled(enabled),
-  onAnalysisChange: analysisId => selectStoredAnalysis(analysisId),
   onNavigateMistake: (judgement, color) => navigateToMistake(judgement, color),
 });
 renderUnified();
@@ -2398,6 +2363,28 @@ const persistBuiltinWorkingProfiles = async (revisionKey: string): Promise<strin
   return unresolved;
 };
 
+/** Reflect the saved metadata on the analysis board without reloading the
+ *  game. An absent player removes its header, exactly like a fresh save. */
+const applySavedGameHeaders = (values: GameSaveValues): void => {
+  const set = (name: string, value: string | number | null): void => {
+    const text = value === null || value === '' ? '' : String(value);
+    const at = app.headers.findIndex(([key]) => key === name);
+    if (!text) {
+      if (at >= 0) app.headers.splice(at, 1);
+      return;
+    }
+    if (at >= 0) app.headers[at] = [name, text];
+    else app.headers.push([name, text]);
+  };
+  set('White', values.whiteName);
+  set('Black', values.blackName);
+  set('Result', values.result);
+  set('Date', values.date);
+  set('Event', values.event);
+  set('WhiteElo', values.whiteElo);
+  set('BlackElo', values.blackElo);
+};
+
 const saveGameFromTree = async (): Promise<void> => {
   if (pipelineRunning) {
     errorEl.textContent = 'Cancel the running analysis before saving this game.';
@@ -2475,10 +2462,11 @@ const saveGameFromTree = async (): Promise<void> => {
   const saved = await occurrenceAnalysisRepository.save(input);
   currentGameId = saved.game.id;
   workingAnalysis.markRevisionPersisted(revisionKey);
-  // Let the next load choose the analysis that was just created.
-  selectedAnalysisId = undefined;
+  // Saving is not a reason to hide the analysis: the working copy (now
+  // persisted) stays on display instead of being reset and reloaded.
+  selectedAnalysisId = null;
   displayAnalysisProfile = undefined;
-  resetAnalysisSession();
+  applySavedGameHeaders(values);
   redraw();
   flashSaveLabel();
   void gamesView.refresh();

@@ -510,3 +510,30 @@ test('editing the move order cannot reuse an analysis from the old revision', ()
   assert.equal(sameRevision(revision, { ...revision, moves: [...revision.moves] }), true);
   assert.equal(analysesForRevision([stored], 'rev-1')[0]!.id, 'analysis-1');
 });
+
+test('an interrupted Live snapshot is saved and survives the next save', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  // Live search still running at ply 1: provisional, never completed.
+  overlay.recordLive(working(1, 18, { searchCompleted: false }));
+  assert.deepEqual(overlay.pendingEngines(revisionKey), [], 'incomplete results are not pending');
+  assert.deepEqual(overlay.saveEngines(revisionKey), [profileA], 'but an explicit save keeps them');
+
+  const first = saveInput(overlay);
+  const checkpoints = first.analyses?.[0]?.checkpoints ?? [];
+  assert.equal(checkpoints.length, 1);
+  assert.equal(checkpoints[0]!.ply, 1);
+  assert.equal(checkpoints[0]!.searchCompleted, false);
+
+  // The backend stores it as an interrupted row; loading it back keeps it as a
+  // baseline (not an accepted result) so a later save can carry it forward.
+  overlay.markRevisionPersisted(revisionKey);
+  overlay.replacePersisted(revisionKey, profileA, [
+    { ...base(1, 18), searchCompleted: false },
+  ]);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 1), undefined, 'never accepted');
+
+  overlay.recordCompleted(working(0, 20));
+  const second = saveInput(overlay);
+  const plies = (second.analyses?.[0]?.checkpoints ?? []).map(checkpoint => checkpoint.ply).sort();
+  assert.deepEqual(plies, [0, 1], 'the interrupted ply is not dropped by a later save');
+});

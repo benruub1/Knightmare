@@ -511,7 +511,7 @@ test('analyze controls call back with the selected time and expose progress', ()
   const time = el.querySelector<HTMLSelectElement>('.game-analysis__movetime')!;
   const progress = el.querySelector<HTMLElement>('.game-analysis__progress')!;
 
-  assert.equal(time.value, '8000');
+  assert.equal(time.value, '8000', 'the default when nothing is stored');
   assert.deepEqual([...time.options].map(option => option.value), [
     '2000', '4000', '6000', '8000', '10000', '12000', '15000', '20000', '30000',
   ]);
@@ -531,6 +531,18 @@ test('analyze controls call back with the selected time and expose progress', ()
   view.setRunning(false);
   assert.equal(analyze.hidden, false);
   assert.equal(cancel.hidden, true);
+});
+
+test('the time per half-move is restored from the last used value', () => {
+  const el = host();
+  initGameAnalysisView(el, { onJumpPly: () => {}, initialTimeMs: 15000 });
+  const time = el.querySelector<HTMLSelectElement>('.game-analysis__movetime')!;
+  assert.equal(time.value, '15000');
+
+  // An unknown stored value falls back to the default instead of an empty select.
+  const other = host();
+  initGameAnalysisView(other, { onJumpPly: () => {}, initialTimeMs: 1234 });
+  assert.equal(other.querySelector<HTMLSelectElement>('.game-analysis__movetime')!.value, '8000');
 });
 
 test('a complete result keeps analyze available for deeper reruns', () => {
@@ -785,41 +797,4 @@ test('refreshEngines exposes configured engines and preserves the selection', ()
   );
 });
 
-test('saved-analysis selector offers working data plus each stored analysis', () => {
-  const el = host();
-  const select = doc.createElement('select');
-  select.className = 'game-analysis__analysis';
-  el.querySelector('.game-analysis__settings-menu')!.append(select);
-  const changes: string[] = [];
-  const view = initGameAnalysisView(el, {
-    onJumpPly: () => {},
-    onAnalysisChange: id => changes.push(id),
-  });
 
-  view.setAnalysisOptions(
-    [
-      { id: 'analysis-a', label: 'Stockfish 17 · 3+0' },
-      { id: 'analysis-b', label: 'Lc0 0.31 · depth 20' },
-    ],
-    'analysis-b',
-  );
-  assert.deepEqual(
-    [...select.options].map(option => [option.value, option.textContent]),
-    [
-      ['', 'Working analysis'],
-      ['analysis-a', 'Stockfish 17 · 3+0'],
-      ['analysis-b', 'Lc0 0.31 · depth 20'],
-    ],
-  );
-  assert.equal(select.value, 'analysis-b');
-  assert.equal(select.disabled, false);
-
-  select.value = '';
-  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-  assert.deepEqual(changes, ['']);
-
-  view.setAnalysisOptions([], 'analysis-a');
-  assert.equal(select.options.length, 1);
-  assert.equal(select.value, '');
-  assert.equal(select.disabled, true);
-});

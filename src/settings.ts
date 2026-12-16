@@ -218,6 +218,8 @@ export const LS_KEYS = {
   /** Per-event volumes and custom audio data URLs, stored as JSON maps. */
   soundVolumes: 'sound.volumes',
   soundCustom: 'sound.custom',
+  /** Game-analysis time per half-move, in milliseconds. */
+  gameAnalysisTime: 'analysis.game-analysis-time',
   /** Display preferences (Settings → Display). */
   fullscreen: 'display.fullscreen',
   reduceMotion: 'display.reduce-motion',
