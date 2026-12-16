@@ -171,7 +171,7 @@ test('graph states distinguish accepted, provisional, running, and missing', () 
   assert.equal(history.state('missing', quick), 'missing');
 });
 
-test('rejected and incomplete results are never shown as progress', () => {
+test('rejected results are hidden; interrupted ones stay provisional', () => {
   const history = new UnifiedEvaluationHistory();
   const quick = policyFor('quick');
   history.mergePersisted([
@@ -185,7 +185,10 @@ test('rejected and incomplete results are never shown as progress', () => {
   assert.equal(history.best('rejected'), undefined);
   assert.equal(history.best('incomplete')?.depth, 40);
   assert.equal(history.state('rejected', quick), 'missing');
-  assert.equal(history.state('incomplete', quick), 'missing');
+  // A saved Live snapshot is interrupted by nature; it must still be shown
+  // after reopening instead of leaving a gap.
+  assert.equal(history.state('incomplete', quick), 'provisional');
+  assert.equal(history.visibleMap().get('incomplete')?.depth, 40);
 });
 
 test('live checkpoints are completed by construction and can be cleared', () => {
@@ -205,6 +208,21 @@ test('live checkpoints are completed by construction and can be cleared', () => 
   assert.equal(history.liveCheckpoints().length, 1);
   history.clear();
   assert.equal(history.hasData(), false);
+});
+
+test('a restored Live snapshot is visible and a deeper completed result wins', () => {
+  const history = new UnifiedEvaluationHistory();
+  // What reopening a saved game feeds the graph: interrupted Live rows.
+  history.mergePersisted([
+    checkpoint('a', 18, {
+      searchCompleted: false,
+      acceptance: 'interrupted',
+      isAccepted: false,
+    }),
+  ]);
+  assert.equal(history.visibleMap().get('a')?.depth, 18, 'restored, not a gap');
+  history.mergePersisted([checkpoint('a', 24)]);
+  assert.equal(history.visibleMap().get('a')?.depth, 24, 'the completed deeper result wins');
 });
 
 test('a partially covered profile shows gaps and never borrows another profile', () => {

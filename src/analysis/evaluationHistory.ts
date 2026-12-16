@@ -164,7 +164,10 @@ export class UnifiedEvaluationHistory {
   }
 
   /** Best value to show in the graph: a deeper retained snapshot may lead the
-   *  accepted/history value, including after the search was interrupted. */
+   *  accepted/history value, including after the search was interrupted. An
+   *  interrupted evaluation is still real data (it has a depth and a score),
+   *  so it is displayed as provisional instead of becoming a gap - this is
+   *  what makes saved Live results visible after reopening a game. */
   private visible(
     positionKey: string,
     engineProfileId?: string,
@@ -176,7 +179,7 @@ export class UnifiedEvaluationHistory {
     if (provisional && (!best || !best.searchCompleted || provisional.depth > best.depth)) {
       return provisional;
     }
-    return best?.searchCompleted ? best : undefined;
+    return best;
   }
 
   visibleMap(engineProfileId?: string): Map<string, EvaluationCheckpoint> {

@@ -30,6 +30,7 @@ import {
   type SavedAnalysisOption,
 } from './gameAnalysisView';
 import type { AnalysisPolicy } from './analysis/analysisPolicy';
+import { analysisSelectorOptions } from './analysis/analysisSelection';
 import type { AnalysisDataset } from './analysis/analysisDatasetRepository';
 import { createAnalysisPipeline } from './analysis/analysisPipeline';
 import { onAnalysisEvent } from './analysis/analysisEvents';
@@ -115,7 +116,6 @@ import {
   hashCapMb,
   hashSliderValues,
   loadExpandedLines,
-  movetimeLabel,
   saveExpandedLines,
   threadsMax,
   type EngineDef,
@@ -1859,6 +1859,17 @@ const refreshConfiguredEngines = async (): Promise<void> => {
   gameAnalysisView?.refreshEngines();
   void settingsView?.refreshEngines();
 
+  // A removed analysis engine must not stay selected (or labelled): fall
+  // back to the board engine, or to the first remaining engine.
+  if (analysisEngineId && !ENGINE_REGISTRY.some(def => def.id === analysisEngineId)) {
+    const fallback =
+      ENGINE_REGISTRY.find(def => def.id === engine.getState().settings.engineId) ??
+      ENGINE_REGISTRY[0];
+    if (fallback) adoptAnalysisEngine(fallback);
+    else analysisEngineId = '';
+  }
+  refreshAnalysisOptions();
+
   const current = engine.getState().settings.engineId;
   if (ENGINE_REGISTRY.some(def => def.id === current)) {
     // Re-select even when the id is unchanged: an edited executable path must
@@ -2373,36 +2384,14 @@ async function addSavedPositionToStudy(position: Position): Promise<void> {
 // under its own key and repainted immediately; nothing reloads the page or
 // re-creates the board.
 
-const analysisPolicyLabel = (policy: AnalysisPolicy): string => {
-  if (policy.requestedTimeMs) return movetimeLabel(policy.requestedTimeMs);
-  if (policy.requestedDepth) return `depth ${policy.requestedDepth}`;
-  if (policy.requestedNodes) return `${policy.requestedNodes} nodes`;
-  if (policy.minDepth) return `min depth ${policy.minDepth}`;
-  return policy.name;
-};
-
-const analysisOptionLabel = (analysis: AnalysisDataset): string => {
-  const profile = profileForAnalysis(analysis.engineProfileId);
-  const engine = profile.engineVersion
-    ? `${profile.engineName} ${profile.engineVersion}`
-    : profile.engineName;
-  return `${engine} · ${analysisPolicyLabel(analysis.policy)}`;
-};
-
 /** Fill the displayed-analysis selector. Only analyses whose engine is still
  *  configured are offered; identical labels stay distinguishable. */
 const refreshAnalysisOptions = (): void => {
-  const seen = new Map<string, number>();
-  const configured = (analysis: AnalysisDataset): boolean => {
-    const engineId = profileForAnalysis(analysis.engineProfileId).engineId;
-    return ENGINE_REGISTRY.some(def => def.id === engineId);
-  };
-  const options: SavedAnalysisOption[] = analysisChoices.filter(configured).map(analysis => {
-    const base = analysisOptionLabel(analysis);
-    const count = (seen.get(base) ?? 0) + 1;
-    seen.set(base, count);
-    return { id: analysis.id, label: count > 1 ? `${base} #${count}` : base };
-  });
+  const options: SavedAnalysisOption[] = analysisSelectorOptions(
+    analysisChoices,
+    profileForAnalysis,
+    engineId => ENGINE_REGISTRY.some(def => def.id === engineId),
+  );
   gameAnalysisView?.setAnalysisOptions(
     options,
     typeof selectedAnalysisId === 'string' ? selectedAnalysisId : '',
