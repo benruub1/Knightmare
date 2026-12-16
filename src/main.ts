@@ -27,10 +27,8 @@ import {
   initGameAnalysisView,
   type GameAnalysisView,
   type GraphSelection,
-  type SavedAnalysisOption,
 } from './gameAnalysisView';
 import type { AnalysisPolicy } from './analysis/analysisPolicy';
-import { analysisSelectorOptions } from './analysis/analysisSelection';
 import type { AnalysisDataset } from './analysis/analysisDatasetRepository';
 import { createAnalysisPipeline } from './analysis/analysisPipeline';
 import { onAnalysisEvent } from './analysis/analysisEvents';
@@ -396,8 +394,6 @@ const displayProfile = (): EngineProfile => displayAnalysisProfile ?? sessionPro
 /** Profiles referenced by stored analyses, kept even when their engine is no
  *  longer installed: a saved analysis must stay displayable and named. */
 const storedProfiles = new Map<string, EngineProfile>();
-/** Stored analyses of the current revision, offered in the display selector. */
-let analysisChoices: AnalysisDataset[] = [];
 
 const profileForAnalysis = (engineProfileId: string): EngineProfile => {
   const known =
@@ -560,10 +556,8 @@ const loadSavedHistory = async (): Promise<void> => {
   const request = ++savedHistorySeq;
   if (!app) return;
   if (!currentGameId) {
-    analysisChoices = [];
     selectedAnalysisId = undefined;
     displayAnalysisProfile = undefined;
-    refreshAnalysisOptions();
     return;
   }
   const gameId = currentGameId;
@@ -589,7 +583,6 @@ const loadSavedHistory = async (): Promise<void> => {
       // Legacy position-keyed fallback for games saved before occurrence
       // persistence existed. It is only consulted when the game has no
       // occurrence analyses at all, so the identity models cannot be mixed.
-      analysisChoices = [];
       selectedAnalysisId = null;
       displayAnalysisProfile = undefined;
       const profile = sessionProfile();
@@ -619,13 +612,11 @@ const loadSavedHistory = async (): Promise<void> => {
       sameRevision({ startFen: item.startFen, moves: item.moves }, revision),
     );
     const choices = analysesForRevision(occurrenceAnalyses, storedRevision?.id);
-    analysisChoices = choices;
 
     // `null` is an explicit request for working results.
     if (selectedAnalysisId === null) {
       displayAnalysisProfile = undefined;
       applyWorkingDisplay(revisionKey);
-      refreshAnalysisOptions();
       renderUnified();
       return;
     }
@@ -692,7 +683,6 @@ const loadSavedHistory = async (): Promise<void> => {
     displayAnalysisProfile = wanted
       ? profileForAnalysis(wanted.engineProfileId)
       : undefined;
-    refreshAnalysisOptions();
     renderUnified();
   } catch (error) {
     console.error('Could not load saved analysis history', error);
@@ -1357,7 +1347,6 @@ gameAnalysisView = initGameAnalysisView(gameAnalysisEl, {
     const def = ENGINE_REGISTRY.find(item => item.id === engineId);
     if (def) selectAnalysisEngine(def);
   },
-  onAnalysisChange: analysisId => selectDisplayedAnalysis(analysisId),
   onTimeChange: movetimeMs => {
     currentPolicy = policyForTime(movetimeMs);
     // Remember the chosen time per half-move across restarts.
@@ -1868,7 +1857,6 @@ const refreshConfiguredEngines = async (): Promise<void> => {
     if (fallback) adoptAnalysisEngine(fallback);
     else analysisEngineId = '';
   }
-  refreshAnalysisOptions();
 
   const current = engine.getState().settings.engineId;
   if (ENGINE_REGISTRY.some(def => def.id === current)) {
@@ -2384,31 +2372,6 @@ async function addSavedPositionToStudy(position: Position): Promise<void> {
 // under its own key and repainted immediately; nothing reloads the page or
 // re-creates the board.
 
-/** Fill the displayed-analysis selector. Only analyses whose engine is still
- *  configured are offered; identical labels stay distinguishable. */
-const refreshAnalysisOptions = (): void => {
-  const options: SavedAnalysisOption[] = analysisSelectorOptions(
-    analysisChoices,
-    profileForAnalysis,
-    engineId => ENGINE_REGISTRY.some(def => def.id === engineId),
-  );
-  gameAnalysisView?.setAnalysisOptions(
-    options,
-    typeof selectedAnalysisId === 'string' ? selectedAnalysisId : '',
-  );
-};
-
-/** Selector choice: display a stored analysis (or Live/working) without
- *  touching the board engine or the analysis engine selection. */
-const selectDisplayedAnalysis = (analysisId: string): void => {
-  selectedAnalysisId = analysisId || null;
-  const chosen = analysisId
-    ? analysisChoices.find(analysis => analysis.id === analysisId)
-    : undefined;
-  displayAnalysisProfile = chosen ? profileForAnalysis(chosen.engineProfileId) : undefined;
-  void loadSavedHistory();
-};
-
 const syncPreferences = (): void => {
   applyPreferences(preferences);
   setSoundPreferences({
@@ -2702,15 +2665,11 @@ const saveGameFromTree = async (): Promise<void> => {
   // The tree and its analyses are now stored: the saved state is the new
   // baseline, so closing or starting a new game no longer warns.
   app.dirty = false;
-  for (const analysis of saved.analyses) {
-    if (!analysisChoices.some(item => item.id === analysis.id)) analysisChoices.push(analysis);
-  }
   workingAnalysis.markRevisionPersisted(revisionKey);
   // Saving is not a reason to hide the analysis: the working copy (now
   // persisted) stays on display instead of being reset and reloaded.
   selectedAnalysisId = null;
   displayAnalysisProfile = undefined;
-  refreshAnalysisOptions();
   applySavedGameHeaders(values);
   redraw();
   flashSaveLabel();

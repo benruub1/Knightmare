@@ -46,16 +46,9 @@ export interface GameAnalysisViewOptions {
   onEngineChange?: (engineId: string) => void;
   onTimeChange?: (movetimeMs: number) => void;
   onLiveChange?: (enabled: boolean) => void;
-  /** Pick the displayed stored analysis; an empty id means Live/working. */
-  onAnalysisChange?: (analysisId: string) => void;
   onNavigateMistake?: (judgement: Judgement, color: Color) => void;
   /** Last used time per move, restored from preferences. */
   initialTimeMs?: number;
-}
-
-export interface SavedAnalysisOption {
-  id: string;
-  label: string;
 }
 
 export interface GameAnalysisView {
@@ -73,8 +66,6 @@ export interface GameAnalysisView {
   /** Rebuild the engine select after configured engines change. */
   refreshEngines: () => void;
   setLiveEnabled: (enabled: boolean) => void;
-  /** Fill the displayed-analysis selector (stored analyses plus working). */
-  setAnalysisOptions: (options: readonly SavedAnalysisOption[], selectedId: string) => void;
 }
 
 const svgEl = <K extends keyof SVGElementTagNameMap>(name: K): SVGElementTagNameMap[K] =>
@@ -249,7 +240,6 @@ export const initGameAnalysisView = (
   const cancelBtn = container.querySelector<HTMLButtonElement>('.game-analysis__cancel')!;
   const engineEl = container.querySelector<HTMLSelectElement>('.game-analysis__profile')!;
   const engineLabelEl = container.querySelector<HTMLElement>('.game-analysis__engine');
-  const analysisEl = container.querySelector<HTMLSelectElement>('.game-analysis__analysis');
   const timeEl = container.querySelector<HTMLSelectElement>('.game-analysis__movetime')!;
   const progressEl = container.querySelector<HTMLElement>('.game-analysis__progress')!;
   const tooltipEl = container.querySelector<HTMLElement>('.game-analysis__tooltip')!;
@@ -315,9 +305,6 @@ export const initGameAnalysisView = (
   renderEngineOptions();
   engineEl.addEventListener('change', () => {
     options.onEngineChange?.(engineEl.value);
-  });
-  analysisEl?.addEventListener('change', () => {
-    options.onAnalysisChange?.(analysisEl.value);
   });
 
   if (timeEl.options.length === 0) {
@@ -706,9 +693,7 @@ export const initGameAnalysisView = (
       if ([...engineEl.options].some(option => option.value === engineId)) {
         engineEl.value = engineId;
       }
-      // A displayed stored analysis owns the label; the engine select only
-      // names the engine for new analysis.
-      if (!analysisEl?.value) renderEngineLabel(engineEl.value);
+      renderEngineLabel(engineEl.value);
     },
     refreshEngines() {
       renderEngineOptions();
@@ -716,22 +701,6 @@ export const initGameAnalysisView = (
     setLiveEnabled(enabled) {
       liveEnabled = enabled;
       renderLive();
-    },
-    setAnalysisOptions(nextOptions, selectedId) {
-      if (!analysisEl) return;
-      analysisEl.replaceChildren();
-      for (const option of nextOptions) {
-        const item = document.createElement('option');
-        item.value = option.id;
-        item.textContent = option.label;
-        analysisEl.append(item);
-      }
-      const wanted = nextOptions.some(option => option.id === selectedId) ? selectedId : '';
-      analysisEl.value = wanted;
-      analysisEl.disabled = nextOptions.length === 0;
-      const chosen = nextOptions.find(option => option.id === wanted);
-      if (chosen) renderAnalysisLabel(chosen.label);
-      else renderEngineLabel(engineEl.value);
     },
   };
 };
