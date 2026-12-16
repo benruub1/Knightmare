@@ -5761,6 +5761,11 @@ text.game-analysis__node--hover {
   padding: 0.45rem 0 0.45rem;
 }
 
+.game-analysis__analysis {
+  max-width: 14em;
+  min-width: 0;
+}
+
 .game-analysis__engine {
   flex: 1 1 4em;
   min-width: 0;

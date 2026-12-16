@@ -31,6 +31,7 @@ const host = (): HTMLElement => {
           <span>Live</span>
         </button>
         <span class="game-analysis__engine"></span>
+        <select class="game-analysis__analysis"></select>
         <button type="button" class="game-analysis__analyze">Analyze game</button>
         <details class="game-analysis__settings">
           <summary class="game-analysis__settings-toggle">
@@ -543,14 +544,56 @@ test('the engine profile label sits between Live and Analyze', () => {
     const el = host();
     const view = initGameAnalysisView(el, { onJumpPly: () => {} });
     const label = el.querySelector<HTMLElement>('.game-analysis__engine')!;
+    const selector = el.querySelector<HTMLElement>('.game-analysis__analysis')!;
     assert.equal(label.previousElementSibling?.className, 'game-analysis__live');
-    assert.equal(label.nextElementSibling?.className, 'game-analysis__analyze');
+    assert.equal(selector.nextElementSibling?.className, 'game-analysis__analyze');
+    assert.equal(label.nextElementSibling, selector, 'the selector sits between Live and Analyze');
     view.setEngineId('configured:engine-b');
     assert.equal(label.textContent, 'Lc0');
     assert.equal(label.title, 'Lc0');
   } finally {
     setConfiguredEngines([]);
   }
+});
+
+test('the analysis selector lists stored analyses and reports the choice', () => {
+  const el = host();
+  const changes: string[] = [];
+  const view = initGameAnalysisView(el, {
+    onJumpPly: () => {},
+    onAnalysisChange: id => changes.push(id),
+  });
+  const select = el.querySelector<HTMLSelectElement>('.game-analysis__analysis')!;
+  const label = el.querySelector<HTMLElement>('.game-analysis__engine')!;
+
+  view.setAnalysisOptions(
+    [
+      { id: 'analysis-a', label: 'Stockfish 19 · 8 s' },
+      { id: 'analysis-b', label: 'Leela Chess Zero · 4 s' },
+      { id: 'analysis-c', label: 'Stockfish 19 · 8 s #2' },
+    ],
+    'analysis-b',
+  );
+  assert.deepEqual(
+    [...select.options].map(option => [option.value, option.textContent]),
+    [
+      ['', 'Live / working'],
+      ['analysis-a', 'Stockfish 19 · 8 s'],
+      ['analysis-b', 'Leela Chess Zero · 4 s'],
+      ['analysis-c', 'Stockfish 19 · 8 s #2'],
+    ],
+    'same-engine analyses stay individually distinguishable',
+  );
+  assert.equal(select.value, 'analysis-b');
+  assert.equal(label.textContent, 'Leela Chess Zero · 4 s', 'the label names the displayed profile');
+
+  select.value = 'analysis-a';
+  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  assert.deepEqual(changes, ['analysis-a']);
+
+  select.value = '';
+  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  assert.deepEqual(changes, ['analysis-a', ''], 'working analysis is selectable');
 });
 
 test('the time per half-move is restored from the last used value', () => {

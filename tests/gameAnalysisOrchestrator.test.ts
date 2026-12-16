@@ -778,23 +778,21 @@ test('profile resolution rejects mismatched or unsupported registered profiles',
     (error: unknown) =>
       error instanceof EngineResolutionError && error.code === 'profile-unavailable',
   );
-  await assert.rejects(
-    resolver({}, {
-      ...base,
-      get: async () => ({ ...profile, engineVersion: null }),
-      checkAvailability: async () => ({ ...profile, engineVersion: null }),
-    }).resolve(profile.id),
-    (error: unknown) => error instanceof EngineResolutionError && error.code === 'version-mismatch',
-  );
-  await assert.rejects(
-    resolver({}, {
-      ...base,
-      get: async () => ({ ...profile, engineType: 'lc0' }),
-      checkAvailability: async () => ({ ...profile, engineType: 'lc0' }),
-    }).resolve(profile.id),
-    (error: unknown) =>
-      error instanceof EngineResolutionError && error.code === 'unsupported-engine',
-  );
+  // An unpinned version is identified by its executable path alone.
+  const unpinned = await resolver({}, {
+    ...base,
+    get: async () => ({ ...profile, engineVersion: null }),
+    checkAvailability: async () => ({ ...profile, engineVersion: null }),
+  }).resolve(profile.id);
+  assert.equal(unpinned.profile.id, profile.id);
+
+  // The UCI process is generic: a Leela profile resolves like any other.
+  const leela = await resolver({ name: 'Lc0 v0.31.2' }, {
+    ...base,
+    get: async () => ({ ...profile, engineType: 'lc0', engineVersion: '0.31.2' }),
+    checkAvailability: async () => ({ ...profile, engineType: 'lc0', engineVersion: '0.31.2' }),
+  }).resolve(profile.id);
+  assert.equal(leela.profile.id, profile.id, 'a Leela profile resolves like any UCI engine');
   await assert.rejects(
     resolver({}, {
       ...base,
@@ -847,11 +845,11 @@ test('builtin analysis profiles mirror the normal engine settings without regist
       (error: unknown) =>
         error instanceof EngineResolutionError && error.code === 'profile-not-found',
     );
-    await assert.rejects(
-      resolver({ ...settings, engineId: 'other' }).resolve(profileId),
-      (error: unknown) =>
-        error instanceof EngineResolutionError && error.code === 'profile-unavailable',
-    );
+    // The live board selection may already have moved on; the profile's own
+    // engine still resolves, with neutral settings.
+    const moved = await resolver({ ...settings, engineId: 'other' }).resolve(profileId);
+    assert.equal(moved.profile.id, profileId);
+    assert.deepEqual(moved.profile.options, { threads: '1', hash: '16' });
   } finally {
     setConfiguredEngines([]);
   }

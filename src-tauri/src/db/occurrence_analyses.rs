@@ -261,6 +261,7 @@ fn ensure_position(
 fn insert_checkpoint(
     conn: &Connection,
     analysis_id: &str,
+    position_id: &str,
     game_id: &str,
     profile_id: &str,
     policy: &AnalysisPolicy,
@@ -300,7 +301,6 @@ fn insert_checkpoint(
         .as_deref()
         .map(str::trim)
         .filter(|mv| !mv.is_empty());
-    let position_id = ensure_position(conn, analysis_id, game_id, checkpoint)?;
     conn.execute(
         "INSERT INTO analysis_evaluation_checkpoints
            (analysis_id, position_id, game_id, engine_profile_id, ply, fen,
@@ -336,6 +336,88 @@ fn insert_checkpoint(
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Store one evaluation in a maintained analysis, keeping the best result per
+/// ply: a deeper search replaces the stored one, a shallower one is dropped,
+/// and an equal depth only replaces an interrupted search. Returns whether the
+/// new value was stored.
+fn merge_checkpoint(
+    conn: &Connection,
+    analysis_id: &str,
+    position_id: &str,
+    game_id: &str,
+    profile_id: &str,
+    policy: &AnalysisPolicy,
+    checkpoint: &OccurrenceCheckpointInput,
+) -> Result<bool, String> {
+    let existing = conn
+        .query_row(
+            "SELECT id, depth, search_completed
+               FROM analysis_evaluation_checkpoints
+              WHERE position_id = ?1 AND is_latest = 1",
+            params![position_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some((old_id, old_depth, old_completed)) = existing {
+        let depth = checkpoint.depth as i64;
+        let better = depth > old_depth
+            || (depth == old_depth && old_completed == 0 && checkpoint.search_completed);
+        if !better {
+            return Ok(false);
+        }
+        // The partial unique indexes allow one latest and one accepted row per
+        // position: retire the old value before storing the better one.
+        conn.execute(
+            "UPDATE analysis_evaluation_checkpoints
+                SET is_latest = 0, is_accepted = 0,
+                    acceptance = 'superseded',
+                    acceptance_reason = 'replaced by a deeper evaluation'
+              WHERE id = ?1",
+            params![old_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    insert_checkpoint(
+        conn,
+        analysis_id,
+        position_id,
+        game_id,
+        profile_id,
+        policy,
+        checkpoint,
+    )?;
+    Ok(true)
+}
+
+/// The maintained dataset for one engine profile, revision and configuration,
+/// if an earlier save already created it.
+fn find_maintained_analysis(
+    conn: &Connection,
+    game_id: &str,
+    revision_id: &str,
+    engine_profile_id: &str,
+    configuration_key: &str,
+) -> Result<Option<String>, String> {
+    conn.query_row(
+        "SELECT id FROM analysis_datasets
+          WHERE game_id = ?1 AND game_revision_id = ?2 AND engine_profile_id = ?3
+            AND configuration_key = ?4 AND identity_model = 'occurrence'
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1",
+        params![game_id, revision_id, engine_profile_id, configuration_key],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
 }
 
 fn copy_reused_checkpoints(
@@ -712,7 +794,20 @@ fn save_within_transaction(
             None
         };
 
-        let analysis = insert_analysis(conn, &game.id, &revision.id, analysis_input)?;
+        // One maintained dataset per engine profile and configuration: a
+        // later save (Live or Analyze Game) merges into it instead of
+        // creating a rival dataset that could shadow deeper results.
+        let maintained = find_maintained_analysis(
+            conn,
+            &game.id,
+            &revision.id,
+            &analysis_input.engine_profile_id,
+            &config_key,
+        )?;
+        let analysis = match maintained {
+            Some(id) => analysis_datasets::get(conn, &id)?,
+            None => insert_analysis(conn, &game.id, &revision.id, analysis_input)?,
+        };
         let working_plies = analysis_input
             .checkpoints
             .iter()
@@ -738,9 +833,11 @@ fn save_within_transaction(
                     revision.moves.len()
                 ));
             }
-            insert_checkpoint(
+            let position_id = ensure_position(conn, &analysis.id, &game.id, checkpoint)?;
+            merge_checkpoint(
                 conn,
                 &analysis.id,
+                &position_id,
                 &game.id,
                 &analysis_input.engine_profile_id,
                 &analysis_input.policy,
@@ -748,11 +845,9 @@ fn save_within_transaction(
             )?;
         }
 
-        analyses.push(finalize_analysis_status(
-            conn,
-            &analysis.id,
-            total_positions,
-        )?);
+        if !analyses.iter().any(|item: &AnalysisDataset| item.id == analysis.id) {
+            analyses.push(finalize_analysis_status(conn, &analysis.id, total_positions)?);
+        }
     }
 
     Ok(GameAnalysisSaveResult {
@@ -1035,6 +1130,93 @@ mod tests {
     }
 
     #[test]
+    fn repeated_saves_maintain_one_dataset_per_profile_with_best_depth() {
+        let conn = open_test_db();
+        let profile = profile(&conn, "sf", "/tmp/sf");
+        let first = save(
+            &conn,
+            None,
+            "[Event \"one\"]\n\n1. e4 e5 *",
+            &["e2e4", "e7e5"],
+            vec![analysis(&profile.id, vec![checkpoint(0, 10, 20), checkpoint(1, 20, 20)])],
+        );
+        let analysis_id = first.analyses[0].id.clone();
+
+        // A later, shallower run merges into the same dataset: the deeper
+        // values stay, the missing ply keeps its old value.
+        let second = save(
+            &conn,
+            Some(&first.game.id),
+            "[Event \"one\"]\n\n1. e4 e5 *",
+            &["e2e4", "e7e5"],
+            vec![analysis(&profile.id, vec![checkpoint(0, 99, 12)])],
+        );
+        assert_eq!(second.analyses.len(), 1);
+        assert_eq!(second.analyses[0].id, analysis_id, "no rival dataset");
+        let stored = checkpoints_for_analysis(&conn, &analysis_id).unwrap();
+        let latest: Vec<_> = stored.iter().filter(|c| c.is_latest).collect();
+        assert_eq!(latest.len(), 2, "one latest row per position");
+        let at_root = latest.iter().find(|c| c.ply == 0).unwrap();
+        assert_eq!(at_root.depth, 20, "the deeper evaluation wins");
+        assert_eq!(at_root.cp, Some(10));
+
+        // A deeper run replaces the value for its ply only.
+        save(
+            &conn,
+            Some(&first.game.id),
+            "[Event \"one\"]\n\n1. e4 e5 *",
+            &["e2e4", "e7e5"],
+            vec![analysis(&profile.id, vec![checkpoint(0, 42, 30)])],
+        );
+        let stored = checkpoints_for_analysis(&conn, &analysis_id).unwrap();
+        let latest: Vec<_> = stored.iter().filter(|c| c.is_latest).collect();
+        let at_root = latest.iter().find(|c| c.ply == 0).unwrap();
+        assert_eq!(at_root.depth, 30);
+        assert_eq!(at_root.cp, Some(42));
+        assert_eq!(
+            stored.iter().filter(|c| c.acceptance == "superseded").count(),
+            1,
+            "the replaced root row is kept as history"
+        );
+    }
+
+    #[test]
+    fn two_profiles_keep_independent_datasets_for_one_game() {
+        let conn = open_test_db();
+        let stockfish = profile(&conn, "sf", "/tmp/sf");
+        let leela = profile(&conn, "lc0", "/tmp/lc0");
+        let first = save(
+            &conn,
+            None,
+            "[Event \"multi\"]\n\n1. e4 e5 *",
+            &["e2e4", "e7e5"],
+            vec![analysis(&stockfish.id, vec![checkpoint(0, 10, 20)])],
+        );
+        let second = save(
+            &conn,
+            Some(&first.game.id),
+            "[Event \"multi\"]\n\n1. e4 e5 *",
+            &["e2e4", "e7e5"],
+            vec![analysis(&leela.id, vec![checkpoint(1, -50, 15)])],
+        );
+        assert_ne!(first.analyses[0].id, second.analyses[0].id);
+        assert_eq!(second.analyses.len(), 1);
+        let bundle = load_game_analyses(&conn, &first.game.id).unwrap();
+        assert_eq!(bundle.analyses.len(), 2, "one dataset per engine profile");
+        let sf_total = checkpoints_for_analysis(&conn, &first.analyses[0].id)
+            .unwrap()
+            .iter()
+            .filter(|c| c.is_latest)
+            .count();
+        let lc_total = checkpoints_for_analysis(&conn, &second.analyses[0].id)
+            .unwrap()
+            .iter()
+            .filter(|c| c.is_latest)
+            .count();
+        assert_eq!((sf_total, lc_total), (1, 1), "results never mix");
+    }
+
+    #[test]
     fn saving_an_existing_game_keeps_its_id() {
         let conn = open_test_db();
         let profile = profile(&conn, "sf", "/tmp/sf");
@@ -1204,9 +1386,11 @@ mod tests {
     }
 
     #[test]
-    fn multiple_analyses_with_the_same_profile_are_independent() {
+    fn repeated_analyses_for_one_profile_share_their_dataset() {
         let conn = open_test_db();
         let profile = profile(&conn, "sf", "/tmp/sf");
+        // Two inputs for the same profile and policy in one save maintain one
+        // dataset: the equal-depth result keeps the first accepted value.
         let saved = save(
             &conn,
             None,
@@ -1217,20 +1401,11 @@ mod tests {
                 analysis(&profile.id, vec![checkpoint(0, 99, 20)]),
             ],
         );
-        assert_eq!(saved.analyses.len(), 2);
-        assert_ne!(saved.analyses[0].id, saved.analyses[1].id);
-        assert_eq!(
-            saved.analyses[0].configuration_key,
-            saved.analyses[1].configuration_key
-        );
-        assert_eq!(
-            checkpoints_for_analysis(&conn, &saved.analyses[0].id).unwrap()[0].cp,
-            Some(5)
-        );
-        assert_eq!(
-            checkpoints_for_analysis(&conn, &saved.analyses[1].id).unwrap()[0].cp,
-            Some(99)
-        );
+        assert_eq!(saved.analyses.len(), 1);
+        let stored = checkpoints_for_analysis(&conn, &saved.analyses[0].id).unwrap();
+        let latest: Vec<_> = stored.iter().filter(|c| c.is_latest).collect();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].cp, Some(5), "equal depth never overwrites");
     }
 
     #[test]
@@ -1271,25 +1446,31 @@ mod tests {
     #[test]
     fn selected_analysis_never_merges_datasets() {
         let conn = open_test_db();
-        let profile = profile(&conn, "sf", "/tmp/sf");
+        let stockfish = profile(&conn, "sf", "/tmp/sf");
+        let leela = profile(&conn, "lc0", "/tmp/lc0");
         let saved = save(
             &conn,
             None,
             "[Event \"selected\"]\n\n1. e4 e5 *",
             &["e2e4", "e7e5"],
             vec![
-                analysis(&profile.id, vec![checkpoint(0, 1, 20)]),
-                analysis(&profile.id, vec![checkpoint(1, 2, 20)]),
+                analysis(&stockfish.id, vec![checkpoint(0, 1, 20)]),
+                analysis(&leela.id, vec![checkpoint(1, 2, 20)]),
             ],
         );
+        assert_eq!(saved.analyses.len(), 2);
         let first = load_selected_analysis(&conn, &saved.analyses[0].id).unwrap();
         let second = load_selected_analysis(&conn, &saved.analyses[1].id).unwrap();
         assert_eq!(first.checkpoints.len(), 1);
-        assert_eq!(first.checkpoints[0].cp, Some(1));
+        assert!(first
+            .checkpoints
+            .iter()
+            .all(|c| c.analysis_id == saved.analyses[0].id));
         assert!(second
             .checkpoints
             .iter()
             .all(|c| c.analysis_id == saved.analyses[1].id));
+        assert_eq!(first.checkpoints[0].cp, Some(1));
         assert_eq!(second.checkpoints[0].cp, Some(2));
         assert!(first.legacy_checkpoints.is_empty());
         assert_eq!(first.analysis.identity_model, "occurrence");

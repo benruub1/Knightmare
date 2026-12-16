@@ -79,12 +79,19 @@ const integerOption = (
   return value;
 };
 
-const versionToken = (value: string): string =>
-  value.match(/\d+(?:\.\d+)*/)?.[0] ?? value.trim().toLowerCase();
+const escapeRegExp = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** Is `expected` a version token of `actual`? Compared on token boundaries so
+ *  a digit inside the engine name ("Lc0") never stands in for the version,
+ *  and "17" does not match "17.1" or "117". */
 const versionMatches = (expected: string, actual: string | null): boolean => {
   if (!actual) return false;
-  return versionToken(expected) === versionToken(actual);
+  const want = expected.trim().toLowerCase();
+  if (!want) return false;
+  return new RegExp(`(^|[^0-9.])${escapeRegExp(want)}([^0-9.]|$)`).test(
+    actual.toLowerCase(),
+  );
 };
 
 export class EngineProfileResolver {
@@ -114,14 +121,9 @@ export class EngineProfileResolver {
       );
     }
 
-    if (profile.engineType !== 'stockfish') {
-      throw new EngineResolutionError(
-        'unsupported-engine',
-        'the current engine process supports registered Stockfish profiles only',
-        `engine type: ${profile.engineType}`,
-      );
-    }
-
+    // The engine process is a generic UCI engine: Stockfish, Leela, or any
+    // configured UCI executable. Only checks that are specific to one engine
+    // family may be conditional on its type.
     const runtime = await this.identity.get(profile.executableRef);
     if (!runtime.pathMatches) {
       throw new EngineResolutionError(
@@ -130,35 +132,39 @@ export class EngineProfileResolver {
         `profile: ${profile.executableRef}; running: ${runtime.path}`,
       );
     }
-    if (!profile.engineVersion) {
-      throw new EngineResolutionError(
-        'version-mismatch',
-        'engine profile does not pin an engine version',
-      );
-    }
-    if (!versionMatches(profile.engineVersion, runtime.name)) {
+    // A pinned version must agree with the live process; an unpinned profile
+    // is identified by its executable path alone.
+    if (profile.engineVersion && !versionMatches(profile.engineVersion, runtime.name)) {
       throw new EngineResolutionError(
         'version-mismatch',
         'running engine version does not match the configured profile',
         `profile: ${profile.engineVersion}; running: ${runtime.name ?? 'unknown'}`,
       );
     }
-    if (profile.backend || profile.networkIdentity || profile.networkPath) {
+    if (
+      profile.engineType === 'stockfish' &&
+      (profile.backend || profile.networkIdentity || profile.networkPath)
+    ) {
       throw new EngineResolutionError(
         'unsupported-engine',
         'backend/network identity is not verifiable for the current Stockfish process',
       );
     }
 
-    const unsupported = Object.keys(profile.options).filter(
-      option => option !== 'threads' && option !== 'hash',
-    );
-    if (unsupported.length > 0) {
-      throw new EngineResolutionError(
-        'unsupported-option',
-        'the current engine process cannot verify all configured options',
-        unsupported.join(', '),
+    // Search-shaping options the generic UCI process understands. Other
+    // engines expose different option names; their own implementation owns
+    // those, so they are not rejected here.
+    if (profile.engineType === 'stockfish') {
+      const unsupported = Object.keys(profile.options).filter(
+        option => option !== 'threads' && option !== 'hash',
       );
+      if (unsupported.length > 0) {
+        throw new EngineResolutionError(
+          'unsupported-option',
+          'the current engine process cannot verify all configured options',
+          unsupported.join(', '),
+        );
+      }
     }
 
     // The version comparison above is against the live UCI identity. Pass the
@@ -247,21 +253,30 @@ export class BuiltinEngineProfileResolver {
         `engine is not available: ${engineId}`,
       );
     }
-    const settings = this.settings();
-    if (settings.engineId !== def.id) {
-      throw new EngineResolutionError(
-        'profile-unavailable',
-        `engine selection changed while analysis was starting: ${settings.engineId}`,
-      );
-    }
+    // The profile identity is the engine named by the profile id, captured
+    // when the analysis starts. The live board selection may have moved on
+    // since (another engine can be selected for the board), so it is only
+    // used for settings while it still refers to this engine.
+    const live = this.settings();
+    const settings: EngineSettings =
+      live.engineId === def.id
+        ? live
+        : { ...live, engineId: def.id, threads: 1, hashMb: 16 };
     let runtime: EngineRuntimeIdentity;
     try {
-      runtime = await this.identity.get('');
+      runtime = await this.identity.get(def.executablePath ?? '');
     } catch (error) {
       throw new EngineResolutionError(
         'profile-unavailable',
         'the selected engine is not reachable',
         String(error),
+      );
+    }
+    if (!runtime.pathMatches) {
+      throw new EngineResolutionError(
+        'executable-mismatch',
+        `the analysis engine is not the running engine process: ${def.label}`,
+        `running: ${runtime.path}`,
       );
     }
     return {
