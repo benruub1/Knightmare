@@ -496,3 +496,74 @@ test('N: cancelling a promotion restores the position and adds no node', () => {
   assert.ok(app.cg.getFen().startsWith('4k3/P7/8/8/8/8/8/4K3'));
   assert.equal(app.cg.state.turnColor, 'white');
 });
+
+// A position where the a1 knight has exactly one legal move (c2): b3 is
+// occupied by a friendly pawn. Clicking it must not auto-play by default.
+const SINGLE_MOVE_FEN =
+  '[Event "single"]\n[Result "*"]\n[SetUp "1"]\n[FEN "7k/8/8/8/8/1P6/8/N6K w - - 0 1"]\n\n*';
+
+// Chessground hides unused destination squares instead of removing them, so
+// only visible ones describe the current selection.
+const visibleDests = (): string[] =>
+  [...wrap.querySelectorAll<HTMLElement>('square.move-dest')]
+    .filter(el => el.style.display !== 'none')
+    .map(el => squareKey(el) ?? '')
+    .sort();
+
+const boardOptions = (clickSingleLegalMove: boolean) => ({
+  animation: { enabled: false, duration: 0 },
+  showDests: true,
+  lastMove: true,
+  check: true,
+  clickSingleLegalMove,
+});
+
+test('O: clicking a piece with one legal move only selects it by default', async () => {
+  app.setPgn(SINGLE_MOVE_FEN);
+  app.setBoardOptions(boardOptions(false));
+  await flush();
+  const [x, y] = squareCenter('a1');
+  fire(boardEl, 'mousedown', x, y);
+  await flush();
+
+  assert.equal(app.node.ply, 0, 'no move is played while the option is off');
+  assert.equal(app.cg.state.selected, 'a1');
+  assert.deepEqual(visibleDests(), ['c2'], 'the single destination is highlighted');
+  fire(win.document, 'mouseup', x, y);
+  await flush();
+  // A plain click leaves the piece selected; clear it before the next test.
+  app.cg.selectSquare(null);
+  app.setPgn('*');
+});
+
+test('P: clicking a piece with one legal move plays it when the option is on', async () => {
+  app.setPgn(SINGLE_MOVE_FEN);
+  app.setBoardOptions(boardOptions(true));
+  await flush();
+  const [x, y] = squareCenter('a1');
+  fire(boardEl, 'mousedown', x, y);
+  await flush();
+
+  assert.equal(app.node.san, 'Nc2', 'the only legal move is played immediately');
+  assert.equal(app.node.uci, 'a1c2');
+  fire(win.document, 'mouseup', x, y);
+  await flush();
+
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(false));
+});
+
+test('Q: the option does not play a piece that has several legal moves', async () => {
+  app.setBoardOptions(boardOptions(true));
+  await flush();
+  const [x, y] = squareCenter('e2');
+  fire(boardEl, 'mousedown', x, y);
+  await flush();
+
+  assert.equal(app.node.ply, 0, 'a piece with two destinations is only selected');
+  assert.equal(app.cg.state.selected, 'e2');
+  assert.deepEqual(visibleDests(), ['e3', 'e4']);
+  fire(win.document, 'mouseup', x, y);
+  await flush();
+  app.setBoardOptions(boardOptions(false));
+});

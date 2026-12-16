@@ -1094,6 +1094,8 @@ panel = new EvalPanel(cevalEl, gaugeEl, {
 // PV lines start collapsed to one ellipsised row; restore which lines the
 // user previously expanded (ceval.expanded-lines).
 panel.setExpandedLines(loadExpandedLines(localStorage));
+// Evaluated-move count is a general engine-info preference (Settings → Engines).
+panel.setShowEvaluatedMoves(preferences.showEvalMoves);
 
 /**
  * Show the tags of the game currently loaded in the analysis tree. Called from
@@ -2243,6 +2245,7 @@ const syncPreferences = (): void => {
     custom: preferences.soundCustom,
   });
   app.setBoardOptions(boardOptions(preferences));
+  panel.setShowEvaluatedMoves(preferences.showEvalMoves);
   settingsView?.update(preferences);
 };
 

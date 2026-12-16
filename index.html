@@ -519,7 +519,10 @@
               <option value="white">As White</option>
               <option value="black">As Black</option>
             </select>
-            <select class="games__browse-opponent" aria-label="Filter by opponent"></select>
+            <div class="games__browse-opponent-field">
+              <input class="games__browse-opponent" type="search" placeholder="Any opponent" aria-label="Filter by opponent" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" />
+              <ul class="games__opponent-suggestions" role="listbox" aria-label="Opponent suggestions" hidden></ul>
+            </div>
             <select class="games__browse-result" aria-label="Filter by result">
               <option value="">Any result</option>
               <option value="win">Win (player)</option>
@@ -810,6 +813,18 @@
               A missing or non-executable file is rejected before any process starts.
             </p>
           </section>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">Engine information</h3>
+            <label class="settings__check">
+              <input type="checkbox" data-pref="showEvalMoves" />
+              <span>Show the number of evaluated moves</span>
+            </label>
+            <p class="settings__group-hint">
+              Adds the engine's current root-move count after the node rate in the
+              engine info bar. Off by default.
+            </p>
+          </section>
         </section>
 
         <section class="settings__panel" id="settings-panel-gameplay" role="tabpanel" aria-labelledby="settings-tab-gameplay" data-settings-panel="gameplay" hidden>
@@ -839,6 +854,18 @@
               <input type="checkbox" data-pref="showCheck" />
               <span>Highlight a king in check</span>
             </label>
+          </section>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">Click to move</h3>
+            <label class="settings__check">
+              <input type="checkbox" data-pref="clickSingleLegalMove" />
+              <span>Only one possible move: play it when the piece is clicked</span>
+            </label>
+            <p class="settings__group-hint">
+              When a piece has exactly one legal destination, clicking it plays that
+              move immediately. Off by default.
+            </p>
           </section>
         </section>
 

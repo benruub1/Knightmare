@@ -293,7 +293,8 @@ interface Harness {
   searchEl: HTMLInputElement;
   suggestionsEl: HTMLElement;
   colorEl: HTMLSelectElement;
-  opponentEl: HTMLSelectElement;
+  opponentEl: HTMLInputElement;
+  opponentSuggestionsEl: HTMLElement;
   resultEl: HTMLSelectElement;
   locationEl: HTMLElement;
   sortEl: HTMLSelectElement;
@@ -342,7 +343,8 @@ const harness = (backend = new GamesBackend()): Harness => {
     searchEl: root.querySelector<HTMLInputElement>('.games__browse-search')!,
     suggestionsEl: root.querySelector<HTMLElement>('.games__player-suggestions')!,
     colorEl: root.querySelector<HTMLSelectElement>('.games__browse-color')!,
-    opponentEl: root.querySelector<HTMLSelectElement>('.games__browse-opponent')!,
+    opponentEl: root.querySelector<HTMLInputElement>('.games__browse-opponent')!,
+    opponentSuggestionsEl: root.querySelector<HTMLElement>('.games__opponent-suggestions')!,
     resultEl: root.querySelector<HTMLSelectElement>('.games__browse-result')!,
     locationEl: root.querySelector<HTMLElement>('.games__browse-location')!,
     sortEl: root.querySelector<HTMLSelectElement>('.games__browse-sort')!,
@@ -772,12 +774,30 @@ test('gamesView: rows select on click; opening is an explicit action', async () 
   first.click();
   assert.equal(first.dataset.selected, 'true');
   assert.equal(first.getAttribute('aria-pressed'), 'true');
+  first.click();
+  assert.equal(first.dataset.selected, 'false', 'a separate click deselects');
+  first.click();
+  assert.equal(first.dataset.selected, 'true');
   assert.deepEqual(h.opens, [], 'clicking a row does not open the game');
   assert.equal(h.selectedCountEl.textContent, '1');
   assert.equal(h.bulkEl.hidden, false);
   h.bulkOpenBtn.click();
   assert.deepEqual(h.openedGroups, [['g1']], 'one game uses the same collection path');
   assert.deepEqual(h.opens, []);
+  h.shell.remove();
+});
+
+test('gamesView: a fast double-click opens the row', async () => {
+  const h = harness();
+  h.backend.games = [row('g1'), row('g2', { whiteName: 'Gamma', blackName: 'Delta' })];
+  await h.view.refresh();
+  const first = h.rowsEl.querySelector<HTMLElement>('.games__browse-row')!;
+  // Native double-click: two clicks (which cancel out) plus dblclick.
+  first.click();
+  first.click();
+  first.dispatchEvent(new win.MouseEvent('dblclick', { bubbles: true }));
+  assert.deepEqual(h.openedGroups, [['g1']], 'the double-clicked game opens');
+  assert.deepEqual(h.opens, [], 'one game uses the collection path');
   h.shell.remove();
 });
 
@@ -1300,11 +1320,61 @@ test('gamesView: one player field suggests names and offers Any player first', a
   assert.deepEqual(suggestions.map(o => o.textContent), ['Boris']);
   suggestions[0].click();
   assert.equal(lastQuery(h).playerId, 'p2');
+  // The pending keystroke must not turn the committed player name into a
+  // free-text search after the debounce fires.
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(lastQuery(h).playerId, 'p2');
+  assert.equal(lastQuery(h).search, null);
 
   h.searchEl.value = '';
   h.searchEl.dispatchEvent(new win.Event('focus'));
   h.suggestionsEl.querySelector<HTMLElement>('[data-player-id=""]')!.click();
   assert.equal(lastQuery(h).playerId, null);
+  h.shell.remove();
+});
+
+test('gamesView: an opponent field matches names and commits the picked player', async () => {
+  const h = harness();
+  h.backend.players = [statsPlayer('p1', 'Alice'), statsPlayer('p2', 'Boris')];
+  await h.view.refresh();
+
+  h.opponentEl.dispatchEvent(new win.Event('focus'));
+  assert.deepEqual(
+    [...h.opponentSuggestionsEl.querySelectorAll<HTMLElement>('.games__player-suggestion')].map(
+      option => option.textContent,
+    ),
+    ['Any opponent', 'Alice', 'Boris'],
+    'the same combobox pattern as the player field',
+  );
+
+  h.opponentEl.value = 'bo';
+  h.opponentEl.dispatchEvent(new win.Event('input'));
+  const matches = [
+    ...h.opponentSuggestionsEl.querySelectorAll<HTMLElement>('.games__player-suggestion'),
+  ];
+  assert.deepEqual(
+    matches.map(option => option.textContent),
+    ['Boris'],
+    'a partial, case-insensitive name narrows the suggestions',
+  );
+  matches[0]!.click();
+  assert.equal(h.opponentEl.value, 'Boris');
+  assert.equal(lastQuery(h).opponentPlayerId, 'p2');
+
+  // Free text that was never picked is not a filter; leaving the field puts
+  // the committed player's name back.
+  h.opponentEl.value = 'Bor';
+  h.opponentEl.dispatchEvent(new win.Event('input'));
+  h.opponentEl.dispatchEvent(new win.Event('blur'));
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(h.opponentEl.value, 'Boris');
+  assert.equal(lastQuery(h).opponentPlayerId, 'p2');
+
+  h.opponentEl.value = '';
+  h.opponentEl.dispatchEvent(new win.Event('focus'));
+  h.opponentSuggestionsEl.querySelector<HTMLElement>('[data-player-id=""]')!.click();
+  assert.equal(lastQuery(h).opponentPlayerId, null);
+  assert.equal(h.opponentEl.value, '', 'Any opponent restores the prompt');
   h.shell.remove();
 });
 

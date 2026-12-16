@@ -155,10 +155,14 @@ export interface AppPreferences {
   pieceSet: string;
   coordinates: boolean;
   evalBar: boolean;
+  /** Append the engine's evaluated root-move count to the engine info bar. */
+  showEvalMoves: boolean;
   pieceAnimation: boolean;
   showDests: boolean;
   showLastMove: boolean;
   showCheck: boolean;
+  /** Clicking a piece with exactly one legal destination plays that move. */
+  clickSingleLegalMove: boolean;
   soundEnabled: boolean;
   /** Master volume, 0..1, multiplied by each event's own volume. */
   soundVolume: number;
@@ -177,10 +181,12 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   pieceSet: DEFAULT_PIECE_SET,
   coordinates: true,
   evalBar: true,
+  showEvalMoves: false,
   pieceAnimation: true,
   showDests: true,
   showLastMove: true,
   showCheck: true,
+  clickSingleLegalMove: false,
   soundEnabled: true,
   soundVolume: 0.7,
   soundVolumes: defaultSoundVolumes(),
@@ -254,6 +260,10 @@ export function loadPreferences(store: KeyValueStore): AppPreferences {
     pieceSet: PIECE_SETS.some(s => s.id === pieces) ? pieces : DEFAULT_PREFERENCES.pieceSet,
     coordinates: readBool(store.getItem(LS_KEYS.coordinates), DEFAULT_PREFERENCES.coordinates),
     evalBar: readBool(store.getItem(LS_KEYS.evalBar), DEFAULT_PREFERENCES.evalBar),
+    showEvalMoves: readBool(
+      store.getItem(LS_KEYS.showEvalMoves),
+      DEFAULT_PREFERENCES.showEvalMoves,
+    ),
     pieceAnimation: readBool(
       store.getItem(LS_KEYS.pieceAnimation),
       DEFAULT_PREFERENCES.pieceAnimation,
@@ -261,6 +271,10 @@ export function loadPreferences(store: KeyValueStore): AppPreferences {
     showDests: readBool(store.getItem(LS_KEYS.showDests), DEFAULT_PREFERENCES.showDests),
     showLastMove: readBool(store.getItem(LS_KEYS.showLastMove), DEFAULT_PREFERENCES.showLastMove),
     showCheck: readBool(store.getItem(LS_KEYS.showCheck), DEFAULT_PREFERENCES.showCheck),
+    clickSingleLegalMove: readBool(
+      store.getItem(LS_KEYS.clickSingleLegalMove),
+      DEFAULT_PREFERENCES.clickSingleLegalMove,
+    ),
     soundEnabled: readBool(store.getItem(LS_KEYS.soundEnabled), DEFAULT_PREFERENCES.soundEnabled),
     soundVolume: readVolume(store.getItem(LS_KEYS.soundVolume), DEFAULT_PREFERENCES.soundVolume),
     soundVolumes: readSoundVolumes(store.getItem(LS_KEYS.soundVolumes)),
@@ -281,10 +295,12 @@ const KEY_OF: Record<keyof AppPreferences, string> = {
   pieceSet: LS_KEYS.pieceSet,
   coordinates: LS_KEYS.coordinates,
   evalBar: LS_KEYS.evalBar,
+  showEvalMoves: LS_KEYS.showEvalMoves,
   pieceAnimation: LS_KEYS.pieceAnimation,
   showDests: LS_KEYS.showDests,
   showLastMove: LS_KEYS.showLastMove,
   showCheck: LS_KEYS.showCheck,
+  clickSingleLegalMove: LS_KEYS.clickSingleLegalMove,
   soundEnabled: LS_KEYS.soundEnabled,
   soundVolume: LS_KEYS.soundVolume,
   soundVolumes: LS_KEYS.soundVolumes,
@@ -355,9 +371,11 @@ export const boardOptions = (
   showDests: boolean;
   lastMove: boolean;
   check: boolean;
+  clickSingleLegalMove: boolean;
 } => ({
   animation: { enabled: prefs.pieceAnimation, duration: 200 },
   showDests: prefs.showDests,
   lastMove: prefs.showLastMove,
   check: prefs.showCheck,
+  clickSingleLegalMove: prefs.clickSingleLegalMove,
 });

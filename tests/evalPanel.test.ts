@@ -225,6 +225,44 @@ test('computing: thinking ellipsis then depth meta; pv rows with scores for mult
   assert.equal(rows[1]!.querySelector('strong')?.textContent, '−#5');
 });
 
+test('evaluated move count is off by default and follows nodes when enabled', () => {
+  setConfiguredEngines([
+    { id: 'engine-1', label: 'TestFish 19', executablePath: '/opt/testfish' },
+  ]);
+  try {
+    const { host, panel } = makePanel();
+    panel.update(
+      state({
+        enabled: true,
+        status: 'computing',
+        fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+        settings: { ...DEFAULT_SETTINGS, engineId: 'configured:engine-1' },
+        eval: {
+          depth: 12,
+          nodes: 800_000,
+          millis: 1000,
+          pvs: [{ score: { cp: 20 }, moves: ['e2e4'] }],
+          moves: 23,
+        },
+      }),
+      'white',
+    );
+    const moves = host.querySelector<HTMLElement>('.ceval__moves')!;
+    assert.equal(moves.textContent, '', 'hidden until the preference is enabled');
+
+    const stats = [...host.querySelector('.ceval__row--stats')!.children];
+    assert.equal(stats[1], host.querySelector('.ceval__nodes'), 'nodes come first');
+    assert.equal(stats[2], moves, 'the count follows the node rate');
+
+    panel.setShowEvaluatedMoves(true);
+    assert.equal(moves.textContent, 'Moves 23');
+    panel.setShowEvaluatedMoves(false);
+    assert.equal(moves.textContent, '');
+  } finally {
+    setConfiguredEngines([]);
+  }
+});
+
 test('lines = 0 hides the pv box even with eval present', () => {
   const { host, panel } = makePanel();
   panel.update(
@@ -394,7 +432,8 @@ test('the engine header splits into a tall main row and a compact stats row', ()
   const stats = [...bar.children[1]!.children].map(child => child.className);
   assert.equal(stats[0], 'ceval__depth');
   assert.equal(stats[1], 'ceval__nodes');
-  assert.equal(stats[2], 'ceval__progress');
+  assert.equal(stats[2], 'ceval__moves', 'evaluated moves follow the node rate');
+  assert.equal(stats[3], 'ceval__progress');
 });
 
 test('gear opens settings; sliders/select/number changes report new values', () => {

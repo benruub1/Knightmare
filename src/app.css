@@ -2087,7 +2087,8 @@ body[data-eval-bar='off'] .eval-gauge {
 }
 
 .ceval__depth,
-.ceval__nodes {
+.ceval__nodes,
+.ceval__moves {
   flex: none;
   white-space: nowrap;
 }
@@ -3762,13 +3763,15 @@ index {
   padding: 0.4em 0.5em;
 }
 
-.games__browse-player-field {
+.games__browse-player-field,
+.games__browse-opponent-field {
   position: relative;
   flex: 1 1 9em;
   min-width: 9em;
 }
 
-.games__browse-player-field > input {
+.games__browse-player-field > input,
+.games__browse-opponent-field > input {
   box-sizing: border-box;
   width: 100%;
   min-width: 9em;
@@ -3781,7 +3784,8 @@ index {
   padding: 0.4em 0.5em;
 }
 
-.games__player-suggestions {
+.games__player-suggestions,
+.games__opponent-suggestions {
   position: absolute;
   z-index: 12;
   top: calc(100% + 2px);
@@ -3798,7 +3802,8 @@ index {
   box-shadow: 0 4px 12px rgb(0 0 0 / 0.4);
 }
 
-.games__player-suggestions[hidden] {
+.games__player-suggestions[hidden],
+.games__opponent-suggestions[hidden] {
   display: none;
 }
 

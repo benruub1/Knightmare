@@ -57,6 +57,9 @@ export class App {
   nodeList: TreeNode[] = [];
   orientation: Color = 'white';
   cg!: Api;
+  /** Settings → Gameplay: a clicked piece whose only legal move is a single
+   *  destination plays that move immediately. */
+  private clickSingleLegalMove = false;
   events: AppEvents;
   /** Dismisses an open promotion overlay; set while a promotion is pending. */
   private pendingPromotion?: () => void;
@@ -188,7 +191,9 @@ export class App {
     showDests: boolean;
     lastMove: boolean;
     check: boolean;
+    clickSingleLegalMove: boolean;
   }): void {
+    this.clickSingleLegalMove = options.clickSingleLegalMove;
     this.cg.set({
       animation: options.animation,
       movable: { showDests: options.showDests },
@@ -391,6 +396,16 @@ export class App {
         move: (orig, dest) => {
           this.clearDragHover();
           this.userMove(orig, dest);
+        },
+        select: key => {
+          if (!this.clickSingleLegalMove) return;
+          // Chessground defers its event callbacks, so by now a click that
+          // selected `key` has already updated the board state. A click on a
+          // destination (or a deselect) leaves another key selected or none.
+          if (this.cg.state.selected !== key) return;
+          const targets = this.node.dests().get(key);
+          if (!targets || targets.length !== 1) return;
+          this.userMove(key, targets[0]);
         },
       },
       draggable: { showGhost: true },

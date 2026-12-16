@@ -143,6 +143,9 @@ export class EvalPanel {
   private metaEl!: HTMLElement;
   private depthEl!: HTMLElement;
   private nodesEl!: HTMLElement;
+  private movesEl!: HTMLElement;
+  /** Settings → Engines: append the root-move count after the node rate. */
+  private showEvalMoves = false;
   private progressEl!: HTMLElement;
   private retryEl!: HTMLButtonElement;
   private gearEl!: HTMLButtonElement;
@@ -332,6 +335,12 @@ export class EvalPanel {
     if (this.lastState) this.renderPvs(this.lastState);
   }
 
+  /** Settings → Engines: show the engine's evaluated root-move count. */
+  setShowEvaluatedMoves(show: boolean): void {
+    this.showEvalMoves = show;
+    if (this.lastState) this.update(this.lastState, this.orientation);
+  }
+
   private buildBar(host: HTMLElement): void {
     host.innerHTML = '';
 
@@ -399,7 +408,9 @@ export class EvalPanel {
     this.depthEl.className = 'ceval__depth';
     this.nodesEl = this.doc.createElement('span');
     this.nodesEl.className = 'ceval__nodes';
-    statsRow.append(this.depthEl, this.nodesEl, progress);
+    this.movesEl = this.doc.createElement('span');
+    this.movesEl.className = 'ceval__moves';
+    statsRow.append(this.depthEl, this.nodesEl, this.movesEl, progress);
 
     bar.append(mainRow, statsRow);
     host.append(bar);
@@ -729,6 +740,11 @@ export class EvalPanel {
     const evalNow = on && hasEngine ? state.eval : undefined;
     this.depthEl.textContent = evalNow ? `Depth ${evalNow.depth}` : '';
     this.nodesEl.textContent = evalNow ? npsText(evalNow.nodes, evalNow.millis) : '';
+    // Optional root-move count, after the node rate (Settings → Engines).
+    this.movesEl.textContent =
+      evalNow && this.showEvalMoves && (evalNow.moves ?? 0) > 0
+        ? `Moves ${evalNow.moves}`
+        : '';
 
     const pct =
       state.status === 'computing' &&

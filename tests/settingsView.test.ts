@@ -214,6 +214,14 @@ test('checkbox and volume controls report preference changes', () => {
   coordinates.checked = false;
   coordinates.dispatchEvent(new root.ownerDocument.defaultView!.Event('input', { bubbles: true }));
 
+  const showEvalMoves = root.querySelector<HTMLInputElement>('[data-pref="showEvalMoves"]')!;
+  showEvalMoves.checked = true;
+  showEvalMoves.dispatchEvent(new root.ownerDocument.defaultView!.Event('input', { bubbles: true }));
+
+  const clickSingle = root.querySelector<HTMLInputElement>('[data-pref="clickSingleLegalMove"]')!;
+  clickSingle.checked = true;
+  clickSingle.dispatchEvent(new root.ownerDocument.defaultView!.Event('input', { bubbles: true }));
+
   const volume = root.querySelector<HTMLInputElement>('[data-pref="soundVolume"]')!;
   volume.value = '25';
   volume.dispatchEvent(new root.ownerDocument.defaultView!.Event('input', { bubbles: true }));
@@ -224,6 +232,8 @@ test('checkbox and volume controls report preference changes', () => {
 
   assert.deepEqual(calls, [
     { coordinates: false },
+    { showEvalMoves: true },
+    { clickSingleLegalMove: true },
     { soundVolume: 0.25 },
     { soundVolumes: { ...DEFAULT_PREFERENCES.soundVolumes, capture: 0.4 } },
   ]);
@@ -261,6 +271,8 @@ test('update() mirrors preferences back into every control', () => {
     pieceSet: 'merida',
     coordinates: false,
     evalBar: false,
+    showEvalMoves: true,
+    clickSingleLegalMove: true,
     fullscreen: true,
     soundVolume: 0.25,
     soundVolumes: { ...DEFAULT_PREFERENCES.soundVolumes, check: 0.3 },
@@ -282,6 +294,8 @@ test('update() mirrors preferences back into every control', () => {
   );
   assert.equal(root.querySelector<HTMLInputElement>('[data-pref="coordinates"]')!.checked, false);
   assert.equal(root.querySelector<HTMLInputElement>('[data-pref="evalBar"]')!.checked, false);
+  assert.equal(root.querySelector<HTMLInputElement>('[data-pref="showEvalMoves"]')!.checked, true);
+  assert.equal(root.querySelector<HTMLInputElement>('[data-pref="clickSingleLegalMove"]')!.checked, true);
   assert.equal(root.querySelector<HTMLInputElement>('[data-fullscreen]')!.checked, true);
   assert.equal(root.querySelector<HTMLInputElement>('[data-pref="soundVolume"]')!.value, '25');
   assert.equal(root.querySelector('[data-sound-volume-label]')!.textContent, '25%');
@@ -709,4 +723,16 @@ test('a failed engine test is reported without crashing the form', async () => {
   const status = root.querySelector<HTMLElement>('[data-engine-form-status]')!;
   assert.match(status.textContent ?? '', /Engine test failed.*not executable/);
   assert.equal(status.dataset.state, 'error');
+});
+
+test('evaluated moves belong to Engines and click-to-move to Gameplay, both off by default', () => {
+  const { root } = setup();
+  const engines = root.querySelector<HTMLElement>('[data-settings-panel="engines"]')!;
+  const gameplay = root.querySelector<HTMLElement>('[data-settings-panel="gameplay"]')!;
+  const evalMoves = engines.querySelector<HTMLInputElement>('[data-pref="showEvalMoves"]');
+  const clickSingle = gameplay.querySelector<HTMLInputElement>('[data-pref="clickSingleLegalMove"]');
+  assert.ok(evalMoves, 'the evaluated-move option is a general engine setting');
+  assert.ok(clickSingle, 'the single-move option is a gameplay setting');
+  assert.equal(evalMoves.checked, false);
+  assert.equal(clickSingle.checked, false);
 });

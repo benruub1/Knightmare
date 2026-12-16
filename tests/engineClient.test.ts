@@ -185,6 +185,37 @@ test('info lines aggregate by multipv and convert to white POV', async () => {
   ]);
 });
 
+test('root-move progress survives info lines and resets with the search', async () => {
+  const { t, client } = setup();
+  await client.init();
+  client.enable();
+  client.analyse(START_FEN, 'w');
+  const info = {
+    kind: 'info' as const,
+    gen: 1,
+    fen: START_FEN,
+    depth: 10,
+    multipv: 1,
+    score: { type: 'cp' as const, cp: 5 },
+    nodes: 500,
+    millis: 5,
+    pv: ['e2e4'],
+  };
+  // A progress line before the first scored line has nothing to annotate.
+  t.emit({ kind: 'rootMoves', gen: 1, fen: START_FEN, moves: 4 });
+  assert.equal(client.getState().eval, undefined);
+  t.emit(info);
+  assert.equal(client.getState().eval?.moves, 4, 'progress is kept with the snapshot');
+  t.emit({ kind: 'rootMoves', gen: 1, fen: START_FEN, moves: 9 });
+  assert.equal(client.getState().eval?.moves, 9);
+  t.emit({ ...info, depth: 11 });
+  assert.equal(client.getState().eval?.moves, 9, 'a later info line preserves the count');
+
+  client.analyse(BLACK_FEN, 'b');
+  t.emit({ ...info, gen: 2, fen: BLACK_FEN, pv: ['e7e5'] });
+  assert.equal(client.getState().eval?.moves, 0, 'a new search starts the count over');
+});
+
 test('stale-generation info and bestmove are dropped', async () => {
   const { t, client } = setup();
   await client.init();

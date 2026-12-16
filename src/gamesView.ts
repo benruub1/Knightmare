@@ -104,7 +104,8 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   const searchEl = root.querySelector<HTMLInputElement>('.games__browse-search')!;
   const suggestionsEl = root.querySelector<HTMLElement>('.games__player-suggestions')!;
   const colorEl = root.querySelector<HTMLSelectElement>('.games__browse-color')!;
-  const opponentEl = root.querySelector<HTMLSelectElement>('.games__browse-opponent')!;
+  const opponentEl = root.querySelector<HTMLInputElement>('.games__browse-opponent')!;
+  const opponentSuggestionsEl = root.querySelector<HTMLElement>('.games__opponent-suggestions')!;
   const resultEl = root.querySelector<HTMLSelectElement>('.games__browse-result')!;
   const fromEl = root.querySelector<HTMLInputElement>('.games__browse-from')!;
   const toEl = root.querySelector<HTMLInputElement>('.games__browse-to')!;
@@ -600,6 +601,13 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     return query;
   };
 
+  const openRow = (gameId: string): void => {
+    // Same path as the toolbar: the shell decides whether a single game is
+    // loaded into Analysis or pinned as a collection.
+    if (opts.onOpenGames) opts.onOpenGames([gameId]);
+    else opts.onOpen?.(gameId);
+  };
+
   const renderRows = (): void => {
     rowsEl.innerHTML = '';
     if (!rows.length) {
@@ -656,6 +664,10 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         renderBulk();
       };
       item.addEventListener('click', toggle);
+      // A fast double-click opens the game. The two native clicks still ran
+      // toggle() and cancel each other out, so a slower pair of clicks keeps
+      // selecting/deselecting instead of opening anything.
+      item.addEventListener('dblclick', () => openRow(row.id));
       item.addEventListener('keydown', e => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -675,16 +687,90 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     moreBtn.hidden = rows.length >= total;
   };
 
-  /** A player filter is a single text field: typing narrows the suggestions,
-   *  and picking one commits the player id. "Any player" is always first when
-   *  the field is empty (and is itself searchable). */
-  const hideSuggestions = (): void => {
-    suggestionsEl.hidden = true;
-    suggestionsEl.replaceChildren();
-    searchEl.setAttribute('aria-expanded', 'false');
+  /** Both player filters are single text fields: typing narrows the
+   *  suggestions, and picking one commits the player id. "Any player"/
+   *  "Any opponent" is always first when the field is empty (and is itself
+   *  searchable). */
+  interface PlayerCombobox {
+    render(): void;
+    hide(): void;
+    refresh(): void;
+  }
+
+  const createPlayerCombobox = (
+    input: HTMLInputElement,
+    list: HTMLElement,
+    options: {
+      anyLabel: string;
+      selectedId: () => string;
+      onSelect: (id: string, label: string) => void;
+      onInput?: (value: string) => void;
+      restoreOnBlur?: () => void;
+    },
+  ): PlayerCombobox => {
+    const render = (): void => {
+      const query = input.value.trim().toLowerCase();
+      const matches = players.filter(player => player.name.toLowerCase().includes(query));
+      const anyLabel = options.anyLabel;
+      const entries = [
+        ...(!query || anyLabel.toLowerCase().includes(query)
+          ? [{ id: '', label: anyLabel }]
+          : []),
+        ...matches.map(player => ({ id: player.id, label: player.name })),
+      ];
+      list.replaceChildren();
+      for (const entry of entries) {
+        const item = document.createElement('li');
+        item.className = 'games__player-suggestion';
+        item.setAttribute('role', 'option');
+        item.dataset.playerId = entry.id;
+        item.setAttribute('aria-selected', String(entry.id === options.selectedId()));
+        item.textContent = entry.label;
+        item.addEventListener('mousedown', event => event.preventDefault());
+        item.addEventListener('click', () => options.onSelect(entry.id, entry.label));
+        list.append(item);
+      }
+      list.hidden = entries.length === 0;
+      input.setAttribute('aria-expanded', String(!list.hidden));
+    };
+    const hide = (): void => {
+      list.hidden = true;
+      list.replaceChildren();
+      input.setAttribute('aria-expanded', 'false');
+    };
+    input.addEventListener('focus', render);
+    input.addEventListener('input', () => {
+      render();
+      options.onInput?.(input.value);
+    });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Escape') hide();
+      if (event.key === 'Enter') {
+        const first = list.querySelector<HTMLElement>('.games__player-suggestion');
+        if (first && !list.hidden) {
+          event.preventDefault();
+          first.click();
+        }
+      }
+    });
+    input.addEventListener('blur', () =>
+      window.setTimeout(() => {
+        hide();
+        options.restoreOnBlur?.();
+      }, 120),
+    );
+    return {
+      render,
+      hide,
+      refresh: () => {
+        if (!list.hidden) render();
+      },
+    };
   };
 
   const selectPlayer = (id: string, label: string): void => {
+    // A pending keystroke must not re-apply the typed text after the commit.
+    clearTimeout(searchDebounce);
     browse.playerId = id;
     browse.search = '';
     searchEl.value = id ? label : '';
@@ -692,51 +778,26 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       browse.color = '';
       colorEl.value = '';
     }
-    hideSuggestions();
-    renderPlayerOptions();
+    playerCombo.hide();
+    syncPlayerFilters();
     applyFilterChange();
   };
 
-  const renderSuggestions = (): void => {
-    const query = searchEl.value.trim().toLowerCase();
-    const matches = players.filter(player => player.name.toLowerCase().includes(query));
-    const options = [
-      ...(!query || 'any player'.includes(query) ? [{ id: '', label: 'Any player' }] : []),
-      ...matches.map(player => ({ id: player.id, label: player.name })),
-    ];
-    suggestionsEl.replaceChildren();
-    for (const option of options) {
-      const item = document.createElement('li');
-      item.className = 'games__player-suggestion';
-      item.setAttribute('role', 'option');
-      item.dataset.playerId = option.id;
-      item.setAttribute('aria-selected', String(option.id === browse.playerId));
-      item.textContent = option.label;
-      item.addEventListener('mousedown', event => event.preventDefault());
-      item.addEventListener('click', () => selectPlayer(option.id, option.label));
-      suggestionsEl.append(item);
+  const syncPlayerFilters = (): void => {
+    if (browse.playerId && !players.some(p => p.id === browse.playerId)) {
+      browse.playerId = '';
+      searchEl.value = '';
     }
-    suggestionsEl.hidden = options.length === 0;
-    searchEl.setAttribute('aria-expanded', String(!suggestionsEl.hidden));
-  };
-
-  const renderPlayerOptions = (): void => {
-    const keepOpponent = browse.opponentId;
-    const select = opponentEl;
-    select.innerHTML = '';
-    const prompt = document.createElement('option');
-    prompt.value = '';
-    prompt.textContent = 'Any opponent';
-    select.append(prompt);
-    for (const player of players) {
-      const option = document.createElement('option');
-      option.value = player.id;
-      option.textContent = player.name;
-      select.append(option);
+    if (browse.opponentId && !players.some(p => p.id === browse.opponentId)) {
+      browse.opponentId = '';
     }
-    select.value = players.some(p => p.id === keepOpponent) ? keepOpponent : '';
-    if (!select.value) browse.opponentId = '';
-    if (browse.playerId && !players.some(p => p.id === browse.playerId)) browse.playerId = '';
+    // Keep the committed opponent name visible unless the field is focused
+    // (the user may be part-way through typing a new one).
+    if (root.ownerDocument.activeElement !== opponentEl) {
+      opponentEl.value = players.find(p => p.id === browse.opponentId)?.name ?? '';
+    }
+    playerCombo.refresh();
+    opponentCombo.refresh();
     // Perspective results and color need a player on the board.
     const hasPlayer = browse.playerId !== '';
     colorEl.disabled = !hasPlayer;
@@ -748,6 +809,33 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       resultEl.value = '';
     }
   };
+
+  const playerCombo = createPlayerCombobox(searchEl, suggestionsEl, {
+    anyLabel: 'Any player',
+    selectedId: () => browse.playerId,
+    onSelect: selectPlayer,
+    onInput: value => {
+      clearTimeout(searchDebounce);
+      searchDebounce = setTimeout(() => {
+        browse.search = value;
+        void loadBrowse(false);
+      }, SEARCH_DEBOUNCE_MS);
+    },
+  });
+
+  const opponentCombo = createPlayerCombobox(opponentEl, opponentSuggestionsEl, {
+    anyLabel: 'Any opponent',
+    selectedId: () => browse.opponentId,
+    onSelect: (id, label) => {
+      browse.opponentId = id;
+      opponentEl.value = id ? label : '';
+      opponentCombo.hide();
+      applyFilterChange();
+    },
+    restoreOnBlur: () => {
+      opponentEl.value = players.find(p => p.id === browse.opponentId)?.name ?? '';
+    },
+  });
 
   const renderLocationOptions = (): void => {
     if (!findNode(browse.location)) browse.location = ALL_NODE_KEY;
@@ -785,14 +873,14 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     }
   };
 
-  /** Players for the filter selects; the location menu follows collections. */
+  /** Players for the filter comboboxes; the location menu follows collections. */
   const loadMeta = async (): Promise<void> => {
     const mine = ++metaSeq;
     try {
       const nextPlayers = await api.queryPlayers({ limit: 500 });
       if (mine !== metaSeq) return;
       players = nextPlayers.items;
-      renderPlayerOptions();
+      syncPlayerFilters();
       renderLocationOptions();
     } catch (e) {
       if (mine === metaSeq) browseErrorEl.textContent = String(e);
@@ -807,7 +895,8 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     clearTimeout(searchDebounce);
     browse = { ...freshBrowse(), sort: browse.sort, includeUndated: browse.includeUndated };
     searchEl.value = '';
-    hideSuggestions();
+    playerCombo.hide();
+    opponentCombo.hide();
     colorEl.value = '';
     opponentEl.value = '';
     resultEl.value = '';
@@ -818,7 +907,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     activeTreeNodeKey = null;
     selectedFilterKeys = [];
     filterDropdown?.setKeys([]);
-    renderPlayerOptions();
+    syncPlayerFilters();
     renderTree();
     renderLocationOptions();
     void loadBrowse(false);
@@ -877,32 +966,10 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   importButtonEl.addEventListener('click', () => void importFile());
 
   // ---- browse shell wiring ----
-  searchEl.addEventListener('focus', renderSuggestions);
-  searchEl.addEventListener('input', () => {
-    clearTimeout(searchDebounce);
-    renderSuggestions();
-    searchDebounce = setTimeout(() => {
-      browse.search = searchEl.value;
-      void loadBrowse(false);
-    }, SEARCH_DEBOUNCE_MS);
-  });
-  searchEl.addEventListener('keydown', event => {
-    if (event.key === 'Escape') hideSuggestions();
-    if (event.key === 'Enter') {
-      const first = suggestionsEl.querySelector<HTMLElement>('.games__player-suggestion');
-      if (first && !suggestionsEl.hidden) {
-        event.preventDefault();
-        first.click();
-      }
-    }
-  });
-  searchEl.addEventListener('blur', () => window.setTimeout(hideSuggestions, 120));
+  // The player and opponent fields wire their own focus/input/keydown/blur
+  // handlers in createPlayerCombobox; only the non-text filters need handlers.
   colorEl.addEventListener('change', () => {
     browse.color = colorEl.value as BrowseState['color'];
-    applyFilterChange();
-  });
-  opponentEl.addEventListener('change', () => {
-    browse.opponentId = opponentEl.value;
     applyFilterChange();
   });
   resultEl.addEventListener('change', () => {

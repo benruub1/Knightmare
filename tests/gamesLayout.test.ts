@@ -6,11 +6,18 @@ import { test } from 'node:test';
 const html = readFileSync(`${process.cwd()}/index.html`, 'utf8');
 const css = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
 
-test('the game library has one player text field with its own suggestion list', () => {
+test('the game library has player and opponent text fields with suggestion lists', () => {
   assert.equal((html.match(/class="games__browse-player"/g) ?? []).length, 0, 'old player select is gone');
-  assert.match(html, /class="games__browse-search"[^>]*role="combobox"/);
+  assert.equal(
+    (html.match(/class="games__browse-opponent"/g) ?? []).length,
+    1,
+    'opponent is a text field, not a select',
+  );
+  assert.match(html, /<input class="games__browse-search"[^>]*role="combobox"/);
   assert.match(html, /<ul class="games__player-suggestions" role="listbox"/);
-  assert.match(css, /\.games__player-suggestions\s*\{[^}]*position:\s*absolute/s);
+  assert.match(html, /<input class="games__browse-opponent"[^>]*role="combobox"/);
+  assert.match(html, /<ul class="games__opponent-suggestions" role="listbox"/);
+  assert.match(css, /\.games__player-suggestions,\s*\.games__opponent-suggestions\s*\{[^}]*position:\s*absolute/s);
 });
 
 test('collections always start the second row of the filter bar', () => {
