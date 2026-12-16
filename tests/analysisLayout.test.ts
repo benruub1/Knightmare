@@ -399,3 +399,21 @@ test('the Engine/Explorer/Theory selector is standalone and compact', () => {
   );
   assert.match(html, /data-component="arrowLayers"/, 'the selector is a layout component');
 });
+
+test('the game-analysis controls name the displayed profile between Live and Analyze', () => {
+  const controls =
+    html.match(/<div class="game-analysis__controls">([\s\S]*?)<\/div>/)?.[1] ?? '';
+  const order = [
+    'game-analysis__live',
+    'game-analysis__engine',
+    'game-analysis__analysis',
+    'game-analysis__analyze',
+  ].map(name => controls.indexOf(name));
+  assert.ok(order.every(index => index >= 0), 'all four controls exist in index.html');
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'Live, profile, selector, Analyze');
+  assert.match(
+    controls,
+    /<span class="game-analysis__engine"[^>]*><\/span>\s*<select class="game-analysis__analysis"/,
+    'the profile label sits immediately right of Live, before the selector',
+  );
+});

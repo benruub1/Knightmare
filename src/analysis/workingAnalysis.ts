@@ -579,10 +579,13 @@ export const workingCheckpointsFromSelected = (
     moves: selected.revision.moves,
   });
   return selected.checkpoints
+    // Acceptance only records whether the search reached its policy target;
+    // it is not a validity gate. Every stored evaluation of this analysis is
+    // restored, keeping interrupted Live snapshots displayable, while
+    // rejected rows stay hidden.
     .filter(
       checkpoint =>
-        checkpoint.searchCompleted &&
-        checkpoint.isAccepted &&
+        checkpoint.isLatest &&
         checkpoint.acceptance !== 'rejected' &&
         checkpoint.analysisId === selected.analysis.id,
     )
