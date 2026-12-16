@@ -290,6 +290,22 @@ pub fn delete_with_mode(conn: &Connection, id: &str, mode: &str) -> Result<(), S
     match mode {
         PLAYER_REMOVE_KEEP_GAMES => {}
         PLAYER_REMOVE_REMOVE_GAMES => {
+            let doomed: Vec<String> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT id FROM games
+                          WHERE (white_id = ?1 AND (black_id IS NULL OR black_id = ?1))
+                             OR (black_id = ?1 AND (white_id IS NULL OR white_id = ?1))",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![id], |row| row.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?
+            };
+            // The other side of these games may be left without any game too.
+            let candidates = ids_for_games(&tx, &doomed)?;
             tx.execute(
                 "DELETE FROM games
                   WHERE (white_id = ?1 AND (black_id IS NULL OR black_id = ?1))
@@ -297,6 +313,7 @@ pub fn delete_with_mode(conn: &Connection, id: &str, mode: &str) -> Result<(), S
                 params![id],
             )
             .map_err(|e| e.to_string())?;
+            prune_without_games(&tx, &candidates)?;
         }
         other => return Err(format!("unknown player removal mode '{other}'")),
     }
@@ -305,6 +322,56 @@ pub fn delete_with_mode(conn: &Connection, id: &str, mode: &str) -> Result<(), S
     tx.commit()
         .map_err(|e| format!("cannot commit player removal: {e}"))?;
     Ok(())
+}
+
+/// Player ids linked to any of these games (either side), de-duplicated.
+/// Collect them before the games are deleted to know whose player rows may
+/// become orphans.
+pub fn ids_for_games<S: AsRef<str>>(
+    conn: &Connection,
+    game_ids: &[S],
+) -> Result<Vec<String>, String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut stmt = conn
+        .prepare("SELECT white_id, black_id FROM games WHERE id = ?1")
+        .map_err(|e| e.to_string())?;
+    for game_id in game_ids {
+        let row = stmt
+            .query_row(params![game_id.as_ref()], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            })
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some((white, black)) = row {
+            for id in [white, black].into_iter().flatten() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// Delete the players in `candidates` that have no games left after a game
+/// deletion. Only candidates are considered, so a player added by hand keeps
+/// its zero-game row. Returns how many players were removed.
+pub fn prune_without_games(conn: &Connection, candidates: &[String]) -> Result<usize, String> {
+    let mut removed = 0;
+    for id in candidates {
+        removed += conn
+            .execute(
+                "DELETE FROM players
+                  WHERE id = ?1
+                    AND NOT EXISTS (SELECT 1 FROM games WHERE white_id = ?1 OR black_id = ?1)",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]

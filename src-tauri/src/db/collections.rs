@@ -911,6 +911,24 @@ pub fn list_sources(conn: &Connection) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Distinct non-empty event names, most-used first. Feeds the event
+/// suggestions of the save-game dialog.
+pub fn list_events(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT event FROM games
+              WHERE event IS NOT NULL AND TRIM(event) <> ''
+              GROUP BY event
+              ORDER BY COUNT(*) DESC, event COLLATE NOCASE, event",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
 /// Imported PGN filenames plus their game counts. The Games page shows one
 /// collection per source file, so this replaces the manual collection list.
 pub fn list_source_counts(conn: &Connection) -> Result<Vec<GameSourceSummary>, String> {
@@ -1691,23 +1709,35 @@ pub(crate) fn update_game_in_tx(
 
 pub fn delete_game(conn: &Connection, id: &str) -> Result<(), String> {
     get_game(conn, id)?;
-    conn.execute("DELETE FROM games WHERE id = ?1", params![id])
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start game delete: {e}"))?;
+    let candidates = super::players::ids_for_games(&tx, &[id])?;
+    tx.execute("DELETE FROM games WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    // A player whose only game just disappeared leaves the player list; a
+    // hand-added player was never a candidate and keeps its row.
+    super::players::prune_without_games(&tx, &candidates)?;
+    tx.commit()
+        .map_err(|e| format!("cannot commit game delete: {e}"))?;
     Ok(())
 }
 
 /// Delete a set of games in one transaction. Membership/provenance rows
-/// cascade with the game; nothing else is touched. Returns the number removed.
+/// cascade with the game; players left without any game are removed too.
+/// Returns the number removed.
 pub fn delete_games(conn: &Connection, ids: &[String]) -> Result<i64, String> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("cannot start game delete: {e}"))?;
+    let candidates = super::players::ids_for_games(&tx, ids)?;
     let mut deleted = 0i64;
     for id in ids {
         deleted += tx
             .execute("DELETE FROM games WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())? as i64;
     }
+    super::players::prune_without_games(&tx, &candidates)?;
     tx.commit()
         .map_err(|e| format!("cannot commit game delete: {e}"))?;
     Ok(deleted)
@@ -2939,6 +2969,62 @@ mod tests {
         assert_eq!(updated.pgn, GAME, "pgn untouched when omitted");
         delete_game(&conn, &game.id).expect("delete game");
         delete_collection(&conn, &collection.id).expect("delete collection");
+    }
+
+    #[test]
+    fn deleting_games_prunes_players_left_without_games() {
+        let conn = open_test_db();
+        let white = players::create(&conn, "White Player", None).expect("white");
+        let black = players::create(&conn, "Black Player", None).expect("black");
+        // A player added by hand may legitimately have zero games.
+        let keeper = players::create(&conn, "Keeper", None).expect("keeper");
+
+        let mut first_input = input(GAME);
+        first_input.white_id = Some(white.id.clone());
+        first_input.black_id = Some(black.id.clone());
+        let first = create_game(&conn, None, &first_input).expect("first");
+
+        let mut second_input = input(GAME);
+        second_input.white_id = Some(white.id.clone());
+        let second = create_game(&conn, None, &second_input).expect("second");
+
+        let exists = |id: &str| -> bool {
+            conn.query_row(
+                "SELECT COUNT(*) FROM players WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+                > 0
+        };
+
+        delete_game(&conn, &first.id).expect("delete first");
+        assert!(exists(&white.id), "white still has the second game");
+        assert!(!exists(&black.id), "black had no other game");
+        assert!(exists(&keeper.id), "a hand-added player is never pruned");
+
+        delete_games(&conn, std::slice::from_ref(&second.id)).expect("delete second");
+        assert!(!exists(&white.id), "the last game is gone");
+        assert!(exists(&keeper.id));
+    }
+
+    #[test]
+    fn event_names_are_distinct_and_ordered_by_use() {
+        let conn = open_test_db();
+        let with_event = |name: &str| {
+            let mut game_input = input(GAME);
+            game_input.event = Some(name.into());
+            create_game(&conn, None, &game_input).unwrap();
+        };
+        with_event("Berlin");
+        with_event("Wijk aan Zee");
+        with_event("Wijk aan Zee");
+        with_event("   ");
+        assert_eq!(
+            list_events(&conn).unwrap(),
+            vec!["Wijk aan Zee".to_string(), "Berlin".to_string()],
+            "blank events are skipped and the most used comes first"
+        );
     }
 
     #[test]

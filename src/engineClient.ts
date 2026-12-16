@@ -29,8 +29,12 @@ export interface EvalSnapshot {
   nodes: number;
   millis: number;
   pvs: PvLine[]; // multipv order, index 0 = best
-  /** Root moves the engine has reached so far (`currmovenumber`). */
+  /** Root moves the engine has reached so far (`currmovenumber`). Modern
+   *  Stockfish only prints it after 10M nodes per thread, so it is often
+   *  absent; `totalMoves` is always known instead. */
   moves?: number;
+  /** Legal root moves in the searched position. */
+  totalMoves?: number;
 }
 
 export type EngineStatus =
@@ -178,6 +182,15 @@ export function legalPv(fen: string, moves: readonly string[]): string[] {
   return legal;
 }
 
+/** How many moves the engine has to evaluate at the root of this position. */
+export function legalMoveCount(fen: string): number {
+  const parsed = parseFen(fen).chain(setup => Chess.fromSetup(setup));
+  if (parsed.isErr) return 0;
+  let count = 0;
+  for (const dests of parsed.value.allDests().values()) count += dests.size();
+  return count;
+}
+
 const MAX_RESTARTS = 2;
 const WATCHDOG_GRACE_MS = 2500;
 const RECOVERY_DELAY_MS = 120;
@@ -221,6 +234,8 @@ export class EngineClient {
   private pvs = new Map<number, PvLine>();
   /** `currmovenumber` of the search in progress; reset with the PV map. */
   private rootMoves = 0;
+  /** Legal root moves of the position being searched; 0 until analysed. */
+  private rootMoveTotal = 0;
   private currentFen?: string;
   private currentStm?: SideToMove;
   private lastFen?: string;
@@ -375,6 +390,7 @@ export class EngineClient {
     this.gen += 1;
     this.pvs.clear();
     this.rootMoves = 0;
+    this.rootMoveTotal = legalMoveCount(fen);
     this.emit({
       status: 'computing',
       fen,
@@ -573,6 +589,7 @@ export class EngineClient {
     this.currentStm = stm;
     this.pvs.clear();
     this.rootMoves = 0;
+    this.rootMoveTotal = legalMoveCount(fen);
     this.emit({
       status: 'recovering',
       fen,
@@ -688,6 +705,7 @@ export class EngineClient {
             millis: payload.millis ?? 0,
             pvs,
             moves: this.rootMoves,
+            totalMoves: this.rootMoveTotal,
           },
           // A real eval line proves the restarted engine is healthy.
           error: undefined,

@@ -510,12 +510,16 @@ const visibleDests = (): string[] =>
     .map(el => squareKey(el) ?? '')
     .sort();
 
-const boardOptions = (clickSingleLegalMove: boolean) => ({
+const boardOptions = (
+  clickSingleLegalMove: boolean,
+  clickSquareFirst = false,
+) => ({
   animation: { enabled: false, duration: 0 },
   showDests: true,
   lastMove: true,
   check: true,
   clickSingleLegalMove,
+  clickSquareFirst,
 });
 
 test('O: clicking a piece with one legal move only selects it by default', async () => {
@@ -566,4 +570,131 @@ test('Q: the option does not play a piece that has several legal moves', async (
   fire(win.document, 'mouseup', x, y);
   await flush();
   app.setBoardOptions(boardOptions(false));
+});
+
+// Square-first interaction (Settings → Gameplay): a square is picked before
+// the piece. Chessground paints `square.selected` for the picked square, the
+// same UI as a selected piece.
+// Chessground rebuilds the board DOM when the orientation flips, so the
+// element captured in before() can be stale; always use the live one.
+const liveBoard = (): HTMLElement => wrap.querySelector<HTMLElement>('cg-board')!;
+
+const selectedSquareKeys = (): string[] =>
+  [...wrap.querySelectorAll<HTMLElement>('square.selected')]
+    .filter(el => el.style.display !== 'none')
+    .map(el => squareKey(el) ?? '')
+    .sort();
+
+test('R: a bare square with exactly one possible source plays the move', async () => {
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(true));
+  await flush();
+  const [x, y] = squareCenter('b3'); // only the b2 pawn can reach b3
+  fire(boardEl, 'mousedown', x, y);
+  await flush();
+  assert.equal(app.node.san, 'b3', 'the unique source move is played');
+  fire(win.document, 'mouseup', x, y);
+  await flush();
+
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(false));
+  await flush();
+  fire(boardEl, 'mousedown', x, y);
+  await flush();
+  assert.equal(app.node.ply, 0, 'without the option an empty square does nothing');
+  fire(win.document, 'mouseup', x, y);
+  await flush();
+});
+
+test('S: square-first picks a square, then a piece moves there', async () => {
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(false, true));
+  await flush();
+  const [ex, ey] = squareCenter('e4');
+  fire(liveBoard(), 'mousedown', ex, ey);
+  await flush();
+  assert.equal(app.cg.state.selected, undefined, 'no piece is selected yet');
+  assert.deepEqual(selectedSquareKeys(), ['e4'], 'the square uses the selected-piece UI');
+
+  const [px, py] = squareCenter('e2');
+  fire(liveBoard(), 'mousedown', px, py);
+  await flush();
+  assert.equal(app.node.san, 'e4', 'the piece moves to the picked square');
+  assert.deepEqual(selectedSquareKeys(), [], 'the square selection is consumed');
+  fire(win.document, 'mouseup', px, py);
+  await flush();
+  app.setBoardOptions(boardOptions(false, false));
+});
+
+test('T: a piece that cannot reach the picked square is selected instead', async () => {
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(false, true));
+  await flush();
+  const [dx, dy] = squareCenter('d4');
+  fire(liveBoard(), 'mousedown', dx, dy);
+  await flush();
+  assert.deepEqual(selectedSquareKeys(), ['d4']);
+
+  const [ax, ay] = squareCenter('a2'); // a2 can only go a3/a4
+  fire(liveBoard(), 'mousedown', ax, ay);
+  await flush();
+  assert.equal(app.node.ply, 0, 'no move is played');
+  assert.equal(app.cg.state.selected, 'a2', 'the piece is selected instead');
+  assert.deepEqual(selectedSquareKeys(), ['a2'], 'the square selection is gone');
+  fire(win.document, 'mouseup', ax, ay);
+  await flush();
+  app.cg.selectSquare(null);
+  app.setBoardOptions(boardOptions(false, false));
+});
+
+test('U: another square replaces the pick and the same square clears it', async () => {
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(false, true));
+  await flush();
+  const clickSquare = async (name: string): Promise<void> => {
+    const [x, y] = squareCenter(name);
+    fire(liveBoard(), 'mousedown', x, y);
+    await flush();
+    fire(win.document, 'mouseup', x, y);
+    await flush();
+  };
+  await clickSquare('e4');
+  assert.deepEqual(selectedSquareKeys(), ['e4']);
+  await clickSquare('d5');
+  assert.deepEqual(selectedSquareKeys(), ['d5'], 'the latter square wins');
+  await clickSquare('d5');
+  assert.deepEqual(selectedSquareKeys(), [], 'clicking the pick again clears it');
+  app.setBoardOptions(boardOptions(false, false));
+});
+
+test('V: right click still draws while a square is picked', async () => {
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(false, true));
+  await flush();
+  const [ex, ey] = squareCenter('e4');
+  fire(liveBoard(), 'mousedown', ex, ey);
+  await flush();
+  assert.deepEqual(selectedSquareKeys(), ['e4']);
+
+  await drawGesture('e4', 'e4', { button: 2 });
+  assert.deepEqual(app.node.shapes, [{ orig: 'e4', brush: 'green' }], 'the circle is drawn');
+  assert.deepEqual(selectedSquareKeys(), ['e4'], 'drawing keeps the square picked');
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(false, false));
+});
+
+test('W: the normal piece-first way still works with square-first on', async () => {
+  app.setPgn('*');
+  app.setBoardOptions(boardOptions(false, true));
+  await flush();
+  const [ex, ey] = squareCenter('e2');
+  fire(liveBoard(), 'mousedown', ex, ey);
+  fire(win.document, 'mouseup', ex, ey);
+  await flush();
+  assert.equal(app.cg.state.selected, 'e2', 'clicking your own piece selects it as usual');
+  const [x4, y4] = squareCenter('e4');
+  fire(liveBoard(), 'mousedown', x4, y4);
+  await flush();
+  assert.equal(app.node.san, 'e4');
+  app.setBoardOptions(boardOptions(false, false));
 });

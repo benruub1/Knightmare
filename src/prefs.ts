@@ -163,6 +163,8 @@ export interface AppPreferences {
   showCheck: boolean;
   /** Clicking a piece with exactly one legal destination plays that move. */
   clickSingleLegalMove: boolean;
+  /** A square is picked before the piece that moves to it. */
+  clickSquareFirst: boolean;
   soundEnabled: boolean;
   /** Master volume, 0..1, multiplied by each event's own volume. */
   soundVolume: number;
@@ -187,6 +189,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   showLastMove: true,
   showCheck: true,
   clickSingleLegalMove: false,
+  clickSquareFirst: false,
   soundEnabled: true,
   soundVolume: 0.7,
   soundVolumes: defaultSoundVolumes(),
@@ -275,6 +278,10 @@ export function loadPreferences(store: KeyValueStore): AppPreferences {
       store.getItem(LS_KEYS.clickSingleLegalMove),
       DEFAULT_PREFERENCES.clickSingleLegalMove,
     ),
+    clickSquareFirst: readBool(
+      store.getItem(LS_KEYS.clickSquareFirst),
+      DEFAULT_PREFERENCES.clickSquareFirst,
+    ),
     soundEnabled: readBool(store.getItem(LS_KEYS.soundEnabled), DEFAULT_PREFERENCES.soundEnabled),
     soundVolume: readVolume(store.getItem(LS_KEYS.soundVolume), DEFAULT_PREFERENCES.soundVolume),
     soundVolumes: readSoundVolumes(store.getItem(LS_KEYS.soundVolumes)),
@@ -301,6 +308,7 @@ const KEY_OF: Record<keyof AppPreferences, string> = {
   showLastMove: LS_KEYS.showLastMove,
   showCheck: LS_KEYS.showCheck,
   clickSingleLegalMove: LS_KEYS.clickSingleLegalMove,
+  clickSquareFirst: LS_KEYS.clickSquareFirst,
   soundEnabled: LS_KEYS.soundEnabled,
   soundVolume: LS_KEYS.soundVolume,
   soundVolumes: LS_KEYS.soundVolumes,
@@ -372,10 +380,12 @@ export const boardOptions = (
   lastMove: boolean;
   check: boolean;
   clickSingleLegalMove: boolean;
+  clickSquareFirst: boolean;
 } => ({
   animation: { enabled: prefs.pieceAnimation, duration: 200 },
   showDests: prefs.showDests,
   lastMove: prefs.showLastMove,
   check: prefs.showCheck,
   clickSingleLegalMove: prefs.clickSingleLegalMove,
+  clickSquareFirst: prefs.clickSquareFirst,
 });

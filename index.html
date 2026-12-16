@@ -820,10 +820,6 @@
               <input type="checkbox" data-pref="showEvalMoves" />
               <span>Show the number of evaluated moves</span>
             </label>
-            <p class="settings__group-hint">
-              Adds the engine's current root-move count after the node rate in the
-              engine info bar. Off by default.
-            </p>
           </section>
         </section>
 
@@ -860,11 +856,22 @@
             <h3 class="settings__group-title">Click to move</h3>
             <label class="settings__check">
               <input type="checkbox" data-pref="clickSingleLegalMove" />
-              <span>Only one possible move: play it when the piece is clicked</span>
+              <span>Only one possible move: play it on click</span>
             </label>
             <p class="settings__group-hint">
               When a piece has exactly one legal destination, clicking it plays that
-              move immediately. Off by default.
+              move immediately; an empty square can be clicked when exactly one piece
+              can move there. Off by default.
+            </p>
+            <label class="settings__check">
+              <input type="checkbox" data-pref="clickSquareFirst" />
+              <span>Select a square first, then the piece to move there</span>
+            </label>
+            <p class="settings__group-hint">
+              A left click picks a square and a following click on a piece plays the
+              move when it is legal; otherwise the piece is selected instead. Clicking
+              another square moves the selection. The normal piece-first way still
+              works. Off by default.
             </p>
           </section>
         </section>

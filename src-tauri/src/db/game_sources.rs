@@ -301,6 +301,9 @@ pub(crate) fn remove_account_sources_in(
         .map_err(|e| e.to_string())?;
 
     let mut deleted_game_ids = Vec::new();
+    // Players linked to the removed games are cleaned up below when no game
+    // is left for them; collect them while the games still exist.
+    let player_candidates = super::players::ids_for_games(conn, &candidates)?;
     for game_id in &candidates {
         let deleted = conn
             .execute(
@@ -316,6 +319,7 @@ pub(crate) fn remove_account_sources_in(
             deleted_game_ids.push(game_id.clone());
         }
     }
+    super::players::prune_without_games(conn, &player_candidates)?;
     Ok(RemovalReport {
         sources_removed,
         games_deleted: deleted_game_ids.len(),

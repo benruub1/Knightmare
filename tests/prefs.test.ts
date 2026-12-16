@@ -104,6 +104,7 @@ test('stored preferences load when valid', () => {
       [LS_KEYS.showLastMove]: 'false',
       [LS_KEYS.showCheck]: 'false',
       [LS_KEYS.clickSingleLegalMove]: 'true',
+      [LS_KEYS.clickSquareFirst]: 'true',
       [LS_KEYS.soundEnabled]: 'false',
       [LS_KEYS.soundVolume]: '0.35',
       [LS_KEYS.fullscreen]: 'true',
@@ -122,6 +123,7 @@ test('stored preferences load when valid', () => {
     showLastMove: false,
     showCheck: false,
     clickSingleLegalMove: true,
+    clickSquareFirst: true,
     soundEnabled: false,
     soundVolume: 0.35,
     soundVolumes: defaultSoundVolumes(),
@@ -295,6 +297,7 @@ test('board options mirror the gameplay preferences', () => {
     showLastMove: true,
     showCheck: false,
     clickSingleLegalMove: true,
+    clickSquareFirst: true,
   });
   assert.deepEqual(options, {
     animation: { enabled: false, duration: 200 },
@@ -302,5 +305,6 @@ test('board options mirror the gameplay preferences', () => {
     lastMove: true,
     check: false,
     clickSingleLegalMove: true,
+    clickSquareFirst: true,
   });
 });

@@ -128,6 +128,7 @@ fn main() {
             db::db_game_export,
             db::db_game_sources,
             db::db_game_source_counts,
+            db::db_game_events,
             db::db_library_tree,
             db::db_explorer_query,
             db::db_game_update,

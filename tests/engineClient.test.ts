@@ -206,6 +206,7 @@ test('root-move progress survives info lines and resets with the search', async 
   assert.equal(client.getState().eval, undefined);
   t.emit(info);
   assert.equal(client.getState().eval?.moves, 4, 'progress is kept with the snapshot');
+  assert.equal(client.getState().eval?.totalMoves, 20, 'the root move total is always known');
   t.emit({ kind: 'rootMoves', gen: 1, fen: START_FEN, moves: 9 });
   assert.equal(client.getState().eval?.moves, 9);
   t.emit({ ...info, depth: 11 });

@@ -60,6 +60,13 @@ export class App {
   /** Settings → Gameplay: a clicked piece whose only legal move is a single
    *  destination plays that move immediately. */
   private clickSingleLegalMove = false;
+  /** Settings → Gameplay: a square can be picked before the piece. */
+  private clickSquareFirst = false;
+  /** Square picked in square-first mode; drawn like a selected piece. */
+  private selectedSquare?: Key;
+  /** The next `select` event was requested by square-first code and must not
+   *  trigger the single-legal-move shortcut. */
+  private suppressAutoPlay = false;
   events: AppEvents;
   /** Dismisses an open promotion overlay; set while a promotion is pending. */
   private pendingPromotion?: () => void;
@@ -67,6 +74,9 @@ export class App {
   constructor(element: HTMLElement, events: AppEvents, pgn?: string) {
     this.events = events;
     this.cg = Chessground(element, this.makeCgConfig());
+    // Capture phase on the wrapper: square-first mode decides a click before
+    // chessground's own piece-first handler on the board ever sees it.
+    element.addEventListener('mousedown', this.onBoardMouseDown, true);
     this.setPgn(pgn ?? defaultPgn);
   }
 
@@ -104,6 +114,7 @@ export class App {
     this.path = this.tree.longestValidPath(path);
     this.syncNode();
     ops.revealCollapsed(this.nodeList);
+    this.clearSelectedSquare();
     this.showGround();
     this.events.onJump();
   }
@@ -192,14 +203,76 @@ export class App {
     lastMove: boolean;
     check: boolean;
     clickSingleLegalMove: boolean;
+    clickSquareFirst: boolean;
   }): void {
     this.clickSingleLegalMove = options.clickSingleLegalMove;
+    this.clickSquareFirst = options.clickSquareFirst;
+    if (!this.clickSquareFirst) this.clearSelectedSquare();
     this.cg.set({
       animation: options.animation,
       movable: { showDests: options.showDests },
       highlight: { lastMove: options.lastMove, check: options.check },
     });
     // set() repaints through Chessground's normal animation path.
+  }
+
+  /** Square-first interaction (Settings → Gameplay): a left click picks a
+   *  square, then a click on a piece plays the move when it is legal or
+   *  selects the piece. Right clicks keep drawing and are ignored here. */
+  private onBoardMouseDown = (event: MouseEvent): void => {
+    if (!this.clickSquareFirst || event.button !== 0 || event.shiftKey) return;
+    // A piece selected the normal way owns the click: chessground moves it,
+    // re-selects it, or deselects it.
+    if (this.cg.state.selected) return;
+    const key = this.cg.getKeyAtDomPos([event.clientX, event.clientY]);
+    if (!key) return;
+    const pos = this.node.pos().unwrap(
+      p => p,
+      () => undefined,
+    );
+    const piece = pos?.board.get(parseSquare(key as SquareName));
+    const own = piece !== undefined && piece.color === this.turnColor();
+
+    if (this.selectedSquare) {
+      event.preventDefault();
+      event.stopPropagation();
+      const from = this.selectedSquare;
+      if (key === from) {
+        this.clearSelectedSquare();
+      } else if (own) {
+        this.clearSelectedSquare();
+        if ((this.node.dests().get(key) ?? []).includes(from)) {
+          this.userMove(key, from);
+        } else {
+          // Not a legal move: the piece becomes the selection instead, but
+          // never auto-plays through the single-move shortcut.
+          this.suppressAutoPlay = true;
+          this.cg.selectSquare(key);
+        }
+      } else {
+        this.setSelectedSquare(key);
+      }
+      return;
+    }
+
+    // No prior selection: your own piece keeps the normal piece-first flow;
+    // anything else (empty square, opponent piece) starts square-first mode.
+    if (own) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.setSelectedSquare(key);
+  };
+
+  /** Pick a square, painting it exactly like a selected piece. */
+  private setSelectedSquare(key: Key): void {
+    this.selectedSquare = key;
+    this.cg.set({ highlight: { custom: new Map([[key, 'selected']]) } });
+  }
+
+  private clearSelectedSquare(): void {
+    if (!this.selectedSquare) return;
+    this.selectedSquare = undefined;
+    this.cg.set({ highlight: { custom: new Map() } });
   }
 
   prev(): void {
@@ -353,6 +426,9 @@ export class App {
   }
 
   private showGround(): void {
+    // A piece selected on another position must not stay highlighted after
+    // navigation; square-first mode also relies on a clean selection.
+    if (this.cg.state.selected) this.cg.selectSquare(null);
     this.cg.set({
       fen: this.node.fen,
       orientation: this.orientation,
@@ -398,14 +474,32 @@ export class App {
           this.userMove(orig, dest);
         },
         select: key => {
+          if (this.suppressAutoPlay) {
+            this.suppressAutoPlay = false;
+            return;
+          }
           if (!this.clickSingleLegalMove) return;
           // Chessground defers its event callbacks, so by now a click that
           // selected `key` has already updated the board state. A click on a
           // destination (or a deselect) leaves another key selected or none.
-          if (this.cg.state.selected !== key) return;
-          const targets = this.node.dests().get(key);
-          if (!targets || targets.length !== 1) return;
-          this.userMove(key, targets[0]);
+          const selected = this.cg.state.selected;
+          if (selected === key) {
+            const targets = this.node.dests().get(key);
+            if (targets?.length === 1) this.userMove(key, targets[0]);
+            return;
+          }
+          if (selected) return;
+          // No piece selected: clicking a bare square can still play the move
+          // when exactly one piece can go there.
+          const pos = this.node.pos().unwrap(
+            p => p,
+            () => undefined,
+          );
+          if (!pos || pos.board.get(parseSquare(key as SquareName))) return;
+          const sources = [...this.node.dests()]
+            .filter(([, dests]) => dests.includes(key))
+            .map(([from]) => from);
+          if (sources.length === 1) this.userMove(sources[0], key);
         },
       },
       draggable: { showGhost: true },

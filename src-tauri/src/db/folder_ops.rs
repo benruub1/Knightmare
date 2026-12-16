@@ -95,12 +95,16 @@ fn move_games_in_tx(
 }
 
 fn delete_games_in_tx(tx: &Connection, game_ids: &[String]) -> Result<i64, String> {
+    // Remember the linked players before the games vanish: rows left without a
+    // single game are removed from the player list as well.
+    let candidates = crate::db::players::ids_for_games(tx, game_ids)?;
     let mut deleted = 0i64;
     for id in game_ids {
         deleted += tx
             .execute("DELETE FROM games WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())? as i64;
     }
+    crate::db::players::prune_without_games(tx, &candidates)?;
     Ok(deleted)
 }
 

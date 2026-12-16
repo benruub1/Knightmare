@@ -740,10 +740,18 @@ export class EvalPanel {
     const evalNow = on && hasEngine ? state.eval : undefined;
     this.depthEl.textContent = evalNow ? `Depth ${evalNow.depth}` : '';
     this.nodesEl.textContent = evalNow ? npsText(evalNow.nodes, evalNow.millis) : '';
-    // Optional root-move count, after the node rate (Settings → Engines).
+    // Optional move count, after the node rate (Settings → Engines). The
+    // engine's own progress is only reported late by Stockfish, so the root
+    // move total is shown on its own until progress arrives.
+    const evaluated = evalNow?.moves ?? 0;
+    const total = evalNow?.totalMoves ?? 0;
     this.movesEl.textContent =
-      evalNow && this.showEvalMoves && (evalNow.moves ?? 0) > 0
-        ? `Moves ${evalNow.moves}`
+      evalNow && this.showEvalMoves
+        ? evaluated > 0 && total > 0
+          ? `Moves ${evaluated}/${total}`
+          : total > 0
+            ? `Moves ${total}`
+            : ''
         : '';
 
     const pct =

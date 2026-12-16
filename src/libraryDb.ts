@@ -869,6 +869,8 @@ export interface LibraryApi {
   listGameSources(): Promise<string[]>;
   /** Imported PGN files with game counts, shown as games-page collections. */
   listGameSourceCounts(): Promise<GameSourceSummary[]>;
+  /** Distinct event names already in the library (save-game suggestions). */
+  listGameEvents(): Promise<string[]>;
   /** The virtual library hierarchy (sources, providers, accounts, collections). */
   libraryTree(): Promise<LibraryTree>;
   /** Read-only opening explorer at one position, scoped by library filters. */
@@ -1157,6 +1159,7 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
     listGameSources: () => inv<string[]>('db_game_sources'),
     listGameSourceCounts: () => inv<GameSourceSummary[]>('db_game_source_counts'),
     libraryTree: () => inv<LibraryTree>('db_library_tree'),
+    listGameEvents: () => inv<string[]>('db_game_events'),
     queryExplorer: input =>
       inv<ExplorerResponse>('db_explorer_query', {
         input: {

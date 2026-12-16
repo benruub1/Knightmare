@@ -607,6 +607,7 @@ fn dispatch_command(
         }),
         "db_game_sources" => to_value(db::db_game_sources(db.clone())),
         "db_game_source_counts" => to_value(db::db_game_source_counts(db.clone())),
+        "db_game_events" => to_value(db::db_game_events(db.clone())),
         "db_library_tree" => to_value(db::db_library_tree(db.clone())),
         "db_explorer_query" => call!(args, db::db_explorer_query, (db.clone(),), {
             input: db::ExplorerQueryInput,

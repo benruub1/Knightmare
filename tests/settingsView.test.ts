@@ -731,8 +731,11 @@ test('evaluated moves belong to Engines and click-to-move to Gameplay, both off 
   const gameplay = root.querySelector<HTMLElement>('[data-settings-panel="gameplay"]')!;
   const evalMoves = engines.querySelector<HTMLInputElement>('[data-pref="showEvalMoves"]');
   const clickSingle = gameplay.querySelector<HTMLInputElement>('[data-pref="clickSingleLegalMove"]');
+  const clickSquare = gameplay.querySelector<HTMLInputElement>('[data-pref="clickSquareFirst"]');
   assert.ok(evalMoves, 'the evaluated-move option is a general engine setting');
   assert.ok(clickSingle, 'the single-move option is a gameplay setting');
+  assert.ok(clickSquare, 'the square-first option is a gameplay setting');
   assert.equal(evalMoves.checked, false);
   assert.equal(clickSingle.checked, false);
+  assert.equal(clickSquare.checked, false);
 });

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import { renderFolderPicker, defaultFolderSelection } from '../src/folderPicker';
-import { gameFormDialog, validGameDate } from '../src/saveTree';
+import { gameFormDialog, todayGameDate, validGameDate } from '../src/saveTree';
 import type { LibraryTree } from '../src/libraryDb';
 
 const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
@@ -123,6 +123,7 @@ test('save-game player fields suggest the library players and still accept a new
   const overlay = document.querySelector<HTMLElement>('.cm-overlay')!;
   const white = overlay.querySelector<HTMLInputElement>('[data-field="white"]')!;
   const black = overlay.querySelector<HTMLInputElement>('[data-field="black"]')!;
+  assert.equal(black.value, '', 'a ? default is an empty field, not editable text');
   const listId = white.getAttribute('list');
   assert.ok(listId, 'the white name field is linked to a suggestion list');
   assert.equal(black.getAttribute('list'), listId, 'both sides share the list');
@@ -146,4 +147,47 @@ test('save-game player fields suggest the library players and still accept a new
   cancel.click();
   assert.equal(await pending, null);
   assert.equal(document.querySelector('.cm-overlay'), null, 'the dialog closes');
+});
+
+test('save-game defaults: today, empty names, Unknown on save and event suggestions', async () => {
+  const pending = gameFormDialog(
+    {
+      whiteName: '?',
+      blackName: '',
+      result: '*',
+      date: '',
+      event: 'Wij',
+      providerId: null,
+    },
+    tree(),
+    [],
+    ['Wijk aan Zee', 'Berlin', 'Wijk aan Zee'],
+  );
+
+  const overlay = document.querySelector<HTMLElement>('.cm-overlay')!;
+  const white = overlay.querySelector<HTMLInputElement>('[data-field="white"]')!;
+  const black = overlay.querySelector<HTMLInputElement>('[data-field="black"]')!;
+  const date = overlay.querySelector<HTMLInputElement>('[data-field="date"]')!;
+  const event = overlay.querySelector<HTMLInputElement>('[data-field="event"]')!;
+  assert.equal(white.value, '', 'a ? default is an empty field');
+  assert.equal(date.value, todayGameDate(), "a new game starts on today's date");
+
+  const eventListId = event.getAttribute('list');
+  assert.ok(eventListId, 'the event field is linked to a suggestion list');
+  const events = [...overlay.querySelectorAll<HTMLOptionElement>(`#${eventListId} option`)].map(
+    option => option.value,
+  );
+  assert.deepEqual(events, ['Berlin', 'Wijk aan Zee'], 'events are unique and sorted');
+
+  // Saving without names records Unknown for both sides.
+  white.value = '  ';
+  black.value = '';
+  const save = [...overlay.querySelectorAll<HTMLButtonElement>('.cm-btn')].find(
+    button => button.textContent === 'Save game',
+  )!;
+  save.click();
+  const values = await pending;
+  assert.ok(values, 'the dialog resolves');
+  assert.equal(values.whiteName, 'Unknown');
+  assert.equal(values.blackName, 'Unknown');
 });

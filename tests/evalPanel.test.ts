@@ -243,6 +243,7 @@ test('evaluated move count is off by default and follows nodes when enabled', ()
           millis: 1000,
           pvs: [{ score: { cp: 20 }, moves: ['e2e4'] }],
           moves: 23,
+          totalMoves: 40,
         },
       }),
       'white',
@@ -255,9 +256,31 @@ test('evaluated move count is off by default and follows nodes when enabled', ()
     assert.equal(stats[2], moves, 'the count follows the node rate');
 
     panel.setShowEvaluatedMoves(true);
-    assert.equal(moves.textContent, 'Moves 23');
+    assert.equal(moves.textContent, 'Moves 23/40', 'engine progress over the root move total');
     panel.setShowEvaluatedMoves(false);
     assert.equal(moves.textContent, '');
+
+    // Stockfish reports no progress for most searches (it only prints
+    // currmovenumber after 10M nodes per thread); the root move total is
+    // still available and shown.
+    panel.update(
+      state({
+        enabled: true,
+        status: 'computing',
+        fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+        settings: { ...DEFAULT_SETTINGS, engineId: 'configured:engine-1' },
+        eval: {
+          depth: 12,
+          nodes: 800_000,
+          millis: 1000,
+          pvs: [{ score: { cp: 20 }, moves: ['e2e4'] }],
+          totalMoves: 20,
+        },
+      }),
+      'white',
+    );
+    panel.setShowEvaluatedMoves(true);
+    assert.equal(moves.textContent, 'Moves 20');
   } finally {
     setConfiguredEngines([]);
   }

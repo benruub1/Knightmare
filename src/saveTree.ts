@@ -133,10 +133,22 @@ export function validGameDate(value: string, original = ''): boolean {
   );
 }
 
+/** Today in PGN date format (local calendar day), the default for a new
+ *  game's date field. */
+export function todayGameDate(now: Date = new Date()): string {
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${now.getFullYear()}.${pad(now.getMonth() + 1)}.${pad(now.getDate())}`;
+}
+
+/** A missing name is an empty field, never a literal `?` the user has to type
+ *  over; PGNs commonly use `?` for an unknown player. */
+const editableName = (value: string): string => (value.trim() === '?' ? '' : value);
+
 export function gameFormDialog(
   defaults: GameSaveDefaults,
   tree: LibraryTree,
   playerNames: readonly string[] = [],
+  eventNames: readonly string[] = [],
 ): Promise<GameSaveValues | null> {
   return new Promise(resolve => {
     const { overlay, panel } = dialogShell();
@@ -144,17 +156,17 @@ export function gameFormDialog(
     heading.className = 'cm-dialog-title';
     heading.textContent = 'Save as game';
 
-    const whiteName = field('White', 'white', defaults.whiteName);
+    const whiteName = field('White', 'white', editableName(defaults.whiteName));
     const whiteElo = field('White rating', 'white-elo', defaults.whiteElo?.toString() ?? '', {
       placeholder: 'Optional',
       inputMode: 'numeric',
     });
-    const blackName = field('Black', 'black', defaults.blackName);
+    const blackName = field('Black', 'black', editableName(defaults.blackName));
     const blackElo = field('Black rating', 'black-elo', defaults.blackElo?.toString() ?? '', {
       placeholder: 'Optional',
       inputMode: 'numeric',
     });
-    const suggestions = playerSuggestions(panel, playerNames);
+    const suggestions = datalistSuggestions(panel, playerNames, 'save-game-players');
     if (suggestions) {
       whiteName.input.setAttribute('list', suggestions.id);
       blackName.input.setAttribute('list', suggestions.id);
@@ -177,8 +189,12 @@ export function gameFormDialog(
     result.value = (RESULTS as readonly string[]).includes(defaults.result) ? defaults.result : '*';
     resultField.appendChild(result);
 
-    const date = field('Date', 'date', defaults.date, { placeholder: 'YYYY.MM.DD' });
+    const date = field('Date', 'date', defaults.date || todayGameDate(), {
+      placeholder: 'YYYY.MM.DD',
+    });
     const event = field('Event', 'event', defaults.event);
+    const eventSuggestions = datalistSuggestions(panel, eventNames, 'save-game-events');
+    if (eventSuggestions) event.input.setAttribute('list', eventSuggestions.id);
 
     const folderField = document.createElement('div');
     folderField.className = 'cm-field';
@@ -260,8 +276,10 @@ export function gameFormDialog(
         return fail('Choose a folder. If the list is empty, create one in Games first.');
       }
       done({
-        whiteName: whiteName.input.value.trim(),
-        blackName: blackName.input.value.trim(),
+        // An unnamed side is recorded as Unknown rather than dropped: every
+        // saved game keeps two player slots.
+        whiteName: whiteName.input.value.trim() || 'Unknown',
+        blackName: blackName.input.value.trim() || 'Unknown',
         whiteElo: whiteRating.value,
         blackElo: blackRating.value,
         result: result.value,
@@ -291,22 +309,23 @@ function pairField(
 let suggestionSeq = 0;
 
 /**
- * Known players as a native datalist. The name fields stay ordinary text
- * inputs, so a brand-new player can still be typed freely; the shared list
- * only offers the library's existing names while typing.
+ * Known values as a native datalist. The fields stay ordinary text inputs, so
+ * a brand-new value can still be typed freely; the shared list only offers
+ * what the library already contains while typing.
  */
-function playerSuggestions(
+function datalistSuggestions(
   panel: HTMLElement,
-  names: readonly string[],
+  values: readonly string[],
+  idPrefix: string,
 ): HTMLDataListElement | null {
-  const unique = [...new Set(names.map(name => name.trim()).filter(Boolean))];
+  const unique = [...new Set(values.map(value => value.trim()).filter(Boolean))];
   if (unique.length === 0) return null;
   unique.sort((a, b) => a.localeCompare(b));
   const list = document.createElement('datalist');
-  list.id = `save-game-players-${++suggestionSeq}`;
-  for (const name of unique) {
+  list.id = `${idPrefix}-${++suggestionSeq}`;
+  for (const value of unique) {
     const option = document.createElement('option');
-    option.value = name;
+    option.value = value;
     list.append(option);
   }
   panel.append(list);

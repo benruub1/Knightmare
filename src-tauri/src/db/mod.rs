@@ -1004,6 +1004,13 @@ pub fn db_game_source_counts(state: DbHandle) -> Result<Vec<types::GameSourceSum
     state.with(collections::list_source_counts)
 }
 
+/// Distinct event names already present in the library (save-game
+/// suggestions).
+#[tauri::command]
+pub fn db_game_events(state: DbHandle) -> Result<Vec<String>, String> {
+    state.with(collections::list_events)
+}
+
 /// Read-only opening explorer: aggregates the next moves from one canonical
 /// position over the games matching the library scope filters.
 #[tauri::command]

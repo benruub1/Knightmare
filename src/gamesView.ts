@@ -1092,10 +1092,11 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     const id = [...selectedGames][0];
     if (!id) return;
     try {
-      const [game, allCollections, knownPlayers] = await Promise.all([
+      const [game, allCollections, knownPlayers, knownEvents] = await Promise.all([
         api.getGame(id),
         api.libraryTree(),
         api.queryPlayers({ limit: 500 }),
+        api.listGameEvents(),
       ]);
       const values = await gameFormDialog(
         {
@@ -1112,6 +1113,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         },
         allCollections,
         knownPlayers.items.map(player => player.name),
+        knownEvents,
       );
       if (!values) return;
       await api.updateGame({

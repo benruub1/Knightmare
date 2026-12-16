@@ -211,6 +211,7 @@ export const LS_KEYS = {
   showLastMove: 'gameplay.last-move',
   showCheck: 'gameplay.check',
   clickSingleLegalMove: 'gameplay.click-single-legal-move',
+  clickSquareFirst: 'gameplay.click-square-first',
   /** Sound preferences (Settings → Sound). */
   soundEnabled: 'sound.enabled',
   soundVolume: 'sound.volume',

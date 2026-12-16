@@ -2423,11 +2423,15 @@ const saveGameFromTree = async (): Promise<void> => {
     return Number.isFinite(value) && value >= 1 && value <= 4000 ? value : null;
   };
   const tree = await library.libraryTree();
-  const { items: knownPlayers } = await library.queryPlayers({ limit: 500 });
+  const [{ items: knownPlayers }, knownEvents] = await Promise.all([
+    library.queryPlayers({ limit: 500 }),
+    library.listGameEvents(),
+  ]);
   const values = await gameFormDialog(
     {
-      whiteName: header('White') || '?',
-      blackName: header('Black') || '?',
+      // An unknown side starts empty; the dialog records it as Unknown.
+      whiteName: header('White'),
+      blackName: header('Black'),
       whiteElo: rating('WhiteElo'),
       blackElo: rating('BlackElo'),
       result: header('Result') || '*',
@@ -2437,11 +2441,12 @@ const saveGameFromTree = async (): Promise<void> => {
     },
     tree,
     knownPlayers.map(player => player.name),
+    knownEvents,
   );
   if (!values) return;
   const pgn = withPgnHeaders(app.exportPgn(), {
-    White: values.whiteName || '?',
-    Black: values.blackName || '?',
+    White: values.whiteName,
+    Black: values.blackName,
     Result: values.result,
     Date: values.date,
     Event: values.event,
@@ -2454,8 +2459,8 @@ const saveGameFromTree = async (): Promise<void> => {
   const input = buildOccurrenceSaveInput({
     gameId: currentGameId ?? null,
     game: {
-      whiteName: values.whiteName || null,
-      blackName: values.blackName || null,
+      whiteName: values.whiteName,
+      blackName: values.blackName,
       whiteElo: values.whiteElo,
       blackElo: values.blackElo,
       result: values.result,
