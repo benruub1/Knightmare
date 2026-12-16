@@ -7,6 +7,7 @@ import { mainlineFromPgn } from '../src/analysis/gameAnalysisSource';
 import {
   analysesForRevision,
   buildOccurrenceSaveInput,
+  commonRevisionPrefix,
   mergeSelectedOccurrenceAnalysis,
   revisionExtends,
   revisionFromMainline,
@@ -536,4 +537,67 @@ test('an interrupted Live snapshot is saved and survives the next save', () => {
   const second = saveInput(overlay);
   const plies = (second.analyses?.[0]?.checkpoints ?? []).map(checkpoint => checkpoint.ply).sort();
   assert.deepEqual(plies, [0, 1], 'the interrupted ply is not dropped by a later save');
+});
+
+test('the shared prefix of two revisions is compared by move sequence', () => {
+  assert.equal(commonRevisionPrefix(revision, { ...revision }), revision.moves.length);
+  const changed = { ...revision, moves: [...revision.moves.slice(0, 2), 'f1c4', revision.moves[3]!] };
+  assert.equal(commonRevisionPrefix(revision, changed), 2);
+  assert.equal(
+    commonRevisionPrefix(revision, { ...revision, startFen: mainline.positions[4]!.fen }),
+    -1,
+    'a different starting position shares nothing',
+  );
+});
+
+test('a changed move keeps only the shared prefix of every profile', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([
+    working(0, 20),
+    working(2, 22),
+    working(4, 24),
+    working(2, 30, {}, profileB),
+    working(4, 32, {}, profileB),
+  ]);
+  const changed = { ...revision, moves: [...revision.moves.slice(0, 2), 'f1c4', revision.moves[3]!] };
+  const changedKey = revisionKeyOf(changed);
+
+  overlay.carryPrefixRevision(revisionKey, changedKey, commonRevisionPrefix(revision, changed));
+
+  assert.deepEqual(
+    overlay.checkpointInputs(changedKey, profileA).map(checkpoint => checkpoint.ply),
+    [0, 2],
+    'stockfish keeps the prefix',
+  );
+  assert.deepEqual(
+    overlay.checkpointInputs(changedKey, profileB).map(checkpoint => checkpoint.ply),
+    [2],
+    'leela is invalidated independently',
+  );
+  assert.equal(overlay.acceptedFor(changedKey, profileA, 4), undefined);
+  assert.equal(overlay.acceptedFor(changedKey, profileB, 4), undefined);
+  // The old sequence keeps its own data: it is not deleted, just not reused.
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 4)?.depth, 24);
+  assert.equal(overlay.acceptedFor(revisionKey, profileB, 4)?.depth, 32);
+});
+
+test('restoring the original move sequence reuses only sequence-matching values', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([working(0, 20), working(2, 22), working(4, 24)]);
+  const changed = { ...revision, moves: [...revision.moves.slice(0, 2), 'f1c4', revision.moves[3]!] };
+  const changedKey = revisionKeyOf(changed);
+  overlay.carryPrefixRevision(revisionKey, changedKey, 2);
+
+  // A different line that merely shares ply numbers has nothing to reuse.
+  const other = { ...revision, moves: [...revision.moves.slice(0, 2), 'd2d4', revision.moves[3]!] };
+  const otherKey = revisionKeyOf(other);
+  overlay.carryPrefixRevision(changedKey, otherKey, commonRevisionPrefix(changed, other));
+  assert.deepEqual(
+    overlay.checkpointInputs(otherKey, profileA).map(checkpoint => checkpoint.ply),
+    [0, 2],
+  );
+
+  // Coming back to the original sequence restores its own stored values.
+  overlay.carryPrefixRevision(changedKey, revisionKey, 2);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 4)?.depth, 24);
 });

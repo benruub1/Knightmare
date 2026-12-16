@@ -54,6 +54,7 @@ import { occurrenceAnalysisRepository } from './analysis/occurrencePersistence';
 import {
   analysesForRevision,
   buildOccurrenceSaveInput,
+  commonRevisionPrefix,
   revisionExtends,
   revisionFromMainline,
   revisionKeyOf,
@@ -605,6 +606,9 @@ const loadSavedHistory = async (): Promise<void> => {
       );
       if (stale()) return;
       currentHistory.mergePersisted(checkpoints);
+      currentHistory.mergePersisted(
+        workingAnalysis.displayCheckpoints(revisionKey, profile.id),
+      );
       renderUnified();
       return;
     }
@@ -679,6 +683,11 @@ const loadSavedHistory = async (): Promise<void> => {
         console.warn('Could not load stored analysis', analysis.id, error);
       }
     }
+    // Keep what is still valid for this revision visible: a carried prefix
+    // from an edited game lives only in the working overlay.
+    currentHistory.mergePersisted(
+      workingAnalysis.displayCheckpoints(revisionKey, sessionProfile().id),
+    );
     selectedAnalysisId = wanted?.id ?? null;
     displayAnalysisProfile = wanted
       ? profileForAnalysis(wanted.engineProfileId)
@@ -1204,24 +1213,29 @@ const redraw = (): void => {
     displayAnalysisProfile = undefined;
     workingAnalysis.clear();
     resetAnalysisSession();
-  } else if (currentGameId) {
+  } else if (loadedRevisionKey !== undefined) {
     // Editing the main line creates a new occurrence revision. Appending a
-    // move keeps every earlier position, so the loaded analysis remains valid
-    // there and only the new tail is unknown. Any other edit (a branch or
-    // rollback) replaces the move order and must reload its own analysis.
+    // move keeps every earlier position valid; changing a move keeps only the
+    // shared prefix, because every position after it has a new complete move
+    // sequence. Nothing is invalidated by ply number alone.
     const revision = revisionFromMainline(mainlineFromTree(app.tree.root));
     const revisionKey = revisionKeyOf(revision);
-    if (loadedRevisionKey !== undefined && revisionKey !== loadedRevisionKey) {
+    if (revisionKey !== loadedRevisionKey) {
       if (loadedRevision && revisionExtends(loadedRevision, revision)) {
-        // The prefixes are identical, so carry the loaded evaluations over to
-        // the extended identity. New plies simply have no checkpoint yet.
         workingAnalysis.extendRevision(loadedRevisionKey, revisionKey);
-        loadedRevision = revision;
-        loadedRevisionKey = revisionKey;
       } else {
+        const shared = loadedRevision
+          ? commonRevisionPrefix(loadedRevision, revision)
+          : -1;
+        workingAnalysis.carryPrefixRevision(loadedRevisionKey, revisionKey, shared);
+      }
+      loadedRevision = revision;
+      loadedRevisionKey = revisionKey;
+      if (currentGameId) {
+        // The stored histories belong to the old revision: reload the ones of
+        // the new one. The carried prefix stays visible through the overlay.
         selectedAnalysisId = undefined;
         displayAnalysisProfile = undefined;
-        currentHistory.clearPersisted();
         void loadSavedHistory();
       }
     }

@@ -69,6 +69,25 @@ export const revisionFromMainline = (mainline: GameMainline): GameRevisionIdenti
 export const revisionKeyOf = (revision: GameRevisionIdentity): string =>
   `${revision.startFen.trim()}\n${revision.moves.join(' ')}`;
 
+/** Leading positions shared by two revisions. -1 means even the starting
+ *  position differs; otherwise positions 0..n have the same complete move
+ *  sequence. */
+export const commonRevisionPrefix = (
+  base: GameRevisionIdentity,
+  next: GameRevisionIdentity,
+): number => {
+  if (base.startFen.trim() !== next.startFen.trim()) return -1;
+  let moves = 0;
+  while (
+    moves < base.moves.length &&
+    moves < next.moves.length &&
+    base.moves[moves] === next.moves[moves]
+  ) {
+    moves += 1;
+  }
+  return moves;
+};
+
 export const sameRevision = (
   left: GameRevisionIdentity,
   right: GameRevisionIdentity,
@@ -353,13 +372,25 @@ export class WorkingAnalysisOverlay {
    * an explicit save persists the prefix together with the new tail.
    */
   extendRevision(fromKey: string, toKey: string): void {
+    this.carryPrefixRevision(fromKey, toKey, Number.POSITIVE_INFINITY);
+  }
+
+  /**
+   * Copy the still-valid prefix of one revision into a revision that shares
+   * it after a move change. Only positions up to `keepUpTo` keep their
+   * complete move sequence; everything after the first changed move stays
+   * behind under the old identity and can never be read as the new line's
+   * evaluation. The copies stay working results so an explicit save persists
+   * them under the new revision.
+   */
+  carryPrefixRevision(fromKey: string, toKey: string, keepUpTo: number): void {
     if (fromKey === toKey) return;
     const copy = <T extends WorkingCheckpoint>(
       map: Map<string, T>,
       convert: (value: T) => T,
     ): void => {
       for (const value of [...map.values()]) {
-        if (value.revisionKey !== fromKey) continue;
+        if (value.revisionKey !== fromKey || value.ply > keepUpTo) continue;
         const next = convert(value);
         const nextKey = keyOf(next);
         const existing = map.get(nextKey);

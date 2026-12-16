@@ -207,6 +207,20 @@ test('live checkpoints are completed by construction and can be cleared', () => 
   assert.equal(history.hasData(), false);
 });
 
+test('a partially covered profile shows gaps and never borrows another profile', () => {
+  const history = new UnifiedEvaluationHistory();
+  const quick = policyFor('quick');
+  history.mergePersisted([
+    checkpoint('a', 20, { engineProfileId: 'profile-a' }),
+    checkpoint('b', 22, { engineProfileId: 'profile-a' }),
+    checkpoint('c', 30, { engineProfileId: 'profile-b' }),
+  ]);
+  assert.deepEqual([...history.visibleMap('profile-a').keys()].sort(), ['a', 'b']);
+  assert.deepEqual([...history.visibleMap('profile-b').keys()], ['c']);
+  assert.equal(history.state('c', quick, 'profile-a'), 'missing', 'no substitution');
+  assert.equal(history.state('c', quick, 'profile-b'), 'accepted', 'a shallow evaluation is valid');
+});
+
 test('different installed engine identities keep independent graph data', () => {
   const history = new UnifiedEvaluationHistory();
   history.mergePersisted([

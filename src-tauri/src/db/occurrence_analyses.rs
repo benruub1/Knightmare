@@ -1229,6 +1229,80 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_move_keeps_only_the_shared_prefix_after_reload() {
+        let conn = open_test_db();
+        let profile = profile(&conn, "sf", "/tmp/sf");
+        let pgn = "[Event \"edited\"]\n\n1. e4 e5 2. Nf3 Nc6 *";
+        let first = save(
+            &conn,
+            None,
+            pgn,
+            &["e2e4", "e7e5", "g1f3", "b8c6"],
+            vec![analysis(
+                &profile.id,
+                vec![
+                    checkpoint(0, 10, 20),
+                    checkpoint(1, 20, 20),
+                    checkpoint(2, 30, 20),
+                    checkpoint(3, 40, 20),
+                ],
+            )],
+        );
+        // The third move changes: positions 0..=2 keep their complete move
+        // sequence, everything after it does not.
+        let second = save(
+            &conn,
+            Some(&first.game.id),
+            pgn,
+            &["e2e4", "e7e5", "f1c4", "b8c6"],
+            vec![analysis(
+                &profile.id,
+                vec![
+                    checkpoint(0, 10, 20),
+                    checkpoint(1, 20, 20),
+                    checkpoint(2, 99, 25),
+                ],
+            )],
+        );
+
+        let bundle = load_game_analyses(&conn, &first.game.id).unwrap();
+        assert_eq!(bundle.revisions.len(), 2, "both revisions stay in the game");
+        let old = bundle
+            .analyses
+            .iter()
+            .find(|a| a.game_revision_id.as_deref() == Some(&first.revision.id))
+            .expect("old revision keeps its dataset");
+        let new = bundle
+            .analyses
+            .iter()
+            .find(|a| a.game_revision_id.as_deref() == Some(&second.revision.id))
+            .expect("new revision has its own dataset");
+        assert_ne!(old.id, new.id, "a changed line never overwrites the old one");
+
+        let old_latest = checkpoints_for_analysis(&conn, &old.id)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.is_latest)
+            .count();
+        assert_eq!(old_latest, 4, "the old line keeps its evaluations");
+        let new_latest: Vec<_> = checkpoints_for_analysis(&conn, &new.id)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.is_latest)
+            .collect();
+        assert_eq!(
+            new_latest.iter().map(|c| c.ply).collect::<Vec<_>>(),
+            vec![0, 1, 2],
+            "only the shared prefix is associated with the changed line"
+        );
+        assert_eq!(
+            new_latest.iter().find(|c| c.ply == 2).unwrap().depth,
+            25,
+            "the new evaluation wins for its own position"
+        );
+    }
+
+    #[test]
     fn saving_an_existing_game_keeps_its_id() {
         let conn = open_test_db();
         let profile = profile(&conn, "sf", "/tmp/sf");
