@@ -30,6 +30,7 @@ const host = (): HTMLElement => {
           <span class="game-analysis__live-indicator"></span>
           <span>Live</span>
         </button>
+        <span class="game-analysis__engine"></span>
         <button type="button" class="game-analysis__analyze">Analyze game</button>
         <details class="game-analysis__settings">
           <summary class="game-analysis__settings-toggle">
@@ -531,6 +532,25 @@ test('analyze controls call back with the selected time and expose progress', ()
   view.setRunning(false);
   assert.equal(analyze.hidden, false);
   assert.equal(cancel.hidden, true);
+});
+
+test('the engine profile label sits between Live and Analyze', () => {
+  setConfiguredEngines([
+    { id: 'engine-a', label: 'Stockfish 19', executablePath: '/opt/sf19' },
+    { id: 'engine-b', label: 'Lc0', executablePath: '/opt/lc0' },
+  ]);
+  try {
+    const el = host();
+    const view = initGameAnalysisView(el, { onJumpPly: () => {} });
+    const label = el.querySelector<HTMLElement>('.game-analysis__engine')!;
+    assert.equal(label.previousElementSibling?.className, 'game-analysis__live');
+    assert.equal(label.nextElementSibling?.className, 'game-analysis__analyze');
+    view.setEngineId('configured:engine-b');
+    assert.equal(label.textContent, 'Lc0');
+    assert.equal(label.title, 'Lc0');
+  } finally {
+    setConfiguredEngines([]);
+  }
 });
 
 test('the time per half-move is restored from the last used value', () => {

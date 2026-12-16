@@ -67,6 +67,9 @@ export class App {
   /** The next `select` event was requested by square-first code and must not
    *  trigger the single-legal-move shortcut. */
   private suppressAutoPlay = false;
+  /** Path at the last board click. A deferred select that sees a different
+   *  path belongs to a click that already completed a move. */
+  private clickPath?: TreePath;
   events: AppEvents;
   /** Dismisses an open promotion overlay; set while a promotion is pending. */
   private pendingPromotion?: () => void;
@@ -220,7 +223,11 @@ export class App {
    *  square, then a click on a piece plays the move when it is legal or
    *  selects the piece. Right clicks keep drawing and are ignored here. */
   private onBoardMouseDown = (event: MouseEvent): void => {
-    if (!this.clickSquareFirst || event.button !== 0 || event.shiftKey) return;
+    if (event.button !== 0 || event.shiftKey) return;
+    // Remember where the tree stood before this click: the deferred select
+    // callback can then tell a plain click from one that completed a move.
+    this.clickPath = this.path;
+    if (!this.clickSquareFirst) return;
     // A piece selected the normal way owns the click: chessground moves it,
     // re-selects it, or deselects it.
     if (this.cg.state.selected) return;
@@ -271,10 +278,6 @@ export class App {
    *  and capturable opponent pieces both count. */
   private uniqueSourceFor(key: Key): Key | undefined {
     if (!this.clickSingleLegalMove) return undefined;
-    // A click on the destination of the move just played re-enters here with
-    // the moved piece on the square; it must never be read as a capture
-    // target for the other side.
-    if (this.node.uci && this.node.uci.slice(2, 4) === key) return undefined;
     const pos = this.node.pos().unwrap(
       p => p,
       () => undefined,
@@ -500,10 +503,16 @@ export class App {
           this.userMove(orig, dest);
         },
         select: key => {
+          const clickPath = this.clickPath;
+          this.clickPath = undefined;
           if (this.suppressAutoPlay) {
             this.suppressAutoPlay = false;
             return;
           }
+          // The click already played a move (chessground's normal
+          // piece-then-destination flow): never evaluate that square again for
+          // the other side.
+          if (clickPath !== undefined && clickPath !== this.path) return;
           if (!this.clickSingleLegalMove) return;
           // Chessground defers its event callbacks, so by now a click that
           // selected `key` has already updated the board state. A click on a

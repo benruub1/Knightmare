@@ -239,6 +239,7 @@ export const initGameAnalysisView = (
   const liveBtn = container.querySelector<HTMLButtonElement>('.game-analysis__live')!;
   const cancelBtn = container.querySelector<HTMLButtonElement>('.game-analysis__cancel')!;
   const engineEl = container.querySelector<HTMLSelectElement>('.game-analysis__profile')!;
+  const engineLabelEl = container.querySelector<HTMLElement>('.game-analysis__engine');
   const timeEl = container.querySelector<HTMLSelectElement>('.game-analysis__movetime')!;
   const progressEl = container.querySelector<HTMLElement>('.game-analysis__progress')!;
   const tooltipEl = container.querySelector<HTMLElement>('.game-analysis__tooltip')!;
@@ -263,6 +264,14 @@ export const initGameAnalysisView = (
   let activeMistake: ActiveMistake | undefined;
   let hoveredMarker: Element | undefined;
   let seq = 0;
+
+  /** Name of the engine the analysis below belongs to. */
+  const renderEngineLabel = (engineId: string): void => {
+    if (!engineLabelEl) return;
+    engineLabelEl.textContent =
+      ENGINE_REGISTRY.find(def => def.id === engineId)?.label ?? '';
+    engineLabelEl.title = engineLabelEl.textContent;
+  };
 
   const renderEngineOptions = (): void => {
     const current = engineEl.value;
@@ -680,6 +689,7 @@ export const initGameAnalysisView = (
       if ([...engineEl.options].some(option => option.value === engineId)) {
         engineEl.value = engineId;
       }
+      renderEngineLabel(engineEl.value);
     },
     refreshEngines() {
       renderEngineOptions();

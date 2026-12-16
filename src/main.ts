@@ -245,6 +245,9 @@ let currentGameId: string | undefined;
 let liveEnabled = false;
 let profiles: EngineProfile[] = [];
 let selectedProfile: EngineProfile | undefined;
+/** Engine selected for game analysis. It follows the board engine while Live
+ *  is on and is independent of it otherwise. */
+let analysisEngineId = '';
 /** Time per half-move used by game analysis, restored from preferences. */
 const storedGameAnalysisTime = (): number => {
   const raw = Number(localStorage.getItem(LS_KEYS.gameAnalysisTime));
@@ -374,7 +377,12 @@ const builtinSessionProfile = (): EngineProfile => {
 /** The engine that game analysis is currently using: a validated registered
  * profile when one matches the normal engine selection, otherwise the
  * registry-backed engine itself. */
-const sessionProfile = (): EngineProfile => selectedProfile ?? builtinSessionProfile();
+const sessionProfile = (): EngineProfile => {
+  const def = ENGINE_REGISTRY.find(item => item.id === analysisEngineId);
+  if (selectedProfile && (!def || selectedProfile.engineId === def.id)) return selectedProfile;
+  if (def) return builtinEngineProfile(def, engine.getState().settings);
+  return builtinSessionProfile();
+};
 
 /** Engine profile whose data the graph and performance panel display. A
  *  selected stored analysis owns the display, so Live results from a different
@@ -595,8 +603,7 @@ const loadSavedHistory = async (): Promise<void> => {
     );
     const choices = analysesForRevision(occurrenceAnalyses, storedRevision?.id);
 
-    // `null` is an explicit request for working results; `undefined` picks
-    // the newest stored analysis once one exists.
+    // `null` is an explicit request for working results.
     if (selectedAnalysisId === null) {
       displayAnalysisProfile = undefined;
       applyWorkingDisplay(revisionKey);
@@ -604,8 +611,13 @@ const loadSavedHistory = async (): Promise<void> => {
       return;
     }
 
+    // One graph per engine profile: show the stored analysis of the engine
+    // selected for game analysis; every other ply stays unknown.
     const chosen =
-      choices.find(analysis => analysis.id === selectedAnalysisId) ?? choices[0];
+      choices.find(analysis => analysis.id === selectedAnalysisId) ??
+      choices.find(
+        analysis => profileForAnalysis(analysis.engineProfileId).engineId === analysisEngineId,
+      );
     if (!chosen) {
       selectedAnalysisId = null;
       displayAnalysisProfile = undefined;
@@ -976,6 +988,11 @@ const setLiveEnabled = (enabled: boolean): void => {
   liveEnabled = enabled;
   gameAnalysisView?.setLiveEnabled(enabled);
   if (enabled) {
+    // Live analysis runs on the board engine, so the analysis engine adopts it.
+    const boardDef = ENGINE_REGISTRY.find(
+      item => item.id === engine.getState().settings.engineId,
+    );
+    if (boardDef) adoptAnalysisEngine(boardDef);
     // Live feeds the working analysis. If a stored analysis from another
     // engine is on display, switch to working data so the live graph is
     // actually visible; the stored analysis remains untouched.
@@ -1234,7 +1251,10 @@ gameAnalysisView = initGameAnalysisView(gameAnalysisEl, {
   onJumpPly: jumpToMainlinePly,
   onAnalyze: startGameAnalysis,
   onCancel: cancelGameAnalysis,
-  onEngineChange: engineId => void selectEngine(engineId),
+  onEngineChange: engineId => {
+    const def = ENGINE_REGISTRY.find(item => item.id === engineId);
+    if (def) selectAnalysisEngine(def);
+  },
   onTimeChange: movetimeMs => {
     currentPolicy = policyForTime(movetimeMs);
     // Remember the chosen time per half-move across restarts.
@@ -1535,21 +1555,68 @@ const profileResolver = new EngineProfileResolver(
 let profileLoading = false;
 let engineSelectionSeq = 0;
 
+/** Best stored profile for one engine, preferring the last explicit choice. */
+const profileCandidateFor = (def: EngineDef): EngineProfile | undefined => {
+  const candidates = profiles.filter(item => item.engineId === def.id);
+  const fallbacks =
+    def.engineType === 'custom'
+      ? []
+      : profiles.filter(item => item.engineId !== def.id && item.engineType === def.engineType);
+  const storedId = loadAnalysisProfileId(localStorage);
+  return (
+    candidates.find(item => item.id === storedId) ??
+    fallbacks.find(item => item.id === storedId) ??
+    candidates[0] ??
+    fallbacks[0]
+  );
+};
+
+/** Change the engine the analysis below runs with, without touching the board
+ *  engine process or its settings. */
+const adoptAnalysisEngine = (def: EngineDef): void => {
+  const previousEngineId = analysisEngineId;
+  const previousId = sessionProfile().id;
+  analysisEngineId = def.id;
+  selectedProfile = profileCandidateFor(def);
+  if (selectedProfile) saveAnalysisProfileId(localStorage, selectedProfile.id);
+  gameAnalysisView?.setEngineId(def.id);
+  if (previousEngineId !== def.id || previousId !== sessionProfile().id) {
+    // Another engine profile owns its own graph: reload its stored analysis
+    // instead of showing the previous engine's values.
+    selectedAnalysisId = undefined;
+    resetAnalysisSession();
+  }
+  refreshAnalyzeAvailability();
+};
+
+/** Game-analysis engine selector. While Live is on it is the board engine too;
+ *  otherwise it only changes the analysis identity. */
+const selectAnalysisEngine = (def: EngineDef): void => {
+  if (liveEnabled) {
+    void selectEngine(def.id);
+    return;
+  }
+  adoptAnalysisEngine(def);
+};
+
+/** Change the board engine (the spawned UCI process). While Live is on, the
+ *  analysis engine follows it; otherwise the analysis selection is untouched. */
 const selectEngine = async (engineId: string): Promise<void> => {
   const def = ENGINE_REGISTRY.find(item => item.id === engineId);
   if (!def) {
-    gameAnalysisView?.setEngineId(engine.getState().settings.engineId);
+    gameAnalysisView?.setEngineId(analysisEngineId || engine.getState().settings.engineId);
     return;
   }
   if (pipelineRunning) {
     errorEl.textContent = 'Cancel the running analysis before switching engines.';
-    gameAnalysisView?.setEngineId(engine.getState().settings.engineId);
+    gameAnalysisView?.setEngineId(analysisEngineId || engine.getState().settings.engineId);
     panel.update(engine.getState(), app?.orientation ?? 'white');
     return;
   }
   const request = ++engineSelectionSeq;
-  const previousId = sessionProfile().id;
   const initialSettings = engine.getState().settings;
+  const previousAnalysisEngineId = analysisEngineId;
+  const previousAnalysisProfileId = sessionProfile().id;
   let settingsChanged = false;
   errorEl.textContent = '';
 
@@ -1562,7 +1629,7 @@ const selectEngine = async (engineId: string): Promise<void> => {
     errorEl.textContent = `Could not select ${def.label}: ${
       error instanceof Error ? error.message : String(error)
     }`;
-    gameAnalysisView?.setEngineId(initialSettings.engineId);
+    gameAnalysisView?.setEngineId(analysisEngineId || initialSettings.engineId);
     panel.update(engine.getState(), app?.orientation ?? 'white');
     return;
   }
@@ -1573,28 +1640,18 @@ const selectEngine = async (engineId: string): Promise<void> => {
     engine.setSettings({ engineId: def.id });
     settingsChanged = true;
   }
-  gameAnalysisView?.setEngineId(def.id);
 
-  const candidates = profiles.filter(item => item.engineId === def.id);
-  const fallbacks =
-    def.engineType === 'custom'
-      ? []
-      : profiles.filter(
-          item => item.engineId !== def.id && item.engineType === def.engineType,
-        );
-  const storedId = loadAnalysisProfileId(localStorage);
-  const candidate =
-    candidates.find(item => item.id === storedId) ??
-    fallbacks.find(item => item.id === storedId) ??
-    candidates[0] ??
-    fallbacks[0];
-
+  const candidate = profileCandidateFor(def);
   if (candidate) {
     try {
       const resolved = await profileResolver.resolve(candidate.id);
       if (request !== engineSelectionSeq) return;
-      selectedProfile = resolved.profile;
-      saveAnalysisProfileId(localStorage, resolved.profile.id);
+      // With Live off this is only the board engine; the analysis identity
+      // stays where the game-analysis selector put it.
+      if (liveEnabled) {
+        selectedProfile = resolved.profile;
+        saveAnalysisProfileId(localStorage, resolved.profile.id);
+      }
 
       const settings = engine.getState().settings;
       const patch: Partial<EngineSettings> = {};
@@ -1609,19 +1666,25 @@ const selectEngine = async (engineId: string): Promise<void> => {
       }
     } catch (error) {
       if (request !== engineSelectionSeq) return;
-      selectedProfile = undefined;
+      if (liveEnabled) selectedProfile = undefined;
       console.warn('Falling back to the registry engine for game analysis', error);
     }
-  } else {
-    selectedProfile = undefined;
   }
 
-  const profileChanged = previousId !== sessionProfile().id;
-  if (profileChanged) resetAnalysisSession();
-
-  if (!pipelineRunning && (profileChanged || settingsChanged)) {
-    analyseCurrent(true);
+  // Live analysis runs on the board engine, so the analysis selection follows.
+  if (liveEnabled) {
+    analysisEngineId = def.id;
+    gameAnalysisView?.setEngineId(def.id);
+    if (
+      previousAnalysisEngineId !== def.id ||
+      previousAnalysisProfileId !== sessionProfile().id
+    ) {
+      selectedAnalysisId = undefined;
+      resetAnalysisSession();
+    }
   }
+
+  if (!pipelineRunning && settingsChanged) analyseCurrent(true);
   refreshAnalyzeAvailability();
 };
 
@@ -1654,7 +1717,8 @@ const loadProfiles = async (): Promise<void> => {
     resetAnalysisSession();
     return;
   }
-  gameAnalysisView?.setEngineId(selectedId);
+  const selectedDef = ENGINE_REGISTRY.find(item => item.id === selectedId);
+  if (selectedDef) selectAnalysisEngine(selectedDef);
   await selectEngine(selectedId);
 };
 
@@ -2348,8 +2412,11 @@ const registerBuiltinWorkingProfile = async (
  *  persisted under an unknown profile). */
 const persistBuiltinWorkingProfiles = async (revisionKey: string): Promise<string[]> => {
   const unresolved: string[] = [];
+  // Every engine an explicit save would keep must be remapped, including one
+  // with only an interrupted Live snapshot: persisting a builtin id is
+  // rejected by the backend ("engine profile not found").
   for (const builtinId of workingAnalysis
-    .pendingEngines(revisionKey)
+    .saveEngines(revisionKey)
     .filter(isBuiltinEngineProfileId)) {
     const profile = await registerBuiltinWorkingProfile(builtinId);
     if (!profile) {

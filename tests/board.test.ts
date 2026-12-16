@@ -773,3 +773,39 @@ test('Z: a capture square reachable by exactly one piece plays the capture', asy
   app.setBoardOptions(boardOptions(false, false));
   app.setPgn('*');
 });
+
+test('AA: the piece that just moved can still be captured with one possible move', async () => {
+  app.setPgn('[Event "x"]\n[Result "*"]\n\n1. e4 d5 *');
+  app.last();
+  app.setBoardOptions(boardOptions(true));
+  await flush();
+  // d5 is the destination of the last move; exactly one white piece (exd5)
+  // can capture there and the click must still play it.
+  const [x, y] = squareCenter('d5');
+  fire(liveBoard(), 'mousedown', x, y);
+  await flush();
+  assert.equal(app.node.san, 'exd5');
+  fire(win.document, 'mouseup', x, y);
+  await flush();
+  app.setBoardOptions(boardOptions(false));
+});
+
+test('AB: a normal capture is played once, never again for the other side', async () => {
+  app.setPgn('[Event "x"]\n[Result "*"]\n\n1. e4 d5 *');
+  app.last();
+  app.setBoardOptions(boardOptions(true));
+  await flush();
+  const [ex, ey] = squareCenter('e4');
+  fire(liveBoard(), 'mousedown', ex, ey);
+  fire(win.document, 'mouseup', ex, ey);
+  await flush();
+  assert.equal(app.cg.state.selected, 'e4');
+  const [dx, dy] = squareCenter('d5');
+  fire(liveBoard(), 'mousedown', dx, dy);
+  await flush();
+  assert.equal(app.node.san, 'exd5');
+  assert.equal(app.node.ply, 3, 'black did not get a free move');
+  fire(win.document, 'mouseup', dx, dy);
+  await flush();
+  app.setBoardOptions(boardOptions(false));
+});
