@@ -99,6 +99,7 @@ import { saveCurrentPosition, saveFenPosition } from './positionSave';
 import { STUDY_HIDDEN_FOLDERS, scopedFolders } from './positionForm';
 import { chooseSaveTarget, gameFormDialog, withPgnHeaders } from './saveTree';
 import { OpeningBook } from './openings';
+import { participantNameLabel } from './gameDisplay';
 import type { GameParticipant } from './libraryDb';
 import type { GameSaveValues } from './saveTree';
 import { textExportDialog, textImportDialog } from './transferDialogs';
@@ -1194,15 +1195,23 @@ panel.setShowEvaluatedNodes(preferences.showEvalNodes);
  *  current canonical player name instead of the original PGN name. */
 let currentParticipants: GameParticipant[] = [];
 
-/** Headers with the linked players' current names substituted in. The
- *  original PGN names remain untouched in the tree and the database. */
+/** Headers with the participants' display labels substituted in, using the
+ *  same helper as the library: `username (player name)` for linked online
+ *  participants, the canonical name for OTB ones. The original PGN names stay
+ *  untouched in the tree and the database. */
 const displayHeaders = (): PgnHeaders => {
-  const canonical = (color: 'white' | 'black'): string | undefined =>
-    currentParticipants.find(item => item.color === color)?.playerName ?? undefined;
-  return headersWithPlayerNames(app.headers, {
-    white: canonical('white'),
-    black: canonical('black'),
-  });
+  const label = (color: 'white' | 'black'): string | undefined => {
+    const participant = currentParticipants.find(item => item.color === color);
+    if (!participant) return undefined;
+    const text = participantNameLabel({
+      original: participant.originalName,
+      player: participant.playerName,
+      account: participant.accountName,
+      online: Boolean(participant.platform),
+    });
+    return text && text !== 'Unknown' ? text : undefined;
+  };
+  return headersWithPlayerNames(app.headers, { white: label('white'), black: label('black') });
 };
 
 const refreshCurrentParticipants = async (): Promise<void> => {

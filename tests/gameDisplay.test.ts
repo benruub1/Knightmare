@@ -3,7 +3,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { participantLabel, participantLabels } from '../src/gameDisplay';
+import {
+  participantLabel,
+  participantLabels,
+  participantNameLabel,
+} from '../src/gameDisplay';
 
 const row = (overrides = {}) => ({
   whiteName: 'chess_master',
@@ -63,4 +67,31 @@ test('both sides are labelled independently', () => {
     white: 'chess_master (Klaas de Vries)',
     black: 'magnus (Magnus Carlsen)',
   });
+});
+
+test('the opened game and the library render the identical participant string', () => {
+  const library = participantLabels(
+    row({ whiteName: 'chess_master', whitePlayerName: 'Klaas de Vries', whiteAccountName: 'chess_master' }),
+  ).white;
+  // The opened game feeds the same per-side helper from GameParticipant data.
+  const opened = participantNameLabel({
+    original: 'chess_master',
+    player: 'Klaas de Vries',
+    account: 'chess_master',
+    online: true,
+  });
+  assert.equal(library, 'chess_master (Klaas de Vries)');
+  assert.equal(opened, library);
+});
+
+test('a participant from another platform shows its own username', () => {
+  assert.equal(
+    participantNameLabel({
+      original: 'master_cc',
+      player: 'Klaas de Vries',
+      account: 'master_cc',
+      online: true,
+    }),
+    'master_cc (Klaas de Vries)',
+  );
 });

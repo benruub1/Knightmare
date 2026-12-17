@@ -1149,6 +1149,10 @@ pub struct GameParticipant {
     pub player_name: Option<String>,
     pub identity_id: Option<String>,
     pub identity_name: Option<String>,
+    /// Platform the game was imported from, if any.
+    pub platform: Option<String>,
+    /// Username of the linked player's account on that platform.
+    pub account_name: Option<String>,
     pub created_at: i64,
     pub modified_at: i64,
 }

@@ -73,6 +73,10 @@ export interface GameParticipant {
   playerName: string | null;
   identityId: string | null;
   identityName: string | null;
+  /** Platform the game was imported from, if any. */
+  platform: string | null;
+  /** Username of the linked player's account on that platform. */
+  accountName: string | null;
   createdAt: number;
   modifiedAt: number;
 }

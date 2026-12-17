@@ -572,13 +572,22 @@ fn query_where(
         // General PGN-text search: the original participant names and the
         // canonical names of the linked players. Online usernames are not
         // player identities and are never matched here.
+        // Player text search resolves people, never accounts: a participant
+        // linked to a player is searched by the canonical player name (and
+        // its non-online identities) only, so a visible online username is
+        // not searchable. An unassigned participant keeps its recorded PGN
+        // name searchable as plain text.
         let pattern = format!("%{}%", escape_like(&normalize_name(&search)));
         sql.push_str(
-            " AND (IFNULL(g.white_name, '') LIKE ? ESCAPE '\\'
-          OR IFNULL(g.black_name, '') LIKE ? ESCAPE '\\'
+            " AND (EXISTS (SELECT 1 FROM game_participants gp
+                            JOIN players p ON p.id = gp.player_id
+                           WHERE gp.game_id = g.id AND p.name_norm LIKE ? ESCAPE '\\')
           OR EXISTS (SELECT 1 FROM game_participants gp
-                       JOIN players p ON p.id = gp.player_id
-                      WHERE gp.game_id = g.id AND p.name_norm LIKE ? ESCAPE '\\'))",
+                       JOIN player_identities pi ON pi.player_id = gp.player_id
+                      WHERE gp.game_id = g.id AND pi.name_norm LIKE ? ESCAPE '\\')
+          OR EXISTS (SELECT 1 FROM game_participants gp
+                      WHERE gp.game_id = g.id AND gp.player_id IS NULL
+                        AND LOWER(TRIM(gp.original_name)) LIKE ? ESCAPE '\\'))",
         );
         params.push(Box::new(pattern.clone()));
         params.push(Box::new(pattern.clone()));
@@ -3310,6 +3319,60 @@ mod tests {
             provider_id: None,
             collection_ids: None,
         }
+    }
+
+    #[test]
+    fn player_search_uses_canonical_names_not_online_usernames() {
+        let conn = open_test_db();
+        let klaas = players::create(&conn, "Klaas de Vries", None).unwrap();
+        conn.execute(
+            "INSERT INTO online_accounts
+               (player_id, platform, username, username_norm, enabled, created_at, modified_at)
+             VALUES (?1, 'lichess', 'chess_master', 'chess_master', 1, 1, 1)",
+            params![klaas.id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO games (id, pgn, provider_id, classification, source_platform,
+                                white_id, white_name, black_name, created_at, modified_at)
+             VALUES ('g1', '1. e4 *', 'provider-system-lichess', 'online', 'lichess',
+                     ?1, 'chess_master', 'Opponent', 1, 1)",
+            params![klaas.id],
+        )
+        .unwrap();
+        // An unassigned participant keeps its recorded PGN name searchable.
+        conn.execute(
+            "INSERT INTO games (id, pgn, provider_id, classification,
+                                white_name, black_name, created_at, modified_at)
+             VALUES ('g2', '1. d4 *', 'provider-system-otb', 'otb',
+                     'Unknown Guy', 'Other', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        let search = |text: &str| -> Vec<String> {
+            query(
+                &conn,
+                &GameQueryInput {
+                    search: Some(text.into()),
+                    limit: Some(50),
+                    offset: Some(0),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+        };
+        assert_eq!(search("Klaas de Vries"), vec!["g1"]);
+        assert_eq!(search("klaas"), vec!["g1"]);
+        assert!(
+            search("chess_master").is_empty(),
+            "an online username is not a player identity"
+        );
+        assert_eq!(search("unknown guy"), vec!["g2"]);
     }
 
     #[test]

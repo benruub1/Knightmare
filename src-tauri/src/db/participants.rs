@@ -12,8 +12,13 @@ use super::{now_ms, players};
 
 const PARTICIPANT_SELECT: &str = "SELECT gp.id, gp.game_id, gp.color,
   gp.original_name, gp.player_id, p.name, gp.identity_id, pi.name,
+  g.source_platform,
+  (SELECT oa.username FROM online_accounts oa
+    WHERE oa.player_id = gp.player_id AND oa.platform = g.source_platform
+    ORDER BY oa.username_norm LIMIT 1) AS account_name,
   gp.created_at, gp.modified_at
   FROM game_participants gp
+  JOIN games g ON g.id = gp.game_id
   LEFT JOIN players p ON p.id = gp.player_id
   LEFT JOIN player_identities pi ON pi.id = gp.identity_id";
 
@@ -29,8 +34,10 @@ fn row_to_participant(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameParticipa
         player_name: row.get(5)?,
         identity_id: row.get(6)?,
         identity_name: row.get(7)?,
-        created_at: row.get(8)?,
-        modified_at: row.get(9)?,
+        platform: row.get(8)?,
+        account_name: row.get(9)?,
+        created_at: row.get(10)?,
+        modified_at: row.get(11)?,
     })
 }
 
@@ -347,6 +354,32 @@ mod tests {
             .query_row("SELECT white_id FROM games WHERE id = 'g1'", [], |row| row.get(0))
             .unwrap();
         assert_eq!(white_id, None);
+    }
+
+    #[test]
+    fn a_participant_exposes_the_platform_account_of_its_player() {
+        let conn = open_test_db();
+        let klaas = players::create(&conn, "Klaas de Vries", None).unwrap();
+        conn.execute(
+            "INSERT INTO online_accounts
+               (player_id, platform, username, username_norm, enabled, created_at, modified_at)
+             VALUES (?1, 'lichess', 'chess_master', 'chess_master', 1, 1, 1)",
+            params![klaas.id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO games (id, pgn, provider_id, classification, source_platform,
+                                white_id, white_name, created_at, modified_at)
+             VALUES ('g1', '1. e4 *', 'provider-system-lichess', 'online', 'lichess',
+                     ?1, 'chess_master', 1, 1)",
+            params![klaas.id],
+        )
+        .unwrap();
+        ensure_for_game(&conn, "g1").unwrap();
+        let participant = get(&conn, "g1", "white").unwrap().unwrap();
+        assert_eq!(participant.platform.as_deref(), Some("lichess"));
+        assert_eq!(participant.account_name.as_deref(), Some("chess_master"));
+        assert_eq!(participant.player_name.as_deref(), Some("Klaas de Vries"));
     }
 
     #[test]
