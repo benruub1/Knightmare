@@ -2656,7 +2656,7 @@ const saveGameFromTree = async (): Promise<void> => {
       providerId: null,
     },
     tree,
-    knownPlayers.map(player => player.name),
+    knownPlayers.map(player => ({ id: player.id, name: player.name })),
     knownEvents,
   );
   if (!values) return;
@@ -2683,6 +2683,8 @@ const saveGameFromTree = async (): Promise<void> => {
   const input = buildOccurrenceSaveInput({
     gameId: currentGameId ?? null,
     game: {
+      whiteId: values.whitePlayerId,
+      blackId: values.blackPlayerId,
       whiteName: values.whiteName,
       blackName: values.blackName,
       whiteElo: values.whiteElo,

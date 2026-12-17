@@ -1043,6 +1043,7 @@ const statsPlayer = (id: string, name: string): PlayerWithStats => ({
   name,
   nameNorm: name.toLowerCase(),
   notes: null,
+  hasBeenInGame: true,
   createdAt: 1,
   modifiedAt: 1,
   totalGames: 0,

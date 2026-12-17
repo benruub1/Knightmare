@@ -1096,16 +1096,22 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     const id = [...selectedGames][0];
     if (!id) return;
     try {
-      const [game, allCollections, knownPlayers, knownEvents] = await Promise.all([
-        api.getGame(id),
-        api.libraryTree(),
-        api.queryPlayers({ limit: 500 }),
-        api.listGameEvents(),
-      ]);
+      const [game, allCollections, knownPlayers, knownEvents, participants] =
+        await Promise.all([
+          api.getGame(id),
+          api.libraryTree(),
+          api.queryPlayers({ limit: 500 }),
+          api.listGameEvents(),
+          api.gameParticipants(id),
+        ]);
+      const white = participants.find(item => item.color === 'white');
+      const black = participants.find(item => item.color === 'black');
       const values = await gameFormDialog(
         {
           whiteName: game.whiteName ?? '',
           blackName: game.blackName ?? '',
+          whitePlayerId: white?.playerId ?? null,
+          blackPlayerId: black?.playerId ?? null,
           whiteElo: game.whiteElo,
           blackElo: game.blackElo,
           result: game.result,
@@ -1116,7 +1122,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
           collectionIds: game.collectionIds,
         },
         allCollections,
-        knownPlayers.items.map(player => player.name),
+        knownPlayers.items.map(player => ({ id: player.id, name: player.name })),
         knownEvents,
       );
       if (!values) return;
@@ -1133,6 +1139,13 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         providerId: values.providerId,
         collectionIds: values.collectionIds,
       });
+      // Reassign or clear participant links only when the dialog changed them.
+      for (const [color, before, after] of [
+        ['white', white?.playerId ?? null, values.whitePlayerId],
+        ['black', black?.playerId ?? null, values.blackPlayerId],
+      ] as const) {
+        if (before !== after) await api.setGameParticipant(id, color, after);
+      }
       selectedGames.clear();
       await refresh();
     } catch (error) {

@@ -778,9 +778,65 @@ const V17: &str = r#"
 ALTER TABLE games ADD COLUMN opening_ply INTEGER;
 "#;
 
+const V18: &str = r#"
+ALTER TABLE players ADD COLUMN has_been_in_game INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE player_identities (
+  id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  player_id     TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  identity_type TEXT NOT NULL CHECK (identity_type IN ('otb', 'alias')),
+  name          TEXT NOT NULL,
+  name_norm     TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  modified_at   INTEGER NOT NULL
+);
+CREATE INDEX player_identities_norm_idx ON player_identities(name_norm);
+CREATE INDEX player_identities_player_idx ON player_identities(player_id);
+-- Needed by the composite foreign key below: an identity can only be
+-- attached to the participant of its own player.
+CREATE UNIQUE INDEX player_identities_id_player_idx ON player_identities(id, player_id);
+
+CREATE TABLE game_participants (
+  id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  game_id       TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  color         TEXT NOT NULL CHECK (color IN ('white', 'black')),
+  original_name TEXT NOT NULL,
+  player_id     TEXT REFERENCES players(id) ON DELETE SET NULL,
+  identity_id   TEXT REFERENCES player_identities(id) ON DELETE SET NULL,
+  created_at    INTEGER NOT NULL,
+  modified_at   INTEGER NOT NULL,
+  UNIQUE (game_id, color),
+  CHECK (identity_id IS NULL OR player_id IS NOT NULL),
+  FOREIGN KEY (identity_id, player_id)
+    REFERENCES player_identities(id, player_id)
+);
+CREATE INDEX game_participants_player_idx ON game_participants(player_id);
+CREATE INDEX game_participants_game_idx ON game_participants(game_id);
+CREATE INDEX game_participants_identity_idx ON game_participants(identity_id);
+"#;
+
+/// Backfill: every game keeps its two sides with the original names and the
+/// existing player links; has_been_in_game records which players already
+/// appeared in a game so only those can be pruned later.
+const V19: &str = r#"
+INSERT OR IGNORE INTO game_participants
+  (game_id, color, original_name, player_id, identity_id, created_at, modified_at)
+SELECT id, 'white', IFNULL(white_name, ''), white_id, NULL,
+       created_at, modified_at
+  FROM games;
+INSERT OR IGNORE INTO game_participants
+  (game_id, color, original_name, player_id, identity_id, created_at, modified_at)
+SELECT id, 'black', IFNULL(black_name, ''), black_id, NULL,
+       created_at, modified_at
+  FROM games;
+UPDATE players
+   SET has_been_in_game = 1
+ WHERE id IN (SELECT player_id FROM game_participants WHERE player_id IS NOT NULL);
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

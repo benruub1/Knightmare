@@ -1,17 +1,20 @@
-// Player repository. Names are stored verbatim (denormalized copies also
-// live on each game) plus a normalized form used for search. Norms are
-// intentionally NOT unique: importing two "Magnus Carlsen" spellings creates
-// two rows, and games only point at a player when a link was chosen
-// explicitly — name matches never auto-merge.
+// Player repository. A player is one real person: its name is the canonical
+// display name and `name_norm` is unique. Additional human identities (OTB
+// names, aliases) live in `player_identities`; online usernames stay in
+// `online_accounts`. Games reference players only through
+// `game_participants`, and a player that appeared in a game is removed once
+// it loses its last association (`has_been_in_game`).
 
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use super::types::{
-    Player, PlayerQueryInput, PlayerQueryResult, PlayerStatistics, PlayerWithStats,
+    DuplicatePlayerName, Player, PlayerIdentity, PlayerIdentityInput, PlayerMergeResult,
+    PlayerQueryInput, PlayerQueryResult, PlayerStatistics, PlayerWithStats,
 };
 use super::{escape_like, now_ms};
 
-const PLAYER_COLS: &str = "id, name, name_norm, notes, created_at, modified_at";
+const PLAYER_COLS: &str =
+    "id, name, name_norm, notes, has_been_in_game, created_at, modified_at";
 
 /// Per-player aggregates as correlated subqueries (alias `p`), shared by
 /// `query` and `statistics` so a search row and a profile can never
@@ -21,24 +24,28 @@ const PLAYER_COLS: &str = "id, name, name_norm, notes, created_at, modified_at";
 /// "????.??.??" are skipped, and a partial date like "2024" is reported
 /// as-is (lexicographic min/max in PGN format, never expanded).
 const STATS_SELECT: &str = "
-  (SELECT COUNT(*) FROM games g WHERE g.white_id = p.id OR g.black_id = p.id) AS total_games,
-  (SELECT COUNT(*) FROM games g WHERE g.white_id = p.id) AS white_games,
-  (SELECT COUNT(*) FROM games g WHERE g.black_id = p.id) AS black_games,
-  (SELECT COUNT(*) FROM games g
-    WHERE (g.white_id = p.id AND g.result = '1-0')
-       OR (g.black_id = p.id AND g.result = '0-1')) AS wins,
-  (SELECT COUNT(*) FROM games g
-    WHERE (g.white_id = p.id AND g.result = '0-1')
-       OR (g.black_id = p.id AND g.result = '1-0')) AS losses,
-  (SELECT COUNT(*) FROM games g
-    WHERE (g.white_id = p.id OR g.black_id = p.id) AND g.result = '1/2-1/2') AS draws,
-  (SELECT COUNT(*) FROM games g
-    WHERE (g.white_id = p.id OR g.black_id = p.id) AND g.result = '*') AS unknown_games,
-  (SELECT MIN(g.date) FROM games g
-    WHERE (g.white_id = p.id OR g.black_id = p.id)
+  (SELECT COUNT(*) FROM game_participants gp WHERE gp.player_id = p.id) AS total_games,
+  (SELECT COUNT(*) FROM game_participants gp
+    WHERE gp.player_id = p.id AND gp.color = 'white') AS white_games,
+  (SELECT COUNT(*) FROM game_participants gp
+    WHERE gp.player_id = p.id AND gp.color = 'black') AS black_games,
+  (SELECT COUNT(*) FROM game_participants gp JOIN games g ON g.id = gp.game_id
+    WHERE gp.player_id = p.id
+      AND ((gp.color = 'white' AND g.result = '1-0')
+        OR (gp.color = 'black' AND g.result = '0-1'))) AS wins,
+  (SELECT COUNT(*) FROM game_participants gp JOIN games g ON g.id = gp.game_id
+    WHERE gp.player_id = p.id
+      AND ((gp.color = 'white' AND g.result = '0-1')
+        OR (gp.color = 'black' AND g.result = '1-0'))) AS losses,
+  (SELECT COUNT(*) FROM game_participants gp JOIN games g ON g.id = gp.game_id
+    WHERE gp.player_id = p.id AND g.result = '1/2-1/2') AS draws,
+  (SELECT COUNT(*) FROM game_participants gp JOIN games g ON g.id = gp.game_id
+    WHERE gp.player_id = p.id AND g.result = '*') AS unknown_games,
+  (SELECT MIN(g.date) FROM game_participants gp JOIN games g ON g.id = gp.game_id
+    WHERE gp.player_id = p.id
       AND g.date GLOB '[0-9][0-9][0-9][0-9]*') AS first_game_date,
-  (SELECT MAX(g.date) FROM games g
-    WHERE (g.white_id = p.id OR g.black_id = p.id)
+  (SELECT MAX(g.date) FROM game_participants gp JOIN games g ON g.id = gp.game_id
+    WHERE gp.player_id = p.id
       AND g.date GLOB '[0-9][0-9][0-9][0-9]*') AS last_game_date";
 
 fn row_to_player(row: &rusqlite::Row<'_>) -> rusqlite::Result<Player> {
@@ -47,8 +54,9 @@ fn row_to_player(row: &rusqlite::Row<'_>) -> rusqlite::Result<Player> {
         name: row.get(1)?,
         name_norm: row.get(2)?,
         notes: row.get(3)?,
-        created_at: row.get(4)?,
-        modified_at: row.get(5)?,
+        has_been_in_game: row.get(4)?,
+        created_at: row.get(5)?,
+        modified_at: row.get(6)?,
     })
 }
 
@@ -83,10 +91,21 @@ pub fn create(conn: &Connection, name: &str, notes: Option<&str>) -> Result<Play
         return Err("player name cannot be empty".into());
     }
     let norm = super::normalize_name(name);
+    let taken: Option<String> = conn
+        .query_row(
+            "SELECT id FROM players WHERE name_norm = ?1 LIMIT 1",
+            params![norm],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if taken.is_some() {
+        return Err(format!("a player named '{name}' already exists"));
+    }
     conn.query_row(
         &format!(
-            "INSERT INTO players (name, name_norm, notes, created_at, modified_at)
-       VALUES (?1, ?2, ?3, ?4, ?4) RETURNING {PLAYER_COLS}"
+            "INSERT INTO players (name, name_norm, notes, has_been_in_game, created_at, modified_at)
+       VALUES (?1, ?2, ?3, 0, ?4, ?4) RETURNING {PLAYER_COLS}"
         ),
         params![name, norm, notes, now_ms()],
         row_to_player,
@@ -176,7 +195,7 @@ pub fn query(conn: &Connection, input: &PlayerQueryInput) -> Result<PlayerQueryR
         .query_map(bound.as_slice(), |row| {
             Ok(PlayerWithStats {
                 player: row_to_player(row)?,
-                stats: row_to_statistics(row, 6)?,
+                stats: row_to_statistics(row, 7)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -236,6 +255,90 @@ pub fn find_or_create(conn: &Connection, name: &str) -> Result<(Player, bool), S
     Ok((create(conn, name, None)?, true))
 }
 
+/// What a participant name resolved to: at most one player and one of its
+/// non-online identities. Ambiguous names resolve to nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResolvedIdentity {
+    pub player_id: Option<String>,
+    pub identity_id: Option<String>,
+}
+
+/// Resolve a PGN participant name to an existing player without ever creating
+/// one. Canonical player names and non-online identities are consulted; an
+/// online account only matches when its platform is known. Several possible
+/// people leave the participant unassigned for the user to resolve.
+pub fn find_by_identity(
+    conn: &Connection,
+    name: &str,
+    platform: Option<&str>,
+) -> Result<ResolvedIdentity, String> {
+    let norm = super::normalize_name(name);
+    if norm.is_empty() {
+        return Ok(ResolvedIdentity::default());
+    }
+    let mut player_ids: Vec<String> = Vec::new();
+    let mut push = |id: String, ids: &mut Vec<String>| {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    {
+        let mut stmt = conn
+            .prepare("SELECT id FROM players WHERE name_norm = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![norm], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            push(row.map_err(|e| e.to_string())?, &mut player_ids);
+        }
+    }
+    let mut identities: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT id, player_id FROM player_identities WHERE name_norm = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![norm], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (identity, player) = row.map_err(|e| e.to_string())?;
+            identities.push((identity, player.clone()));
+            push(player, &mut player_ids);
+        }
+    }
+    if let Some(platform) = platform {
+        let mut stmt = conn
+            .prepare("SELECT player_id FROM online_accounts
+                       WHERE platform = ?1 AND username_norm = ?2")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![platform, norm], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            push(row.map_err(|e| e.to_string())?, &mut player_ids);
+        }
+    }
+    if player_ids.len() != 1 {
+        return Ok(ResolvedIdentity::default());
+    }
+    let player_id = player_ids.remove(0);
+    let matching: Vec<&(String, String)> = identities
+        .iter()
+        .filter(|(_, owner)| owner == &player_id)
+        .collect();
+    Ok(ResolvedIdentity {
+        identity_id: if matching.len() == 1 {
+            Some(matching[0].0.clone())
+        } else {
+            None
+        },
+        player_id: Some(player_id),
+    })
+}
+
 /// Update name and/or notes. `notes = Some(None)` clears the note.
 pub fn update(
     conn: &Connection,
@@ -249,8 +352,20 @@ pub fn update(
         if new_name.is_empty() {
             return Err("player name cannot be empty".into());
         }
+        let norm = super::normalize_name(new_name);
+        let taken: Option<String> = conn
+            .query_row(
+                "SELECT id FROM players WHERE name_norm = ?1 AND id <> ?2 LIMIT 1",
+                params![norm, id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if taken.is_some() {
+            return Err(format!("a player named '{new_name}' already exists"));
+        }
         player.name = new_name.to_string();
-        player.name_norm = super::normalize_name(new_name);
+        player.name_norm = norm;
     }
     if let Some(new_notes) = notes {
         player.notes = new_notes.map(str::to_string);
@@ -290,30 +405,24 @@ pub fn delete_with_mode(conn: &Connection, id: &str, mode: &str) -> Result<(), S
     match mode {
         PLAYER_REMOVE_KEEP_GAMES => {}
         PLAYER_REMOVE_REMOVE_GAMES => {
-            let doomed: Vec<String> = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT id FROM games
-                          WHERE (white_id = ?1 AND (black_id IS NULL OR black_id = ?1))
-                             OR (black_id = ?1 AND (white_id IS NULL OR white_id = ?1))",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let rows = stmt
-                    .query_map(params![id], |row| row.get::<_, String>(0))
-                    .map_err(|e| e.to_string())?;
-                rows.collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| e.to_string())?
-            };
-            // The other side of these games may be left without any game too.
-            let candidates = ids_for_games(&tx, &doomed)?;
+            // Same rule as before: a game is only removed when the other side
+            // has no player of its own to keep it for.
             tx.execute(
                 "DELETE FROM games
-                  WHERE (white_id = ?1 AND (black_id IS NULL OR black_id = ?1))
-                     OR (black_id = ?1 AND (white_id IS NULL OR white_id = ?1))",
+                  WHERE id IN (
+                    SELECT mine.game_id FROM game_participants mine
+                     WHERE mine.player_id = ?1
+                       AND NOT EXISTS (
+                         SELECT 1 FROM game_participants other
+                          WHERE other.game_id = mine.game_id
+                            AND other.player_id IS NOT NULL
+                            AND other.player_id <> ?1
+                       )
+                  )",
                 params![id],
             )
             .map_err(|e| e.to_string())?;
-            prune_without_games(&tx, &candidates)?;
+            prune_players_without_games(&tx)?;
         }
         other => return Err(format!("unknown player removal mode '{other}'")),
     }
@@ -333,20 +442,14 @@ pub fn ids_for_games<S: AsRef<str>>(
 ) -> Result<Vec<String>, String> {
     let mut ids: Vec<String> = Vec::new();
     let mut stmt = conn
-        .prepare("SELECT white_id, black_id FROM games WHERE id = ?1")
+        .prepare("SELECT player_id FROM game_participants WHERE game_id = ?1")
         .map_err(|e| e.to_string())?;
     for game_id in game_ids {
-        let row = stmt
-            .query_row(params![game_id.as_ref()], |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            })
-            .optional()
+        let rows = stmt
+            .query_map(params![game_id.as_ref()], |row| row.get::<_, Option<String>>(0))
             .map_err(|e| e.to_string())?;
-        if let Some((white, black)) = row {
-            for id in [white, black].into_iter().flatten() {
+        for row in rows {
+            if let Some(id) = row.map_err(|e| e.to_string())? {
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
@@ -356,22 +459,233 @@ pub fn ids_for_games<S: AsRef<str>>(
     Ok(ids)
 }
 
-/// Delete the players in `candidates` that have no games left after a game
-/// deletion. Only candidates are considered, so a player added by hand keeps
-/// its zero-game row. Returns how many players were removed.
-pub fn prune_without_games(conn: &Connection, candidates: &[String]) -> Result<usize, String> {
-    let mut removed = 0;
-    for id in candidates {
-        removed += conn
-            .execute(
-                "DELETE FROM players
-                  WHERE id = ?1
-                    AND NOT EXISTS (SELECT 1 FROM games WHERE white_id = ?1 OR black_id = ?1)",
-                params![id],
-            )
-            .map_err(|e| e.to_string())?;
+/// Centralized lifecycle cleanup: a player that has appeared in a game and
+/// lost its last association is removed. Manually created players keep their
+/// zero-game row (`has_been_in_game = 0`). Returns how many were removed.
+pub fn prune_players_without_games(conn: &Connection) -> Result<usize, String> {
+    conn.execute(
+        "DELETE FROM players
+          WHERE has_been_in_game = 1
+            AND NOT EXISTS (SELECT 1 FROM game_participants gp WHERE gp.player_id = players.id)",
+        [],
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Record that a player appeared in a game, making it eligible for cleanup.
+pub fn mark_has_been_in_game(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE players SET has_been_in_game = 1 WHERE id = ?1 AND has_been_in_game = 0",
+        params![id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Player rows sharing a normalized name. They cannot be merged
+/// automatically; the user resolves them through the player interface.
+pub fn duplicate_name_groups(conn: &Connection) -> Result<Vec<DuplicatePlayerName>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {PLAYER_COLS} FROM players
+              WHERE name_norm IN (
+                SELECT name_norm FROM players GROUP BY name_norm HAVING COUNT(*) > 1
+              )
+              ORDER BY name_norm, created_at, id"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], row_to_player)
+        .map_err(|e| e.to_string())?;
+    let mut groups: Vec<DuplicatePlayerName> = Vec::new();
+    for player in rows {
+        let player = player.map_err(|e| e.to_string())?;
+        match groups.last_mut() {
+            Some(group) if group.name_norm == player.name_norm => group.players.push(player),
+            _ => groups.push(DuplicatePlayerName {
+                name_norm: player.name_norm.clone(),
+                players: vec![player],
+            }),
+        }
     }
-    Ok(removed)
+    Ok(groups)
+}
+
+/// Try to enforce the unique normalized-name constraint. It is deferred
+/// while legacy duplicates exist; this is re-run after every rename or
+/// merge, and the index itself records whether the constraint is applied.
+pub fn ensure_name_uniqueness(conn: &Connection) -> Result<bool, String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM sqlite_master
+              WHERE type = 'index' AND name = 'players_norm_unique_idx'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if exists {
+        return Ok(true);
+    }
+    let duplicates: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM (
+               SELECT name_norm FROM players GROUP BY name_norm HAVING COUNT(*) > 1
+             )",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if duplicates > 0 {
+        return Ok(false);
+    }
+    conn.execute_batch("CREATE UNIQUE INDEX players_norm_unique_idx ON players(name_norm);")
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+// ------------------------------------------------------------- identities
+
+const IDENTITY_COLS: &str =
+    "id, player_id, identity_type, name, name_norm, created_at, modified_at";
+
+fn row_to_identity(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlayerIdentity> {
+    Ok(PlayerIdentity {
+        id: row.get(0)?,
+        player_id: row.get(1)?,
+        identity_type: row.get(2)?,
+        name: row.get(3)?,
+        name_norm: row.get(4)?,
+        created_at: row.get(5)?,
+        modified_at: row.get(6)?,
+    })
+}
+
+pub fn list_identities(
+    conn: &Connection,
+    player_id: &str,
+) -> Result<Vec<PlayerIdentity>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {IDENTITY_COLS} FROM player_identities
+              WHERE player_id = ?1 ORDER BY name_norm, name, id"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![player_id], row_to_identity)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+pub fn create_identity(
+    conn: &Connection,
+    input: &PlayerIdentityInput,
+) -> Result<PlayerIdentity, String> {
+    get(conn, &input.player_id)?;
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err("identity name cannot be empty".into());
+    }
+    if input.identity_type != "otb" && input.identity_type != "alias" {
+        return Err(format!("unsupported identity type '{}'", input.identity_type));
+    }
+    let norm = super::normalize_name(name);
+    conn.query_row(
+        &format!(
+            "INSERT INTO player_identities
+               (player_id, identity_type, name, name_norm, created_at, modified_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5) RETURNING {IDENTITY_COLS}"
+        ),
+        params![input.player_id, input.identity_type, name, norm, now_ms()],
+        row_to_identity,
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn delete_identity(conn: &Connection, id: &str) -> Result<(), String> {
+    let changed = conn
+        .execute("DELETE FROM player_identities WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("player identity not found: {id}"));
+    }
+    Ok(())
+}
+
+/// Merge one player profile into another in a single transaction. Games,
+/// identities and accounts move to the target; the source row is removed only
+/// after everything succeeded. Any error rolls the whole merge back.
+pub fn merge_players(
+    conn: &Connection,
+    source_id: &str,
+    target_id: &str,
+) -> Result<PlayerMergeResult, String> {
+    if source_id == target_id {
+        return Err("cannot merge a player into itself".into());
+    }
+    let source = get(conn, source_id)?;
+    get(conn, target_id)?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start player merge: {e}"))?;
+    let now = now_ms();
+    let affected_games: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT DISTINCT game_id FROM game_participants WHERE player_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![source_id], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+    // Identities move first: a participant references (identity_id,
+    // player_id) together, so the identity must already belong to the target
+    // when the participant follows.
+    let identities = tx
+        .execute(
+            "UPDATE player_identities SET player_id = ?2, modified_at = ?3
+              WHERE player_id = ?1",
+            params![source_id, target_id, now],
+        )
+        .map_err(|e| e.to_string())? as i64;
+    let participants = tx
+        .execute(
+            "UPDATE game_participants SET player_id = ?2, modified_at = ?3
+              WHERE player_id = ?1",
+            params![source_id, target_id, now],
+        )
+        .map_err(|e| e.to_string())? as i64;
+    // Accounts keep their platform uniqueness: a conflicting account makes
+    // the merge fail with the constraint message instead of dropping data.
+    let accounts = tx
+        .execute(
+            "UPDATE online_accounts SET player_id = ?2, modified_at = ?3
+              WHERE player_id = ?1",
+            params![source_id, target_id, now],
+        )
+        .map_err(|e| format!("cannot move online accounts: {e}"))? as i64;
+    if source.has_been_in_game {
+        tx.execute(
+            "UPDATE players SET has_been_in_game = 1, modified_at = ?2 WHERE id = ?1",
+            params![target_id, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.execute("DELETE FROM players WHERE id = ?1", params![source_id])
+        .map_err(|e| e.to_string())?;
+    // The legacy mirror still names the ids of the moved participants.
+    for game_id in affected_games {
+        super::participants::sync_legacy_columns(&tx, &game_id)?;
+    }
+    tx.commit()
+        .map_err(|e| format!("cannot commit player merge: {e}"))?;
+    Ok(PlayerMergeResult {
+        player: get(conn, target_id)?,
+        participants,
+        identities,
+        accounts,
+    })
 }
 
 #[cfg(test)]
@@ -394,12 +708,14 @@ mod tests {
     }
 
     #[test]
-    fn same_name_is_not_merged_automatically() {
+    fn duplicate_normalized_names_are_rejected() {
         let conn = open_test_db();
-        let a = create(&conn, "Magnus Carlsen", None).expect("a");
-        let b = create(&conn, "magnus carlsen", None).expect("b");
-        assert_ne!(a.id, b.id);
-        assert_eq!(a.name_norm, b.name_norm);
+        create(&conn, "Magnus Carlsen", None).expect("a");
+        // Same person after normalization: never a second profile.
+        assert!(create(&conn, "  magnus   CARLSEN ", None).is_err());
+        // A distinguishable canonical name is the way to record namesakes.
+        create(&conn, "Magnus Carlsen (Norway)", None).expect("namesake");
+        assert_eq!(list(&conn, 10, 0).unwrap().len(), 2);
     }
 
     #[test]
@@ -711,5 +1027,191 @@ mod tests {
 
         // Unknown player errors.
         assert!(statistics(&conn, "missing").is_err());
+    }
+
+    /// Insert a minimal game with one participant linked to `player_id` and
+    /// the legacy mirror in sync.
+    fn game_with(conn: &Connection, id: &str, player_id: Option<&str>, name: &str) {
+        conn.execute(
+            "INSERT INTO games (id, pgn, provider_id, classification, result,
+                                white_id, white_name, created_at, modified_at)
+             VALUES (?1, '1. e4 *', 'provider-system-otb', 'otb', '*', ?2, ?3, 1, 1)",
+            params![id, player_id, name],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO game_participants
+               (game_id, color, original_name, player_id, created_at, modified_at)
+             VALUES (?1, 'white', ?2, ?3, 1, 1),
+                    (?1, 'black', 'Opponent', NULL, 1, 1)",
+            params![id, name, player_id],
+        )
+        .unwrap();
+        if let Some(player_id) = player_id {
+            mark_has_been_in_game(conn, player_id).unwrap();
+        }
+    }
+
+    #[test]
+    fn identity_resolution_matches_names_identities_and_platform_accounts() {
+        let conn = open_test_db();
+        let alice = create(&conn, "Alice", None).expect("alice");
+        let bob = create(&conn, "Bob", None).expect("bob");
+        conn.execute(
+            "INSERT INTO player_identities
+               (id, player_id, identity_type, name, name_norm, created_at, modified_at)
+             VALUES ('i1', ?1, 'otb', 'A. van Dijk', 'a. van dijk', 1, 1)",
+            params![alice.id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO online_accounts
+               (player_id, platform, username, username_norm, enabled, created_at, modified_at)
+             VALUES (?1, 'lichess', 'chess_master', 'chess_master', 1, 1, 1)",
+            params![alice.id],
+        )
+        .unwrap();
+
+        // The canonical name is matched case- and whitespace-insensitively.
+        assert_eq!(
+            find_by_identity(&conn, "  ALICE ", None).unwrap().player_id.as_deref(),
+            Some(alice.id.as_str())
+        );
+        // An OTB identity resolves and carries its identity id.
+        let by_identity = find_by_identity(&conn, "A. van Dijk", None).unwrap();
+        assert_eq!(by_identity.player_id.as_deref(), Some(alice.id.as_str()));
+        assert_eq!(by_identity.identity_id.as_deref(), Some("i1"));
+        // An online username only resolves on its own platform.
+        assert_eq!(
+            find_by_identity(&conn, "chess_master", Some("lichess"))
+                .unwrap()
+                .player_id
+                .as_deref(),
+            Some(alice.id.as_str())
+        );
+        assert_eq!(
+            find_by_identity(&conn, "chess_master", Some("chesscom"))
+                .unwrap()
+                .player_id,
+            None
+        );
+        assert_eq!(find_by_identity(&conn, "chess_master", None).unwrap().player_id, None);
+        assert_eq!(find_by_identity(&conn, "Carol", None).unwrap().player_id, None);
+
+        // An identity name shared by two people never auto-associates.
+        conn.execute(
+            "INSERT INTO player_identities
+               (id, player_id, identity_type, name, name_norm, created_at, modified_at)
+             VALUES ('i2', ?1, 'alias', 'A. van Dijk', 'a. van dijk', 1, 1)",
+            params![bob.id],
+        )
+        .unwrap();
+        assert_eq!(find_by_identity(&conn, "A. van Dijk", None).unwrap().player_id, None);
+    }
+
+    #[test]
+    fn a_manual_zero_game_player_is_never_pruned() {
+        let conn = open_test_db();
+        let manual = create(&conn, "Manual", None).expect("player");
+        assert_eq!(prune_players_without_games(&conn).unwrap(), 0);
+        assert!(get(&conn, &manual.id).is_ok());
+    }
+
+    #[test]
+    fn a_player_that_appeared_in_a_game_leaves_with_its_last_game() {
+        let conn = open_test_db();
+        let alice = create(&conn, "Alice", None).expect("alice");
+        game_with(&conn, "g1", Some(&alice.id), "Alice");
+        assert!(get(&conn, &alice.id).unwrap().has_been_in_game);
+
+        // One of two games deleted: the player stays.
+        game_with(&conn, "g2", Some(&alice.id), "Alice");
+        conn.execute("DELETE FROM games WHERE id = 'g1'", []).unwrap();
+        assert_eq!(prune_players_without_games(&conn).unwrap(), 0);
+        assert!(get(&conn, &alice.id).is_ok());
+
+        // Last game deleted: the player goes too, but a manual row stays.
+        let manual = create(&conn, "Manual", None).expect("manual");
+        conn.execute("DELETE FROM games WHERE id = 'g2'", []).unwrap();
+        assert_eq!(prune_players_without_games(&conn).unwrap(), 1);
+        assert!(get(&conn, &alice.id).is_err());
+        assert!(get(&conn, &manual.id).is_ok());
+    }
+
+    #[test]
+    fn merging_moves_games_identities_and_accounts() {
+        let conn = open_test_db();
+        let source = create(&conn, "Klaas de Vries", None).expect("source");
+        let target = create(&conn, "Klaas de Vries (Amsterdam)", None).expect("target");
+        game_with(&conn, "g1", Some(&source.id), "Klaas de Vries");
+        conn.execute(
+            "INSERT INTO player_identities
+               (player_id, identity_type, name, name_norm, created_at, modified_at)
+             VALUES (?1, 'otb', 'K. de Vries', 'k. de vries', 1, 1)",
+            params![source.id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO online_accounts
+               (player_id, platform, username, username_norm, platform_user_id,
+                enabled, created_at, modified_at)
+             VALUES (?1, 'lichess', 'klaas_master', 'klaas_master', 'ext-9', 1, 1, 1)",
+            params![source.id],
+        )
+        .unwrap();
+
+        let result = merge_players(&conn, &source.id, &target.id).expect("merge");
+        assert_eq!(result.player.id, target.id);
+        assert_eq!((result.participants, result.identities, result.accounts), (1, 1, 1));
+        assert!(get(&conn, &source.id).is_err(), "the source row is gone");
+        assert_eq!(statistics(&conn, &target.id).unwrap().total_games, 1);
+        let legacy: Option<String> = conn
+            .query_row("SELECT white_id FROM games WHERE id = 'g1'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(legacy.as_deref(), Some(target.id.as_str()), "legacy mirror follows");
+        let owners: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT player_id FROM online_accounts
+                     UNION ALL SELECT player_id FROM player_identities",
+                )
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(owners, vec![target.id.clone(), target.id.clone()]);
+    }
+
+    #[test]
+    fn a_failed_merge_rolls_back_completely() {
+        let conn = open_test_db();
+        let source = create(&conn, "Source", None).expect("source");
+        let target = create(&conn, "Target", None).expect("target");
+        game_with(&conn, "g1", Some(&source.id), "Source");
+        // The last step (deleting the source row) is refused: every earlier
+        // transfer must roll back with it.
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER refuse_source_delete BEFORE DELETE ON players
+               WHEN OLD.id = '{}'
+               BEGIN SELECT RAISE(ABORT, 'merge refused'); END;",
+            source.id
+        ))
+        .expect("trigger");
+
+        let error = merge_players(&conn, &source.id, &target.id).unwrap_err();
+        assert!(error.contains("merge refused"), "{error}");
+        assert!(get(&conn, &source.id).is_ok(), "the source survives");
+        assert!(get(&conn, &target.id).is_ok());
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT player_id FROM game_participants WHERE game_id = 'g1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(owner.as_deref(), Some(source.id.as_str()), "no transfer leaked");
+        assert_eq!(statistics(&conn, &target.id).unwrap().total_games, 0);
     }
 }

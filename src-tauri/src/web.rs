@@ -478,6 +478,23 @@ fn dispatch_command(
             id: String,
             #[serde(default)] mode: Option<String>,
         }),
+        "db_player_merge" => call!(args, db::db_player_merge, (db.clone(),), {
+            source_id: String,
+            target_id: String,
+        }),
+        "db_player_duplicates" => to_value(db::db_player_duplicates(db.clone())),
+        "db_player_finalize_names" => to_value(db::db_player_finalize_names(db.clone())),
+        "db_player_identity_create" => {
+            call!(args, db::db_player_identity_create, (db.clone(),), {
+                input: db::PlayerIdentityInput,
+            })
+        }
+        "db_player_identity_list" => {
+            call!(args, db::db_player_identity_list, (db.clone(),), { player_id: String })
+        }
+        "db_player_identity_delete" => {
+            call!(args, db::db_player_identity_delete, (db.clone(),), { id: String })
+        }
 
         // ----------------------------------------------------- collections
         "db_collection_create" => call!(args, db::db_collection_create, (db.clone(),), {
@@ -615,6 +632,30 @@ fn dispatch_command(
         "db_game_update" => call!(args, db::db_game_update, (db.clone(),), {
             input: db::GameUpdateInput,
         }),
+        "db_game_participants" => {
+            call!(args, db::db_game_participants, (db.clone(),), { game_id: String })
+        }
+        "db_game_participant_set" => {
+            call!(args, db::db_game_participant_set, (db.clone(),), {
+                game_id: String,
+                color: String,
+                #[serde(default)] player_id: Option<String>,
+                #[serde(default)] identity_id: Option<String>,
+            })
+        }
+        "db_game_participant_name" => {
+            call!(args, db::db_game_participant_name, (db.clone(),), {
+                game_id: String,
+                color: String,
+                name: String,
+            })
+        }
+        "db_game_participants_unassigned" => {
+            call!(args, db::db_game_participants_unassigned, (db.clone(),), {
+                #[serde(default)] limit: Option<i64>,
+                #[serde(default)] offset: Option<i64>,
+            })
+        }
         "db_game_delete" => call!(args, db::db_game_delete, (db.clone(),), { id: String }),
         "db_game_delete_many" => {
             call!(args, db::db_game_delete_many, (db.clone(),), { ids: Vec<String> })

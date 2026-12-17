@@ -57,6 +57,7 @@ mod library_tree;
 mod migrate;
 pub(crate) mod occurrence_analyses;
 pub(crate) mod online_accounts;
+pub(crate) mod participants;
 pub(crate) mod players;
 mod position_evaluations;
 mod positions;
@@ -312,6 +313,16 @@ fn open_at(path: &Path) -> Result<(Connection, u32), String> {
     )
     .map_err(|e| format!("cannot configure database: {e}"))?;
     let version = migrate::init_schema(&conn, path)?;
+    // V20's unique-name constraint is deferred while legacy duplicates exist.
+    // The index itself records whether it is applied; the player interface
+    // resolves the conflicts one by one.
+    match players::ensure_name_uniqueness(&conn) {
+        Ok(true) => {}
+        Ok(false) => eprintln!(
+            "[knightmare] db: duplicate player names exist; the unique-name constraint stays deferred until they are resolved"
+        ),
+        Err(error) => eprintln!("[knightmare] db: could not enforce unique player names: {error}"),
+    }
     // Any `running` row belongs to a worker from a previous process. Reset the
     // status only; committed cursors and counters stay where they are.
     sync::recover_running(&conn)?;
@@ -593,12 +604,15 @@ pub fn db_player_update(
     notes: Option<Option<String>>,
 ) -> Result<Player, String> {
     state.with(|conn| {
-        players::update(
+        let player = players::update(
             conn,
             &id,
             name.as_deref(),
             notes.as_ref().map(|n| n.as_deref()),
-        )
+        )?;
+        // A rename may have resolved the last duplicate name.
+        players::ensure_name_uniqueness(conn)?;
+        Ok(player)
     })
 }
 
@@ -615,6 +629,55 @@ pub fn db_player_delete(
             mode.as_deref().unwrap_or(players::PLAYER_REMOVE_KEEP_GAMES),
         )
     })
+}
+
+/// Merge one player into another; games, identities and accounts move and
+/// the source row is removed in the same transaction.
+#[tauri::command]
+pub fn db_player_merge(
+    state: DbHandle,
+    source_id: String,
+    target_id: String,
+) -> Result<PlayerMergeResult, String> {
+    state.with(|conn| {
+        let result = players::merge_players(conn, &source_id, &target_id)?;
+        players::ensure_name_uniqueness(conn)?;
+        Ok(result)
+    })
+}
+
+/// Normalized player names shared by several profiles (legacy data that the
+/// user must resolve before the uniqueness index can be created).
+#[tauri::command]
+pub fn db_player_duplicates(state: DbHandle) -> Result<Vec<DuplicatePlayerName>, String> {
+    state.with(players::duplicate_name_groups)
+}
+
+/// Retry the deferred unique-name constraint; returns whether it is applied.
+#[tauri::command]
+pub fn db_player_finalize_names(state: DbHandle) -> Result<bool, String> {
+    state.with(players::ensure_name_uniqueness)
+}
+
+#[tauri::command]
+pub fn db_player_identity_create(
+    state: DbHandle,
+    input: PlayerIdentityInput,
+) -> Result<PlayerIdentity, String> {
+    state.with(|conn| players::create_identity(conn, &input))
+}
+
+#[tauri::command]
+pub fn db_player_identity_list(
+    state: DbHandle,
+    player_id: String,
+) -> Result<Vec<PlayerIdentity>, String> {
+    state.with(|conn| players::list_identities(conn, &player_id))
+}
+
+#[tauri::command]
+pub fn db_player_identity_delete(state: DbHandle, id: String) -> Result<(), String> {
+    state.with(|conn| players::delete_identity(conn, &id))
 }
 
 // ----------------------------------------------------------- collections
@@ -1024,6 +1087,60 @@ pub fn db_explorer_query(
 #[tauri::command]
 pub fn db_game_update(state: DbHandle, input: GameUpdateInput) -> Result<Game, String> {
     state.with(|conn| collections::update_game(conn, &input))
+}
+
+/// The two participants of a game (original PGN names, linked players and
+/// identities).
+#[tauri::command]
+pub fn db_game_participants(
+    state: DbHandle,
+    game_id: String,
+) -> Result<Vec<GameParticipant>, String> {
+    state.with(|conn| participants::list_for_game(conn, &game_id))
+}
+
+/// Assign, reassign or clear the player of one side. Passing an identity
+/// requires it to belong to that player.
+#[tauri::command]
+pub fn db_game_participant_set(
+    state: DbHandle,
+    game_id: String,
+    color: String,
+    player_id: Option<String>,
+    identity_id: Option<String>,
+) -> Result<GameParticipant, String> {
+    state.with(|conn| {
+        participants::set_player(
+            conn,
+            &game_id,
+            &color,
+            player_id.as_deref(),
+            identity_id.as_deref(),
+        )
+    })
+}
+
+/// Explicitly rename the original PGN name of one side.
+#[tauri::command]
+pub fn db_game_participant_name(
+    state: DbHandle,
+    game_id: String,
+    color: String,
+    name: String,
+) -> Result<GameParticipant, String> {
+    state.with(|conn| participants::set_original_name(conn, &game_id, &color, &name))
+}
+
+/// Participants without a linked player, newest games first.
+#[tauri::command]
+pub fn db_game_participants_unassigned(
+    state: DbHandle,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<GameParticipant>, String> {
+    state.with(|conn| {
+        participants::list_unassigned(conn, limit.unwrap_or(50), offset.unwrap_or(0))
+    })
 }
 
 #[tauri::command]
@@ -3202,7 +3319,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                17
+                19
             );
         }
         cleanup(&path);
@@ -3232,7 +3349,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                17
+                19
             );
             // v17 adds the opening half-move; legacy games simply have none.
             let opening_ply: Option<i64> = conn
@@ -3266,6 +3383,121 @@ mod tests {
                 duplicate.to_string().contains("UNIQUE constraint failed"),
                 "{duplicate}"
             );
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn v17_database_migrates_to_participants_without_losing_data() {
+        let path = temp_path("v17-to-participants");
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, &migrate::MIGRATIONS[..17]).expect("v17");
+            conn.execute_batch(
+                "INSERT INTO players (id, name, name_norm, created_at, modified_at) VALUES
+                   ('p1', 'Alice', 'alice', 1, 1),
+                   ('p2', 'Bob', 'bob', 2, 2),
+                   ('p3', 'Nobody', 'nobody', 3, 3);
+                 INSERT INTO games (id, pgn, provider_id, classification, result,
+                                    white_id, black_id, white_name, black_name,
+                                    content_hash, created_at, modified_at)
+                 VALUES
+                   ('g1', '1. e4 e5 1-0', 'provider-system-otb', 'otb', '1-0',
+                    'p1', 'p2', 'Alice', 'Bob', 'hash-1', 10, 10),
+                   ('g2', '1. d4 *', 'provider-system-otb', 'otb', '*',
+                    'p1', NULL, 'Alice', 'Somebody', NULL, 20, 20);
+                 INSERT INTO online_accounts
+                   (id, player_id, platform, username, username_norm, platform_user_id,
+                    enabled, created_at, modified_at)
+                 VALUES ('a1', 'p2', 'lichess', 'bob_online', 'bob_online', 'ext-1', 1, 4, 4);",
+            )
+            .expect("legacy data");
+        }
+        {
+            let conn = Connection::open(&path).expect("reopen");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_app_migrations(&conn, &path).expect("latest");
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                19
+            );
+
+            // Every game has exactly its two sides, with the legacy names and ids.
+            let mut stmt = conn
+                .prepare(
+                    "SELECT game_id, color, original_name, player_id
+                       FROM game_participants ORDER BY game_id, color",
+                )
+                .unwrap();
+            let rows: Vec<(String, String, String, Option<String>)> = stmt
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    ("g1".into(), "black".into(), "Bob".into(), Some("p2".into())),
+                    ("g1".into(), "white".into(), "Alice".into(), Some("p1".into())),
+                    ("g2".into(), "black".into(), "Somebody".into(), None),
+                    ("g2".into(), "white".into(), "Alice".into(), Some("p1".into())),
+                ]
+            );
+
+            // Only players that appeared in a game become prunable.
+            let flags: Vec<(String, i64)> = {
+                let mut stmt = conn
+                    .prepare("SELECT id, has_been_in_game FROM players ORDER BY id")
+                    .unwrap();
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap()
+            };
+            assert_eq!(
+                flags,
+                vec![("p1".into(), 1), ("p2".into(), 1), ("p3".into(), 0)]
+            );
+
+            // Games, PGNs and hashes are untouched; accounts stay linked.
+            let (pgn, hash): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT pgn, content_hash FROM games WHERE id = 'g1'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(pgn, "1. e4 e5 1-0");
+            assert_eq!(hash.as_deref(), Some("hash-1"));
+            let account: (String, String) = conn
+                .query_row(
+                    "SELECT player_id, username FROM online_accounts WHERE id = 'a1'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(account, ("p2".into(), "bob_online".into()));
+
+            let violations: i64 = conn
+                .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(violations, 0, "foreign keys hold after the migration");
+
+            // Re-running the migration entry point changes nothing.
+            migrate::run_app_migrations(&conn, &path).expect("again");
+            let participants: i64 = conn
+                .query_row("SELECT COUNT(*) FROM game_participants", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(participants, 4);
         }
         cleanup(&path);
     }
