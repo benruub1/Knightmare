@@ -75,9 +75,6 @@ export function chooseSaveTarget(opts: SaveTargetOptions): Promise<SaveTarget | 
 export interface GameSaveDefaults {
   whiteName: string;
   blackName: string;
-  /** Linked player of each side, when the game already has one. */
-  whitePlayerId?: string | null;
-  blackPlayerId?: string | null;
   whiteElo?: number | null;
   blackElo?: number | null;
   result: string;
@@ -89,12 +86,10 @@ export interface GameSaveDefaults {
 }
 
 export interface GameSaveValues {
-  /** Original participant name; null = none recorded. */
+  /** Original participant name; null = none recorded. The player
+   *  association is resolved from this name by the backend. */
   whiteName: string | null;
   blackName: string | null;
-  /** Associated player, chosen from the existing profiles (never created). */
-  whitePlayerId: string | null;
-  blackPlayerId: string | null;
   whiteElo: number | null;
   blackElo: number | null;
   result: string;
@@ -208,31 +203,6 @@ export function gameFormDialog(
       whiteName.input.setAttribute('list', suggestions.id);
       blackName.input.setAttribute('list', suggestions.id);
     }
-    // The player association is separate from the recorded PGN name: an
-    // opponent can stay unassigned, or be linked without renaming.
-    const playerSelect = (color: 'white' | 'black', current?: string | null) => {
-      const wrapper = document.createElement('label');
-      wrapper.className = 'cm-field cm-field--compact';
-      wrapper.textContent = color === 'white' ? 'White player' : 'Black player';
-      const select = document.createElement('select');
-      select.className = 'cm-input';
-      select.dataset.field = `${color}-player`;
-      const none = document.createElement('option');
-      none.value = '';
-      none.textContent = 'Unassigned';
-      select.append(none);
-      for (const choice of playerChoices) {
-        const option = document.createElement('option');
-        option.value = choice.id;
-        option.textContent = choice.name;
-        select.append(option);
-      }
-      select.value = current && playerChoices.some(c => c.id === current) ? current : '';
-      wrapper.append(select);
-      return { field: wrapper, select };
-    };
-    const whitePlayer = playerSelect('white', defaults.whitePlayerId);
-    const blackPlayer = playerSelect('black', defaults.blackPlayerId);
     const whiteGroup = pairField(whiteName, whiteElo);
     const blackGroup = pairField(blackName, blackElo);
 
@@ -301,9 +271,7 @@ export function gameFormDialog(
     panel.append(
       heading,
       whiteGroup,
-      whitePlayer.field,
       blackGroup,
-      blackPlayer.field,
       resultField,
       date.field,
       event.field,
@@ -344,8 +312,6 @@ export function gameFormDialog(
         // never a player identity.
         whiteName: whiteName.input.value.trim() || null,
         blackName: blackName.input.value.trim() || null,
-        whitePlayerId: whitePlayer.select.value || null,
-        blackPlayerId: blackPlayer.select.value || null,
         whiteElo: whiteRating.value,
         blackElo: blackRating.value,
         result: result.value,

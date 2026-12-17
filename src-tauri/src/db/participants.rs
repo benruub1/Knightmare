@@ -141,14 +141,17 @@ pub fn set_side(
     color: &str,
     player_id: Option<&str>,
     original_name: Option<&str>,
+    identity_id: Option<&str>,
 ) -> Result<(), String> {
     ensure_for_game(conn, game_id)?;
     let current = get(conn, game_id, color)?;
     let Some(current) = current else {
         return Err(format!("participant {color} not found"));
     };
-    let identity = if current.player_id.as_deref() == player_id {
-        current.identity_id
+    let identity = if identity_id.is_some() {
+        identity_id
+    } else if current.player_id.as_deref() == player_id {
+        current.identity_id.as_deref()
     } else {
         // An identity always belongs to its player.
         None

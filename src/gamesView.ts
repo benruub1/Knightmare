@@ -635,10 +635,10 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       item.tabIndex = 0;
       item.setAttribute('role', 'button');
       item.setAttribute('aria-pressed', item.dataset.selected);
-      // An absent player is a display label, not an identity: Unknown is
-      // never stored or added to the player list.
-      const whiteLabel = row.whiteName ?? 'Unknown';
-      const blackLabel = row.blackName ?? 'Unknown';
+      // The current canonical player name wins over the original PGN name;
+      // an absent player is a display label, never an identity.
+      const whiteLabel = row.whitePlayerName ?? row.whiteName ?? 'Unknown';
+      const blackLabel = row.blackPlayerName ?? row.blackName ?? 'Unknown';
       item.setAttribute(
         'aria-label',
         `${whiteLabel} vs ${blackLabel}, ${row.result}, ${row.date ?? 'no date'}`,
@@ -1096,22 +1096,16 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     const id = [...selectedGames][0];
     if (!id) return;
     try {
-      const [game, allCollections, knownPlayers, knownEvents, participants] =
-        await Promise.all([
-          api.getGame(id),
-          api.libraryTree(),
-          api.queryPlayers({ limit: 500 }),
-          api.listGameEvents(),
-          api.gameParticipants(id),
-        ]);
-      const white = participants.find(item => item.color === 'white');
-      const black = participants.find(item => item.color === 'black');
+      const [game, allCollections, knownPlayers, knownEvents] = await Promise.all([
+        api.getGame(id),
+        api.libraryTree(),
+        api.queryPlayers({ limit: 500 }),
+        api.listGameEvents(),
+      ]);
       const values = await gameFormDialog(
         {
           whiteName: game.whiteName ?? '',
           blackName: game.blackName ?? '',
-          whitePlayerId: white?.playerId ?? null,
-          blackPlayerId: black?.playerId ?? null,
           whiteElo: game.whiteElo,
           blackElo: game.blackElo,
           result: game.result,
@@ -1139,13 +1133,6 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         providerId: values.providerId,
         collectionIds: values.collectionIds,
       });
-      // Reassign or clear participant links only when the dialog changed them.
-      for (const [color, before, after] of [
-        ['white', white?.playerId ?? null, values.whitePlayerId],
-        ['black', black?.playerId ?? null, values.blackPlayerId],
-      ] as const) {
-        if (before !== after) await api.setGameParticipant(id, color, after);
-      }
       selectedGames.clear();
       await refresh();
     } catch (error) {

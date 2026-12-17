@@ -799,6 +799,19 @@ test('gamesView: an absent player is shown as Unknown, never as a name', async (
   h.shell.remove();
 });
 
+test('gamesView: a linked player is shown by their current canonical name', async () => {
+  const h = harness();
+  h.backend.games = [
+    row('g1', { whiteName: 'chess_master', whitePlayerName: 'Klaas de Vries' }),
+  ];
+  await h.view.refresh();
+  const cells = [...h.rowsEl.querySelectorAll('.games__browse-row td')].map(td => td.textContent);
+  assert.equal(cells[1], 'Klaas de Vries', 'the person, not the online username');
+  const firstRow = h.rowsEl.querySelector<HTMLElement>('.games__browse-row')!;
+  assert.match(firstRow.getAttribute('aria-label') ?? '', /^Klaas de Vries vs/);
+  h.shell.remove();
+});
+
 test('gamesView: a fast double-click opens the row', async () => {
   const h = harness();
   h.backend.games = [row('g1'), row('g2', { whiteName: 'Gamma', blackName: 'Delta' })];
@@ -1027,6 +1040,8 @@ const row = (id: string, overrides: Partial<GameQueryRow> = {}): GameQueryRow =>
   blackId: null,
   whiteName: 'Alpha',
   blackName: 'Beta',
+  whitePlayerName: null,
+  blackPlayerName: null,
   result: '1-0',
   date: '2024.01.02',
   event: 'Test',

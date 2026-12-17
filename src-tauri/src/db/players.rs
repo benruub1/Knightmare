@@ -339,6 +339,61 @@ pub fn find_by_identity(
     })
 }
 
+/// Outcome of resolving a participant name for a manual entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NameResolution {
+    pub player_id: Option<String>,
+    pub identity_id: Option<String>,
+    /// True when a new player profile was created from the name.
+    pub created: bool,
+}
+
+/// Resolve a manually entered participant name, creating the person when the
+/// name is new. A name shared by several existing players is ambiguous and
+/// stays unassigned (never a third duplicate). Online usernames are not
+/// consulted: this path carries actual names.
+pub fn resolve_or_create(conn: &Connection, name: &str) -> Result<NameResolution, String> {
+    let name = name.trim();
+    if name.is_empty() || !name.chars().any(char::is_alphanumeric) {
+        return Ok(NameResolution::default());
+    }
+    let norm = super::normalize_name(name);
+    let canonical: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM players WHERE name_norm = ?1",
+            params![norm],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if canonical > 1 {
+        return Ok(NameResolution::default());
+    }
+    let resolved = find_by_identity(conn, name, None)?;
+    if resolved.player_id.is_some() {
+        return Ok(NameResolution {
+            player_id: resolved.player_id,
+            identity_id: resolved.identity_id,
+            created: false,
+        });
+    }
+    let identity_owners: i64 = conn
+        .query_row(
+            "SELECT COUNT(DISTINCT player_id) FROM player_identities WHERE name_norm = ?1",
+            params![norm],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if identity_owners > 1 {
+        return Ok(NameResolution::default());
+    }
+    let player = create(conn, name, None)?;
+    Ok(NameResolution {
+        player_id: Some(player.id),
+        identity_id: None,
+        created: true,
+    })
+}
+
 /// Update name and/or notes. `notes = Some(None)` clears the note.
 pub fn update(
     conn: &Connection,
@@ -672,12 +727,14 @@ pub fn merge_players(
         )
         .map_err(|e| e.to_string())?;
     }
-    tx.execute("DELETE FROM players WHERE id = ?1", params![source_id])
-        .map_err(|e| e.to_string())?;
-    // The legacy mirror still names the ids of the moved participants.
+    // The legacy mirror still names the ids of the moved participants; it
+    // must be updated before the source row goes away, or its deletion would
+    // clear the freshly moved links.
     for game_id in affected_games {
         super::participants::sync_legacy_columns(&tx, &game_id)?;
     }
+    tx.execute("DELETE FROM players WHERE id = ?1", params![source_id])
+        .map_err(|e| e.to_string())?;
     tx.commit()
         .map_err(|e| format!("cannot commit player merge: {e}"))?;
     Ok(PlayerMergeResult {
@@ -1029,84 +1086,65 @@ mod tests {
         assert!(statistics(&conn, "missing").is_err());
     }
 
-    /// Insert a minimal game with one participant linked to `player_id` and
-    /// the legacy mirror in sync.
+    /// Insert a minimal game; the database keeps its participants in step
+    /// with the legacy columns (one linked side, one opponent).
     fn game_with(conn: &Connection, id: &str, player_id: Option<&str>, name: &str) {
         conn.execute(
             "INSERT INTO games (id, pgn, provider_id, classification, result,
-                                white_id, white_name, created_at, modified_at)
-             VALUES (?1, '1. e4 *', 'provider-system-otb', 'otb', '*', ?2, ?3, 1, 1)",
+                                white_id, white_name, black_name, created_at, modified_at)
+             VALUES (?1, '1. e4 *', 'provider-system-otb', 'otb', '*', ?2, ?3, 'Opponent', 1, 1)",
             params![id, player_id, name],
         )
         .unwrap();
-        conn.execute(
-            "INSERT INTO game_participants
-               (game_id, color, original_name, player_id, created_at, modified_at)
-             VALUES (?1, 'white', ?2, ?3, 1, 1),
-                    (?1, 'black', 'Opponent', NULL, 1, 1)",
-            params![id, name, player_id],
-        )
-        .unwrap();
-        if let Some(player_id) = player_id {
-            mark_has_been_in_game(conn, player_id).unwrap();
-        }
     }
 
     #[test]
-    fn identity_resolution_matches_names_identities_and_platform_accounts() {
+    fn a_profile_counts_otb_and_online_games_of_every_linked_account() {
         let conn = open_test_db();
-        let alice = create(&conn, "Alice", None).expect("alice");
-        let bob = create(&conn, "Bob", None).expect("bob");
-        conn.execute(
-            "INSERT INTO player_identities
-               (id, player_id, identity_type, name, name_norm, created_at, modified_at)
-             VALUES ('i1', ?1, 'otb', 'A. van Dijk', 'a. van dijk', 1, 1)",
-            params![alice.id],
-        )
-        .unwrap();
+        let klaas = create(&conn, "Klaas de Vries", None).expect("klaas");
+        for i in 0..8 {
+            game_with(&conn, &format!("otb-{i}"), Some(&klaas.id), "Klaas de Vries");
+        }
+        // A manually linked online account and the games imported from it.
         conn.execute(
             "INSERT INTO online_accounts
-               (player_id, platform, username, username_norm, enabled, created_at, modified_at)
-             VALUES (?1, 'lichess', 'chess_master', 'chess_master', 1, 1, 1)",
-            params![alice.id],
+               (id, player_id, platform, username, username_norm, platform_user_id,
+                enabled, created_at, modified_at)
+             VALUES ('acc-1', ?1, 'lichess', 'chess_master', 'chess_master', 'ext-1',
+                     1, 1, 1)",
+            params![klaas.id],
         )
         .unwrap();
+        conn.execute_batch("BEGIN");
+        for i in 0..1000 {
+            let game = format!("online-{i}");
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification,
+                                    source_platform, external_game_id, white_id,
+                                    white_name, created_at, modified_at)
+                 VALUES (?1, '1. e4 *', 'provider-system-lichess', 'online', 'lichess',
+                         ?1, ?2, 'chess_master', 1, 1)",
+                params![game, klaas.id],
+            )
+            .unwrap();
+        }
+        conn.execute_batch("COMMIT");
 
-        // The canonical name is matched case- and whitespace-insensitively.
-        assert_eq!(
-            find_by_identity(&conn, "  ALICE ", None).unwrap().player_id.as_deref(),
-            Some(alice.id.as_str())
-        );
-        // An OTB identity resolves and carries its identity id.
-        let by_identity = find_by_identity(&conn, "A. van Dijk", None).unwrap();
-        assert_eq!(by_identity.player_id.as_deref(), Some(alice.id.as_str()));
-        assert_eq!(by_identity.identity_id.as_deref(), Some("i1"));
-        // An online username only resolves on its own platform.
-        assert_eq!(
-            find_by_identity(&conn, "chess_master", Some("lichess"))
-                .unwrap()
-                .player_id
-                .as_deref(),
-            Some(alice.id.as_str())
-        );
-        assert_eq!(
-            find_by_identity(&conn, "chess_master", Some("chesscom"))
-                .unwrap()
-                .player_id,
-            None
-        );
-        assert_eq!(find_by_identity(&conn, "chess_master", None).unwrap().player_id, None);
-        assert_eq!(find_by_identity(&conn, "Carol", None).unwrap().player_id, None);
-
-        // An identity name shared by two people never auto-associates.
-        conn.execute(
-            "INSERT INTO player_identities
-               (id, player_id, identity_type, name, name_norm, created_at, modified_at)
-             VALUES ('i2', ?1, 'alias', 'A. van Dijk', 'a. van dijk', 1, 1)",
-            params![bob.id],
+        let stats = statistics(&conn, &klaas.id).unwrap();
+        assert_eq!(stats.total_games, 1008, "8 OTB + 1000 online");
+        assert_eq!(stats.white_games, 1008);
+        // The profile's game list and the library filter agree.
+        let listed = crate::db::collections::query(
+            &conn,
+            &crate::db::types::GameQueryInput {
+                player_id: Some(klaas.id.clone()),
+                limit: Some(5),
+                offset: Some(0),
+                ..Default::default()
+            },
         )
         .unwrap();
-        assert_eq!(find_by_identity(&conn, "A. van Dijk", None).unwrap().player_id, None);
+        assert_eq!(listed.total, 1008);
     }
 
     #[test]

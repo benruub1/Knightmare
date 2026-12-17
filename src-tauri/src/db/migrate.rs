@@ -834,9 +834,63 @@ UPDATE players
  WHERE id IN (SELECT player_id FROM game_participants WHERE player_id IS NOT NULL);
 "#;
 
+/// Keep participants in step with the legacy mirror for every write path,
+/// including raw inserts (online sync) and duplicate-owner linking.
+const V20: &str = r#"
+CREATE TRIGGER games_participants_after_insert
+AFTER INSERT ON games
+BEGIN
+  INSERT OR IGNORE INTO game_participants
+    (game_id, color, original_name, player_id, identity_id, created_at, modified_at)
+  VALUES (NEW.id, 'white', IFNULL(NEW.white_name, ''), NEW.white_id, NULL,
+          NEW.created_at, NEW.modified_at);
+  INSERT OR IGNORE INTO game_participants
+    (game_id, color, original_name, player_id, identity_id, created_at, modified_at)
+  VALUES (NEW.id, 'black', IFNULL(NEW.black_name, ''), NEW.black_id, NULL,
+          NEW.created_at, NEW.modified_at);
+  UPDATE players SET has_been_in_game = 1
+   WHERE id IN (NEW.white_id, NEW.black_id);
+END;
+
+-- No INSERT in this trigger: SQLite aborts an INSERT OR IGNORE that runs
+-- inside a trigger fired by a foreign-key action. Creation is covered by the
+-- insert trigger above and by the V19 backfill.
+CREATE TRIGGER games_participants_after_update
+AFTER UPDATE OF white_id, black_id, white_name, black_name ON games
+BEGIN
+  UPDATE game_participants
+     SET identity_id = CASE WHEN player_id IS NEW.white_id THEN identity_id ELSE NULL END,
+         player_id = NEW.white_id,
+         original_name = IFNULL(NEW.white_name, ''),
+         modified_at = NEW.modified_at
+   WHERE game_id = NEW.id AND color = 'white';
+  UPDATE game_participants
+     SET identity_id = CASE WHEN player_id IS NEW.black_id THEN identity_id ELSE NULL END,
+         player_id = NEW.black_id,
+         original_name = IFNULL(NEW.black_name, ''),
+         modified_at = NEW.modified_at
+   WHERE game_id = NEW.id AND color = 'black';
+  UPDATE players SET has_been_in_game = 1
+   WHERE id IN (NEW.white_id, NEW.black_id);
+END;
+
+-- Heal games inserted between the V19 backfill and these triggers (online
+-- imports and duplicates): every game keeps exactly its two sides.
+INSERT OR IGNORE INTO game_participants
+  (game_id, color, original_name, player_id, identity_id, created_at, modified_at)
+SELECT id, 'white', IFNULL(white_name, ''), white_id, NULL, created_at, modified_at
+  FROM games;
+INSERT OR IGNORE INTO game_participants
+  (game_id, color, original_name, player_id, identity_id, created_at, modified_at)
+SELECT id, 'black', IFNULL(black_name, ''), black_id, NULL, created_at, modified_at
+  FROM games;
+UPDATE players SET has_been_in_game = 1
+ WHERE id IN (SELECT player_id FROM game_participants WHERE player_id IS NOT NULL);
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

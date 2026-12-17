@@ -197,6 +197,22 @@ fn check_identity_free(
 
 /// Create an account for a player. The synchronisation checkpoint is created
 /// with it, so an account is always ready to be synced.
+/// Associate the still-unassigned participants of this account's games with
+/// the account's player. Games imported before the account was linked (or
+/// whose owner side was never resolved) follow the manual link; original
+/// participant names are untouched.
+pub fn link_participants(conn: &Connection, account: &OnlineAccount) -> Result<usize, String> {
+    conn.execute(
+        "UPDATE game_participants
+            SET player_id = ?1, modified_at = ?2
+          WHERE player_id IS NULL
+            AND game_id IN (SELECT game_id FROM game_sources WHERE account_id = ?3)
+            AND LOWER(TRIM(original_name)) = ?4",
+        params![account.player_id, now_ms(), account.id, account.username_norm],
+    )
+    .map_err(|e| e.to_string())
+}
+
 pub fn create(
     conn: &Connection,
     input: &OnlineAccountCreateInput,
@@ -265,6 +281,8 @@ pub fn create(
         platform_user_id.as_deref(),
         &username,
     )?;
+    let account = get(&tx, &id)?;
+    link_participants(&tx, &account)?;
     tx.commit()
         .map_err(|e| format!("cannot commit account: {e}"))?;
     get(conn, &id)
@@ -1066,6 +1084,53 @@ mod tests {
             online_sources[0].account_id.as_deref(),
             Some(account.id.as_str()),
             "stable provider id takes precedence over the username snapshot"
+        );
+    }
+
+    #[test]
+    fn linking_an_account_claims_its_games_and_never_follows_a_name_coincidence() {
+        let conn = open_test_db();
+        // The online username happens to equal another person's canonical name.
+        let namesake = player(&conn, "chess_master");
+        let owner = player(&conn, "Klaas de Vries");
+        conn.execute(
+            "INSERT INTO games (id, pgn, provider_id, classification, source_platform,
+                                external_game_id, white_name, black_name,
+                                created_at, modified_at)
+             VALUES ('g1', '1. e4 *', 'provider-system-lichess', 'online', 'lichess',
+                     'ext-1', 'chess_master', 'Opponent', 1, 1)",
+            [],
+        )
+        .unwrap();
+        // The game was imported before the account existed.
+        let account = create_account(&conn, &owner, "lichess", "chess_master").unwrap();
+        conn.execute(
+            "INSERT INTO game_sources
+               (game_id, source_kind, provider, account_id, account_username,
+                created_at, modified_at)
+             VALUES ('g1', 'online', 'lichess', ?1, 'chess_master', 1, 1)",
+            params![account.id],
+        )
+        .unwrap();
+
+        let changed = link_participants(&conn, &account).unwrap();
+        assert_eq!(changed, 1, "the owner side of the account's games is claimed");
+        let participant: Option<String> = conn
+            .query_row(
+                "SELECT player_id FROM game_participants WHERE game_id = 'g1' AND color = 'white'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            participant.as_deref(),
+            Some(owner.as_str()),
+            "the linked account wins over the same-named player"
+        );
+        assert_ne!(
+            participant.as_deref(),
+            Some(namesake.as_str()),
+            "a username is not a person's name"
         );
     }
 }

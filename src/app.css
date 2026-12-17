@@ -4138,6 +4138,10 @@ index {
   font-size: 0.8rem;
 }
 
+.players__duplicates[hidden] {
+  display: none;
+}
+
 .players__duplicates button {
   border: 1px solid #6b5327;
   border-radius: 4px;

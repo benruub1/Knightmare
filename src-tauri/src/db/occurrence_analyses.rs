@@ -677,9 +677,9 @@ fn with_discovered_players(
             .as_deref()
             .filter(|value| !value.trim().is_empty())
         {
-            // Saved games resolve existing identities only: an unknown name
-            // never becomes a player profile.
-            let resolved = players::find_by_identity(conn, discovered, None)?;
+            // A manual save carries actual names: resolve the person or
+            // create the profile (ambiguous names stay unassigned).
+            let resolved = players::resolve_or_create(conn, discovered)?;
             if let Some(player_id) = resolved.player_id {
                 *id = Some(player_id);
             }
@@ -1367,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_games_link_existing_players_and_invent_none() {
+    fn saved_games_link_existing_players_and_create_new_names() {
         let conn = open_test_db();
         let kees = players::create(&conn, "Kees", None).unwrap();
         let mut game = game_input("[Event \"saved\"]\n\n1. e4 e5 *");
@@ -1377,9 +1377,14 @@ mod tests {
 
         let stored = collections::get_game(&conn, &saved.game.id).unwrap();
         assert_eq!(stored.white_id.as_deref(), Some(kees.id.as_str()));
-        assert_eq!(stored.black_id, None, "an unknown name stays unassigned");
+        let klaas = players::find_by_norm(&conn, "klaas").unwrap().unwrap();
+        assert_eq!(
+            stored.black_id.as_deref(),
+            Some(klaas.id.as_str()),
+            "a manual save creates the person for a new actual name"
+        );
         assert_eq!(stored.black_name.as_deref(), Some("Klaas"), "name preserved");
-        assert_eq!(players::list(&conn, 100, 0).unwrap().len(), 1);
+        assert_eq!(players::list(&conn, 100, 0).unwrap().len(), 2);
     }
 
     #[test]
@@ -1393,7 +1398,7 @@ mod tests {
 
         let stored = collections::get_game(&conn, &saved.game.id).unwrap();
         assert_eq!(stored.white_id.as_deref(), Some(kees.id.as_str()));
-        assert_eq!(stored.black_id, None, "no profile is created from a header");
+        assert!(stored.black_id.is_some(), "the header name becomes a person");
     }
 
     #[test]

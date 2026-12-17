@@ -45,6 +45,23 @@ export function playerScore(
   }
 }
 
+/** Substitute the linked players' current canonical names for display. The
+ *  original PGN names stay untouched; only the rendered headers change. */
+export const headersWithPlayerNames = (
+  headers: PgnHeaders,
+  names: { white?: string | null; black?: string | null },
+): PgnHeaders => {
+  const white = names.white?.trim();
+  const black = names.black?.trim();
+  if (!white && !black) return headers;
+  return headers.map(([key, value]) => {
+    const lower = key.toLowerCase();
+    if (white && lower === 'white') return [key, white] as const;
+    if (black && lower === 'black') return [key, black] as const;
+    return [key, value] as const;
+  });
+};
+
 /** Derive the active game's player/result information from its tags. */
 export function gameHeaderData(headers: PgnHeaders): GameHeaderData | null {
   const whiteName = lookup(headers, 'White');

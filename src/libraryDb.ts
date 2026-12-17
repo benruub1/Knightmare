@@ -215,6 +215,9 @@ export interface GameQueryRow {
   blackId: string | null;
   whiteName: string | null;
   blackName: string | null;
+  /** Current canonical name of the linked player, when assigned. */
+  whitePlayerName: string | null;
+  blackPlayerName: string | null;
   result: string;
   date: string | null;
   event: string | null;

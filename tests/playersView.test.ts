@@ -84,6 +84,8 @@ const row = (id: string, overrides: Partial<GameQueryRow> = {}): GameQueryRow =>
   blackId: null,
   whiteName: 'Klaas',
   blackName: 'Anna',
+  whitePlayerName: null,
+  blackPlayerName: null,
   result: '1-0',
   date: '2024.03.15',
   event: 'Match',
@@ -939,6 +941,17 @@ test('playersView: OTB names and aliases are managed from the player form', asyn
   assert.deepEqual(backend.called('db_player_identity_create').map(args => args.input), [
     { playerId: 'p1', identityType: 'alias', name: 'Ally' },
   ]);
+  h.root.remove();
+});
+
+test('playersView: no duplicate banner when there are no duplicate groups', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Alice')];
+  backend.statistics.set('p1', stats());
+  const h = await harness(backend);
+  const banner = h.root.querySelector<HTMLElement>('.players__duplicates')!;
+  assert.equal(banner.hidden, true);
+  assert.equal(banner.textContent, '');
   h.root.remove();
 });
 

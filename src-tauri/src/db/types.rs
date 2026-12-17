@@ -815,12 +815,14 @@ pub struct GameQueryRow {
     pub black_id: Option<String>,
     pub white_name: Option<String>,
     pub black_name: Option<String>,
+    /// Current canonical name of the linked player (NULL when unassigned).
+    pub white_player_name: Option<String>,
+    pub black_player_name: Option<String>,
     pub result: String,
     pub date: Option<String>,
     pub event: Option<String>,
     pub eco: Option<String>,
     pub opening: Option<String>,
-    /// Half-moves played when the opening was identified, if any.
     pub source: Option<String>,
     /// Provenance of an imported game (NULL for manually added games).
     pub source_platform: Option<String>,

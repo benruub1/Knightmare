@@ -3319,7 +3319,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                19
+                20
             );
         }
         cleanup(&path);
@@ -3349,7 +3349,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                19
+                20
             );
             // v17 adds the opening half-move; legacy games simply have none.
             let opening_ply: Option<i64> = conn
@@ -3424,7 +3424,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                19
+                20
             );
 
             // Every game has exactly its two sides, with the legacy names and ids.
