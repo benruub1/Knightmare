@@ -461,7 +461,17 @@ const QUERY_COLS: &str =
    (SELECT p.name FROM game_participants gp JOIN players p ON p.id = gp.player_id
      WHERE gp.game_id = g.id AND gp.color = 'white') AS white_player_name,
    (SELECT p.name FROM game_participants gp JOIN players p ON p.id = gp.player_id
-     WHERE gp.game_id = g.id AND gp.color = 'black') AS black_player_name";
+     WHERE gp.game_id = g.id AND gp.color = 'black') AS black_player_name,
+   (SELECT oa.username FROM game_participants gp
+      JOIN online_accounts oa ON oa.player_id = gp.player_id
+     WHERE gp.game_id = g.id AND gp.color = 'white'
+       AND oa.platform = g.source_platform
+     ORDER BY oa.username_norm LIMIT 1) AS white_account_name,
+   (SELECT oa.username FROM game_participants gp
+      JOIN online_accounts oa ON oa.player_id = gp.player_id
+     WHERE gp.game_id = g.id AND gp.color = 'black'
+       AND oa.platform = g.source_platform
+     ORDER BY oa.username_norm LIMIT 1) AS black_account_name";
 
 /// A game date counts as usable when it starts with a 4-digit year; that
 /// same predicate seeds the possible-range comparison below.
@@ -1003,6 +1013,8 @@ fn row_to_game_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameQueryR
         provider: row.get(17)?,
         white_player_name: row.get(18)?,
         black_player_name: row.get(19)?,
+        white_account_name: row.get(20)?,
+        black_account_name: row.get(21)?,
     })
 }
 
@@ -3298,6 +3310,68 @@ mod tests {
             provider_id: None,
             collection_ids: None,
         }
+    }
+
+    #[test]
+    fn the_displayed_online_username_follows_the_game_platform() {
+        let conn = open_test_db();
+        let player = players::create(&conn, "Klaas de Vries", None).unwrap();
+        for (platform, username) in [("lichess", "master_li"), ("chesscom", "master_cc")] {
+            conn.execute(
+                "INSERT INTO online_accounts
+                   (player_id, platform, username, username_norm, enabled, created_at, modified_at)
+                 VALUES (?1, ?2, ?3, ?3, 1, 1, 1)",
+                params![player.id, platform, username],
+            )
+            .unwrap();
+        }
+        for (id, platform, provider) in [
+            ("g-li", "lichess", "provider-system-lichess"),
+            ("g-cc", "chesscom", "provider-system-chesscom"),
+            ("g-otb", "", "provider-system-otb"),
+        ] {
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification,
+                                    source_platform, white_id, white_name,
+                                    created_at, modified_at)
+                 VALUES (?1, '1. e4 *', ?2, ?3, ?4, ?5, 'master', 1, 1)",
+                params![
+                    id,
+                    provider,
+                    if platform.is_empty() { "otb" } else { "online" },
+                    if platform.is_empty() { None } else { Some(platform) },
+                    player.id
+                ],
+            )
+            .unwrap();
+        }
+        let found = query(
+            &conn,
+            &GameQueryInput {
+                game_ids: Some(vec!["g-li".into(), "g-cc".into(), "g-otb".into()]),
+                limit: Some(10),
+                offset: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let by_id: std::collections::HashMap<&str, &GameQueryRow> =
+            found.items.iter().map(|row| (row.id.as_str(), row)).collect();
+        assert_eq!(
+            by_id["g-li"].white_account_name.as_deref(),
+            Some("master_li"),
+            "the lichess game shows the lichess account"
+        );
+        assert_eq!(
+            by_id["g-cc"].white_account_name.as_deref(),
+            Some("master_cc"),
+            "the chess.com game shows the chess.com account"
+        );
+        assert_eq!(by_id["g-otb"].white_account_name, None);
+        assert_eq!(
+            by_id["g-li"].white_player_name.as_deref(),
+            Some("Klaas de Vries")
+        );
     }
 
     #[test]

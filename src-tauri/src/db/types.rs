@@ -818,6 +818,9 @@ pub struct GameQueryRow {
     /// Current canonical name of the linked player (NULL when unassigned).
     pub white_player_name: Option<String>,
     pub black_player_name: Option<String>,
+    /// Username of that player's online account on this game's platform.
+    pub white_account_name: Option<String>,
+    pub black_account_name: Option<String>,
     pub result: String,
     pub date: Option<String>,
     pub event: Option<String>,

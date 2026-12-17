@@ -6,6 +6,7 @@
 // the user asked for. Game rows open on the analysis board exactly like the
 // Games browse (read-only: the PGN loads, nothing is written back).
 import { dialogShell } from './dialogs';
+import { participantLabels } from './gameDisplay';
 import {
   library,
   type GameQueryRow,
@@ -96,7 +97,8 @@ function perspective(row: GameQueryRow, playerId: string): {
   outcome: 'Win' | 'Loss' | 'Draw' | 'Unfinished';
 } {
   const asWhite = row.whiteId === playerId;
-  const opponent = (asWhite ? row.blackName : row.whiteName) ?? 'Unknown';
+  const labels = participantLabels(row);
+  const opponent = asWhite ? labels.black : labels.white;
   const outcome =
     row.result === '1/2-1/2'
       ? 'Draw'

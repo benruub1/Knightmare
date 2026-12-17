@@ -218,6 +218,9 @@ export interface GameQueryRow {
   /** Current canonical name of the linked player, when assigned. */
   whitePlayerName: string | null;
   blackPlayerName: string | null;
+  /** Username of that player's account on this game's platform, if any. */
+  whiteAccountName: string | null;
+  blackAccountName: string | null;
   result: string;
   date: string | null;
   event: string | null;

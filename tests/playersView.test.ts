@@ -86,6 +86,8 @@ const row = (id: string, overrides: Partial<GameQueryRow> = {}): GameQueryRow =>
   blackName: 'Anna',
   whitePlayerName: null,
   blackPlayerName: null,
+  whiteAccountName: null,
+  blackAccountName: null,
   result: '1-0',
   date: '2024.03.15',
   event: 'Match',

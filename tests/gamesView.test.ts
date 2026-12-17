@@ -799,16 +799,24 @@ test('gamesView: an absent player is shown as Unknown, never as a name', async (
   h.shell.remove();
 });
 
-test('gamesView: a linked player is shown by their current canonical name', async () => {
+test('gamesView: online games show the account, OTB games the person', async () => {
   const h = harness();
   h.backend.games = [
-    row('g1', { whiteName: 'chess_master', whitePlayerName: 'Klaas de Vries' }),
+    row('g1', {
+      whiteName: 'chess_master',
+      whitePlayerName: 'Klaas de Vries',
+      whiteAccountName: 'chess_master',
+      sourcePlatform: 'lichess',
+    }),
+    row('g2', { whiteName: 'K. de Vries', whitePlayerName: 'Klaas de Vries' }),
   ];
   await h.view.refresh();
-  const cells = [...h.rowsEl.querySelectorAll('.games__browse-row td')].map(td => td.textContent);
-  assert.equal(cells[1], 'Klaas de Vries', 'the person, not the online username');
-  const firstRow = h.rowsEl.querySelector<HTMLElement>('.games__browse-row')!;
-  assert.match(firstRow.getAttribute('aria-label') ?? '', /^Klaas de Vries vs/);
+  const rows = [...h.rowsEl.querySelectorAll<HTMLElement>('.games__browse-row')];
+  const cells = (index: number) =>
+    [...rows[index]!.querySelectorAll('td')].map(td => td.textContent);
+  assert.equal(cells(0)[1], 'chess_master (Klaas de Vries)', 'account first, person second');
+  assert.equal(cells(1)[1], 'Klaas de Vries', 'OTB display unchanged');
+  assert.match(rows[0]!.getAttribute('aria-label') ?? '', /^chess_master \(Klaas de Vries\) vs/);
   h.shell.remove();
 });
 
@@ -1042,6 +1050,8 @@ const row = (id: string, overrides: Partial<GameQueryRow> = {}): GameQueryRow =>
   blackName: 'Beta',
   whitePlayerName: null,
   blackPlayerName: null,
+  whiteAccountName: null,
+  blackAccountName: null,
   result: '1-0',
   date: '2024.01.02',
   event: 'Test',

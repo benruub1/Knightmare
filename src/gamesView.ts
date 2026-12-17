@@ -15,6 +15,7 @@ import { gameFormDialog } from './saveTree';
 import { bulkDestinationDialog } from './bulkDestinationDialog';
 import { folderDeleteDialog, formatGameCount } from './folderDeleteDialog';
 import { providerIdOf } from './providerPicker';
+import { participantLabels } from './gameDisplay';
 import { moveProviderGamesFromPrompt, type MoveSource } from './moveGamesDialog';
 import type { LibraryTreeNodeMenu } from './libraryDb';
 import {
@@ -635,10 +636,9 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       item.tabIndex = 0;
       item.setAttribute('role', 'button');
       item.setAttribute('aria-pressed', item.dataset.selected);
-      // The current canonical player name wins over the original PGN name;
-      // an absent player is a display label, never an identity.
-      const whiteLabel = row.whitePlayerName ?? row.whiteName ?? 'Unknown';
-      const blackLabel = row.blackPlayerName ?? row.blackName ?? 'Unknown';
+      // Online games lead with the account username, OTB games with the
+      // person's current name; the original PGN name is only a fallback.
+      const { white: whiteLabel, black: blackLabel } = participantLabels(row);
       item.setAttribute(
         'aria-label',
         `${whiteLabel} vs ${blackLabel}, ${row.result}, ${row.date ?? 'no date'}`,
