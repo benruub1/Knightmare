@@ -186,6 +186,8 @@ test('Acknowledgements credits the projects and links the third-party notices', 
   assert.match(text, /API access to retrieve played games/);
   assert.match(text, /OpeningTree/);
   assert.match(text, /inspiration and a reference for understanding API handling methods/);
+  assert.match(text, /Lichess chess-openings/);
+  assert.match(text, /CC0 1\.0/);
   assert.match(text, /source license has not yet been selected/);
   assert.match(text, /AGPL-3\.0-or-later/);
   assert.match(text, /chessops is used for chess rules and PGN handling/);
@@ -198,6 +200,7 @@ test('Acknowledgements credits the projects and links the third-party notices', 
       'https://lichess.org/',
       'https://lichess.org/',
       'https://www.chess.com/',
+      'https://github.com/lichess-org/chess-openings',
       'https://openingtree.com/',
       'https://github.com/benruub1/Knightmare/blob/main/THIRD_PARTY_NOTICES.md',
     ],

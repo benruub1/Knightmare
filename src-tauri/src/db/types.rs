@@ -99,6 +99,8 @@ pub struct Game {
     pub round: Option<String>,
     pub eco: Option<String>,
     pub opening: Option<String>,
+    /// Half-moves played when the opening was identified, if any.
+    pub opening_ply: Option<i64>,
     /// Optional game-level comment (not a move annotation).
     pub comments: Option<String>,
     pub pgn: String,
@@ -815,6 +817,7 @@ pub struct GameQueryRow {
     pub event: Option<String>,
     pub eco: Option<String>,
     pub opening: Option<String>,
+    /// Half-moves played when the opening was identified, if any.
     pub source: Option<String>,
     /// Provenance of an imported game (NULL for manually added games).
     pub source_platform: Option<String>,

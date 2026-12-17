@@ -117,6 +117,8 @@ export interface Game {
   round: string | null;
   eco: string | null;
   opening: string | null;
+  /** Half-moves played when the opening was identified, if any. */
+  openingPly: number | null;
   /** Optional game-level comment (not a move annotation). */
   comments: string | null;
   pgn: string;

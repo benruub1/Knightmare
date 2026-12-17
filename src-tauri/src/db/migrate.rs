@@ -774,9 +774,13 @@ CREATE INDEX analysis_datasets_revision_idx
   ON analysis_datasets(game_revision_id, created_at DESC);
 "#;
 
+const V17: &str = r#"
+ALTER TABLE games ADD COLUMN opening_ply INTEGER;
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

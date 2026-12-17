@@ -270,6 +270,7 @@
                 </div>
               </div>
             </div>
+            <span class="analyse__opening" aria-live="polite"></span>
             <button type="button" class="analyse__new-game" title="Start a new game at the starting position">New game</button>
           </div>
           <div class="analyse__moves"></div>
@@ -355,7 +356,6 @@
             <aside class="analyse__explorer explorer" aria-label="Opening explorer">
           <div class="explorer__head">
             <h2>Explorer</h2>
-            <button type="button" class="explorer__reset" title="Return to the analysis position">Reset</button>
           </div>
           <div class="explorer__crumbs">
             <button type="button" class="explorer__back" title="Back one move" aria-label="Back one move" hidden>←</button>
@@ -982,6 +982,15 @@
               Thank you to <a class="settings__link" href="https://lichess.org" target="_blank" rel="noopener noreferrer" data-external-link>Lichess</a>
               and <a class="settings__link" href="https://www.chess.com" target="_blank" rel="noopener noreferrer" data-external-link>Chess.com</a>
               for providing API access to retrieve played games.
+            </p>
+          </section>
+
+          <section class="settings__group">
+            <h3 class="settings__group-title">Chess openings</h3>
+            <p class="settings__group-hint">
+              Opening names and ECO codes come from the
+              <a class="settings__link" href="https://github.com/lichess-org/chess-openings" target="_blank" rel="noopener noreferrer" data-external-link>Lichess chess-openings</a>
+              dataset, released under CC0 1.0.
             </p>
           </section>
 

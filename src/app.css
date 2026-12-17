@@ -1263,6 +1263,17 @@ body[data-eval-bar='off'] .eval-gauge {
   color: var(--c-font-dim);
 }
 
+.analyse__opening {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--c-font-dim);
+  font-size: 0.75rem;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .analyse__new-game {
   border: 1px solid #3d3a36;
   border-radius: 4px;
@@ -1873,7 +1884,6 @@ body[data-eval-bar='off'] .eval-gauge {
   color: var(--c-font);
 }
 
-.explorer__reset,
 .explorer__back {
   padding: 0.15rem 0.45rem;
   border: 1px solid #4a4640;
@@ -1885,7 +1895,6 @@ body[data-eval-bar='off'] .eval-gauge {
   cursor: pointer;
 }
 
-.explorer__reset:hover,
 .explorer__back:hover {
   border-color: var(--c-primary);
   color: var(--c-primary);

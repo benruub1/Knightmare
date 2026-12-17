@@ -1,3 +1,4 @@
+import { LS_KEYS, type KeyValueStore } from './settings';
 // Board arrow layers. Engine PV arrows, opening-explorer frequency arrows,
 // and opening-theory arrows are independent layers that can all be
 // visible at once. They share chessground's autoShapes channel, which stays
@@ -30,6 +31,27 @@ export const DEFAULT_ARROW_LAYERS: ArrowLayerState = {
   engine: true,
   explorer: true,
   theory: false,
+};
+
+/** Restore the layer toggles. Invalid or legacy values fall back per layer. */
+export const loadArrowLayers = (store: KeyValueStore): ArrowLayerState => {
+  const fallback = { ...DEFAULT_ARROW_LAYERS };
+  const raw = store.getItem(LS_KEYS.arrowLayers);
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as Partial<Record<keyof ArrowLayerState, unknown>>;
+    return {
+      engine: typeof parsed.engine === 'boolean' ? parsed.engine : fallback.engine,
+      explorer: typeof parsed.explorer === 'boolean' ? parsed.explorer : fallback.explorer,
+      theory: typeof parsed.theory === 'boolean' ? parsed.theory : fallback.theory,
+    };
+  } catch {
+    return fallback;
+  }
+};
+
+export const saveArrowLayers = (store: KeyValueStore, layers: ArrowLayerState): void => {
+  store.setItem(LS_KEYS.arrowLayers, JSON.stringify(layers));
 };
 
 /** One green arrow per explorer continuation at the current position. */
