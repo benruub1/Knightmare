@@ -67,6 +67,13 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      # A stable release ships the latest Lichess opening names. The dataset is
+      # refreshed before every check and build so the release includes it.
+      - name: Update opening dataset from upstream
+        id: openings
+        shell: bash
+        run: node scripts/update-openings.mjs
+
       - name: Verify release configuration
         shell: bash
         env:
@@ -129,6 +136,18 @@ jobs:
 
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # Committed only after the tests above validated the refreshed dataset,
+      # and before the build so the tagged release contains it.
+      - name: Commit the opening dataset update
+        if: steps.openings.outputs.changed == 'true'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/openings
+          git commit -m "chore(openings): update the Lichess opening dataset"
+          git push origin HEAD:main
 
       - name: Compute production version
         id: version
@@ -240,6 +259,13 @@ jobs:
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+
+      # A stable release ships the latest Lichess opening names. The dataset is
+      # refreshed before every check and build so the release includes it.
+      - name: Update opening dataset from upstream
+        id: openings
+        shell: bash
+        run: node scripts/update-openings.mjs
 
       - name: Compute production version
         id: version

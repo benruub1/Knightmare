@@ -200,6 +200,8 @@ export const LS_KEYS = {
   layoutLibraryCollapsed: 'layout-editor.library-collapsed',
   /** Enabled/disabled folders and studies for theory arrows. */
   theorySelection: 'analysis.theory-selection',
+  /** Engine/explorer/theory arrow layer toggles (JSON booleans). */
+  arrowLayers: 'analysis.arrow-layers',
   /** Board appearance (Settings → Board). Theme ids are lila's theme names. */
   boardTheme: 'board.theme',
   pieceSet: 'board.piece-set',

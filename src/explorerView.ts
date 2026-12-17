@@ -524,7 +524,6 @@ export function initExplorerView(
   const gameStatusEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__games-status')!;
   const gameEmptyEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__games-empty')!;
   const gameMoreEl = filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__games-more')!;
-  const resetEl = root.querySelector<HTMLButtonElement>('.explorer__reset')!;
   const backEl = root.querySelector<HTMLButtonElement>('.explorer__back')!;
   const lineEl = root.querySelector<HTMLElement>('.explorer__line')!;
   const statusEl = root.querySelector<HTMLElement>('.explorer__status')!;
@@ -845,7 +844,6 @@ export function initExplorerView(
   const renderLine = (): void => {
     lineEl.textContent = steps.length ? steps.map(step => step.san).join(' ') : 'Current position';
     backEl.hidden = steps.length === 0;
-    resetEl.disabled = steps.length === 0;
   };
 
   const renderSummary = (): void => {
@@ -1051,11 +1049,6 @@ export function initExplorerView(
     event.preventDefault();
     closeDialog();
     renderFilters();
-  });
-  resetEl.addEventListener('click', () => {
-    if (steps.length === 0) return;
-    steps = [];
-    void query();
   });
   backEl.addEventListener('click', () => {
     if (steps.length === 0) return;

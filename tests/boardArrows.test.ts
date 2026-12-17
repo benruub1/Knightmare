@@ -5,6 +5,8 @@ import {
   combineArrowLayers,
   explorerArrows,
   openingTheoryArrows,
+  loadArrowLayers,
+  saveArrowLayers,
   DEFAULT_ARROW_LAYERS,
 } from '../src/boardArrows';
 
@@ -61,4 +63,22 @@ test('combineArrowLayers: toggles are independent and order is stable', () => {
     ['e2', 'g1'],
   );
   assert.deepEqual({ ...DEFAULT_ARROW_LAYERS }, { engine: true, explorer: true, theory: false });
+});
+
+test('arrow layer toggles persist and restore per layer', () => {
+  const data = new Map<string, string>();
+  const store = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => void data.set(key, value),
+  };
+  assert.deepEqual(loadArrowLayers(store), DEFAULT_ARROW_LAYERS, 'defaults when nothing is stored');
+
+  saveArrowLayers(store, { engine: true, explorer: false, theory: true });
+  assert.deepEqual(loadArrowLayers(store), { engine: true, explorer: false, theory: true });
+
+  // Invalid values fall back per layer instead of dropping the whole selection.
+  data.set('analysis.arrow-layers', '{"engine":false,"explorer":"yes","theory":true}');
+  assert.deepEqual(loadArrowLayers(store), { engine: false, explorer: true, theory: true });
+  data.set('analysis.arrow-layers', 'not json');
+  assert.deepEqual(loadArrowLayers(store), DEFAULT_ARROW_LAYERS);
 });

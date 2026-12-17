@@ -1884,7 +1884,6 @@ body[data-eval-bar='off'] .eval-gauge {
   color: var(--c-font);
 }
 
-.explorer__reset,
 .explorer__back {
   padding: 0.15rem 0.45rem;
   border: 1px solid #4a4640;
@@ -1896,7 +1895,6 @@ body[data-eval-bar='off'] .eval-gauge {
   cursor: pointer;
 }
 
-.explorer__reset:hover,
 .explorer__back:hover {
   border-color: var(--c-primary);
   color: var(--c-primary);

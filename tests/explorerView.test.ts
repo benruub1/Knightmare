@@ -292,7 +292,6 @@ interface Harness {
   gameEmptyEl: HTMLElement;
   gameMoreEl: HTMLButtonElement;
   badgeEl: HTMLElement;
-  resetEl: HTMLButtonElement;
   backEl: HTMLButtonElement;
   lineEl: HTMLElement;
   summaryEl: HTMLElement;
@@ -355,7 +354,6 @@ const harness = (backend = new ExplorerBackend(), withAnalyze = true): Harness =
     gameEmptyEl: filterRoot.querySelector<HTMLElement>('.analysis-filter__games-empty')!,
     gameMoreEl: filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__games-more')!,
     badgeEl: filterRoot.querySelector<HTMLElement>('.analysis-filter__badge')!,
-    resetEl: root.querySelector<HTMLButtonElement>('.explorer__reset')!,
     backEl: root.querySelector<HTMLButtonElement>('.explorer__back')!,
     lineEl: root.querySelector<HTMLElement>('.explorer__line')!,
     summaryEl: root.querySelector<HTMLElement>('.explorer__summary')!,
@@ -526,13 +524,6 @@ test('explorer: back and reset return to the anchor without touching analysis', 
   assert.equal(h.lineEl.textContent, 'Current position');
   assert.equal(rows(h)[0].querySelector('.explorer__san')?.textContent, 'e4');
 
-  mainButton(h).click();
-  await flush();
-  h.resetEl.click();
-  await flush();
-  assert.equal(h.backend.lastInput?.fen, INITIAL_FEN);
-  assert.equal(h.lineEl.textContent, 'Current position');
-  assert.deepEqual(h.analyzed, []);
   h.shell.remove();
 });
 

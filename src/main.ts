@@ -11,7 +11,8 @@ import { App, type PromotionRequest } from './app';
 import {
   combineArrowLayers,
   explorerArrows,
-  DEFAULT_ARROW_LAYERS,
+  loadArrowLayers,
+  saveArrowLayers,
   type ArrowLayerState,
 } from './boardArrows';
 import { createArrowLayerSelector } from './arrowLayerSelector';
@@ -302,7 +303,7 @@ let panel: EvalPanel;
 // position) on every state push and redraw — stale-by-default, so navigating
 // away can never leave another position's arrows on the board. Each layer has
 // its own toggle; all three may be visible together.
-const arrowLayers: ArrowLayerState = { ...DEFAULT_ARROW_LAYERS };
+const arrowLayers: ArrowLayerState = loadArrowLayers(localStorage);
 let explorerArrowFen = '';
 let explorerArrowMoves: readonly ExplorerMove[] = [];
 
@@ -1550,6 +1551,7 @@ if (arrowSelectorRoot) {
     initial: arrowLayers,
     onChange: layers => {
       Object.assign(arrowLayers, layers);
+      saveArrowLayers(localStorage, arrowLayers);
       syncArrows();
     },
     onSettings: () => {
@@ -2812,6 +2814,13 @@ window.addEventListener('keydown', e => {
     return;
   }
   if (typing) return;
+  // Ctrl+N is the keyboard form of the New game button, including its
+  // unsaved-changes confirmation.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'n') {
+    e.preventDefault();
+    void startNewGame();
+    return;
+  }
   switch (e.key) {
     case 'ArrowLeft':
       app.prev();
