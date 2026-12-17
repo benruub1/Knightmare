@@ -95,7 +95,7 @@ test('sidelines resolve mistake search from the last mainline move before deviat
   assert.equal(tree.lastMainlineNode(sidelinePath).ply, 2);
 });
 
-test('summary counts include classifications the graph displays for provisional data', () => {
+test('summary counts include every classified move the graph displays', () => {
   const mainline = mainlineFromPgn('1. e4 e5');
   const checkpoint = (index: number, cp: number): EvaluationCheckpoint => ({
     id: `cp_${index}`,
@@ -135,6 +135,6 @@ test('summary counts include classifications the graph displays for provisional 
     { includeProvisional: true },
   );
   assert.equal(derived.result.moves[1]!.classification?.judgement, 'blunder');
-  assert.equal(derived.result.moves[1]!.classificationStatus, 'provisional');
+  assert.equal(derived.result.moves[1]!.classificationStatus, 'evaluated');
   assert.equal(derived.result.players.black.counts.blunder, 1);
 });

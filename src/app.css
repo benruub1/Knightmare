@@ -5404,31 +5404,6 @@ index {
   flex: 1 1 auto;
 }
 
-.game-analysis__badge {
-  flex: none;
-  padding: 0.12rem 0.35rem;
-  border-radius: 999px;
-  background: #3d3a36;
-  color: #a8a39b;
-  font-size: 0.6875rem;
-  font-weight: 500;
-}
-
-.game-analysis__badge[data-source='pgn'] {
-  background: #324232;
-  color: #b9d3b9;
-}
-
-.game-analysis__badge[data-source='engine'] {
-  background: #2f3e4e;
-  color: #b8d4ea;
-}
-
-.game-analysis__badge[data-source='mixed'] {
-  background: #453d2e;
-  color: #e2cfa9;
-}
-
 .game-analysis__chevron {
   flex: none;
   transition: transform var(--ui-transition);
@@ -5521,11 +5496,6 @@ index {
 
 .game-analysis__point--blunder {
   fill: #c24e4e;
-}
-
-.game-analysis__point--provisional {
-  opacity: 0.55;
-  stroke-dasharray: 1.5 1.5;
 }
 
 .game-analysis__point--running {
@@ -5767,11 +5737,14 @@ text.game-analysis__node--hover {
 }
 
 .game-analysis__engine {
-  flex: 1 1 4em;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 50%;
+  margin-left: auto;
   overflow: hidden;
   color: var(--c-font-dim);
   font-size: 0.6875rem;
+  font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

@@ -126,7 +126,7 @@ test('intermediate live evaluations stay visible after an interrupted search', (
   assert.equal(history.visibleMap().get('a')?.cp, 135);
 
   history.setRunning('a', false);
-  assert.equal(history.state('a', quick), 'provisional');
+  assert.equal(history.state('a', quick), 'accepted', 'no incomplete attribution');
   assert.equal(history.visibleMap().get('a')?.depth, 17, 'interruption keeps the graph point');
 
   history.recordProvisional(provisional(12, 50));
@@ -141,7 +141,11 @@ test('intermediate live evaluations stay visible after an interrupted search', (
   history.setRunning('a', false);
   history.mergePersisted([checkpoint('a', 16, { cp: 90 })]);
   assert.equal(history.visibleMap().get('a')?.depth, 18);
-  assert.equal(history.state('a', standard), 'provisional', 'a displayed interrupted snapshot is provisional');
+  assert.equal(
+    history.state('a', standard),
+    'accepted',
+    'a displayed interrupted snapshot carries no separate attribution',
+  );
 });
 
 test('graph states distinguish accepted, provisional, running, and missing', () => {
@@ -166,12 +170,12 @@ test('graph states distinguish accepted, provisional, running, and missing', () 
   );
   assert.equal(history.state('provisional', standard), 'running');
   history.setRunning('provisional', false);
-  assert.equal(history.state('provisional', standard), 'provisional');
+  assert.equal(history.state('provisional', standard), 'accepted');
   assert.equal(history.state('running', quick), 'running');
   assert.equal(history.state('missing', quick), 'missing');
 });
 
-test('rejected results are hidden; interrupted ones stay provisional', () => {
+test('rejected results are hidden; interrupted ones stay visible', () => {
   const history = new UnifiedEvaluationHistory();
   const quick = policyFor('quick');
   history.mergePersisted([
@@ -186,8 +190,8 @@ test('rejected results are hidden; interrupted ones stay provisional', () => {
   assert.equal(history.best('incomplete')?.depth, 40);
   assert.equal(history.state('rejected', quick), 'missing');
   // A saved Live snapshot is interrupted by nature; it must still be shown
-  // after reopening instead of leaving a gap.
-  assert.equal(history.state('incomplete', quick), 'provisional');
+  // after reopening instead of leaving a gap, with no separate attribution.
+  assert.equal(history.state('incomplete', quick), 'accepted');
   assert.equal(history.visibleMap().get('incomplete')?.depth, 40);
 });
 

@@ -601,3 +601,31 @@ test('restoring the original move sequence reuses only sequence-matching values'
   overlay.carryPrefixRevision(changedKey, revisionKey, 2);
   assert.equal(overlay.acceptedFor(revisionKey, profileA, 4)?.depth, 24);
 });
+
+test('interrupted baseline rows survive a move change for every profile', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  // A stored Live snapshot is interrupted, so it only lives in the baseline.
+  overlay.replacePersisted(revisionKey, profileA, [{ ...base(0, 18), searchCompleted: false }]);
+  overlay.replacePersisted(revisionKey, profileB, [
+    { ...base(1, 16, profileB), searchCompleted: false },
+  ]);
+
+  const changed = {
+    ...revision,
+    moves: [...revision.moves.slice(0, 2), 'f1c4', revision.moves[3]!],
+  };
+  const changedKey = revisionKeyOf(changed);
+  overlay.carryPrefixRevision(revisionKey, changedKey, 2);
+
+  assert.deepEqual(
+    overlay.saveInputs(changedKey, profileA).map(item => [item.ply, item.searchCompleted]),
+    [[0, false]],
+    'the interrupted value is still displayed and saveable',
+  );
+  assert.deepEqual(
+    overlay.saveInputs(changedKey, profileB).map(item => item.ply),
+    [1],
+    'the second profile keeps its own rows',
+  );
+  assert.deepEqual(overlay.profileIds(changedKey).sort(), [profileA, profileB]);
+});

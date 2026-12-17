@@ -305,7 +305,7 @@ test('interrupted live snapshots stay in the shared session history', () => {
   );
   history.setRunning(key, false);
   assert.equal(history.visibleMap().get(key)?.depth, 17);
-  assert.equal(history.state(key, policy), 'provisional');
+  assert.equal(history.state(key, policy), 'accepted');
   assert.equal(store.completedCheckpoints(gameId).length, 0);
 });
 

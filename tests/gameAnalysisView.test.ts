@@ -22,7 +22,8 @@ const host = (): HTMLElement => {
   el.innerHTML = `
     <summary class="game-analysis__head">
       <span class="game-analysis__title">Game Analysis</span>
-      <span class="game-analysis__badge" data-source="none">No evals</span>
+      <span class="game-analysis__engine"></span>
+      <span class="game-analysis__chevron" aria-hidden="true">▾</span>
     </summary>
     <div class="game-analysis__body">
       <div class="game-analysis__controls">
@@ -83,7 +84,6 @@ test('graph renders areas, hit targets, and source badge from the central result
   });
   view.render(result, 2);
 
-  assert.equal(el.querySelector('.game-analysis__badge')?.textContent, 'PGN evals');
   assert.equal(el.querySelector('.game-analysis__empty')?.hasAttribute('hidden'), true);
   assert.equal(
     el.querySelectorAll('.game-analysis__point').length,
@@ -296,9 +296,9 @@ test('summary shows accuracy, ACPL, and classification counts from the same resu
   );
   assert.equal(counts[0]!.disabled, true);
   assert.equal(counts[2]!.disabled, false);
-  // The bottom status row is gone: the header badge carries the source.
+  // The bottom status row and the source badge are gone.
   assert.equal(el.querySelector('.game-analysis__note'), null);
-  assert.match(el.querySelector('.game-analysis__badge')!.textContent!, /PGN evals/);
+  assert.equal(el.querySelector('.game-analysis__badge'), null);
 });
 
 test('summary prefers the game player names over White and Black', () => {
@@ -534,7 +534,7 @@ test('analyze controls call back with the selected time and expose progress', ()
   assert.equal(cancel.hidden, true);
 });
 
-test('the engine profile label sits between Live and Analyze', () => {
+test('the header names the displayed profile next to the title', () => {
   setConfiguredEngines([
     { id: 'engine-a', label: 'Stockfish 19', executablePath: '/opt/sf19' },
     { id: 'engine-b', label: 'Lc0', executablePath: '/opt/lc0' },
@@ -543,8 +543,9 @@ test('the engine profile label sits between Live and Analyze', () => {
     const el = host();
     const view = initGameAnalysisView(el, { onJumpPly: () => {} });
     const label = el.querySelector<HTMLElement>('.game-analysis__engine')!;
-    assert.equal(label.previousElementSibling?.className, 'game-analysis__live');
-    assert.equal(label.nextElementSibling?.className, 'game-analysis__analyze');
+    const head = el.querySelector<HTMLElement>('.game-analysis__head')!;
+    assert.ok(head.contains(label), 'the label lives in the header');
+    assert.equal(label.nextElementSibling?.className, 'game-analysis__chevron');
     view.setEngineId('configured:engine-b');
     assert.equal(label.textContent, 'Lc0');
     assert.equal(label.title, 'Lc0');

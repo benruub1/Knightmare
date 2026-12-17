@@ -49,13 +49,11 @@ const classify = (
   before: EngineEvaluation | undefined,
   after: EngineEvaluation | undefined,
   color: Color = 'white',
-  policy?: { minDepth?: number; minNodes?: number },
 ) =>
   moveClassificationService.classify({
     move: { ...move, color },
     before,
     after,
-    policy,
   });
 
 test('normal, improving, inaccuracy, mistake, and blunder use Lichess thresholds', () => {
@@ -157,20 +155,18 @@ test('evaluations must reference the move positions', () => {
   assert.equal(result.reason, 'position-mismatch');
 });
 
-test('evaluations below configured requirements are provisional but still classified', () => {
+test('shallow evaluations are classified without an insufficiency downgrade', () => {
   const result = classify(
     evaluation(cp(0), move.before, stockfish, 8, 1000),
     evaluation(cp(-250), move.after, stockfish, 8, 1000),
-    'white',
-    { minDepth: 20, minNodes: 500_000 },
   );
-  assert.equal(result.status, 'provisional');
-  assert.equal(result.reason, 'insufficient-depth');
+  assert.equal(result.status, 'evaluated');
+  assert.equal(result.reason, undefined);
   assert.equal(result.judgement, 'blunder');
 });
 
 test('recalculation after deeper analysis can change status and judgement', () => {
-  const service = new MoveClassificationService({ minDepth: 20 });
+  const service = new MoveClassificationService();
   const shallow = service.classify({
     move,
     before: evaluation(cp(0), move.before, stockfish, 8),
@@ -186,7 +182,7 @@ test('recalculation after deeper analysis can change status and judgement', () =
     evaluation(cp(-60), move.after, stockfish, 24),
   );
 
-  assert.equal(shallow.status, 'provisional');
+  assert.equal(shallow.status, 'evaluated');
   assert.equal(shallow.judgement, 'blunder');
   assert.equal(deep.status, 'evaluated');
   assert.equal(deep.judgement, 'inaccuracy');

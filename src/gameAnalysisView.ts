@@ -71,23 +71,6 @@ export interface GameAnalysisView {
 const svgEl = <K extends keyof SVGElementTagNameMap>(name: K): SVGElementTagNameMap[K] =>
   document.createElementNS(SVG_NS, name);
 
-const sourceLabel = (result: GameAnalysisResult): string => {
-  if (result.positions.length === 0) return 'No evals';
-  if (result.source === 'pgn') return 'PGN evals';
-  if (result.source === 'engine') return 'Local analysis';
-  if (result.source === 'mixed') return 'Mixed evals';
-  return 'No evals';
-};
-
-const statusLabel = (result: GameAnalysisResult): string => {
-  if (result.status === 'empty') return 'No evaluation data';
-  if (result.status === 'running') return 'Analysing…';
-  if (result.status === 'cancelled') return 'Cancelled';
-  if (result.status === 'failed') return 'Failed';
-  if (result.status === 'partial') return 'Partial evaluation data';
-  return 'Complete evaluation data';
-};
-
 const moveLabel = (ply: number, move: MoveAnalysis | undefined): string => {
   const number = Math.ceil(ply / 2);
   const prefix = ply % 2 === 1 ? `${number}.` : `${number}...`;
@@ -231,7 +214,6 @@ export const initGameAnalysisView = (
   container: HTMLElement,
   options: GameAnalysisViewOptions,
 ): GameAnalysisView => {
-  const badge = container.querySelector<HTMLElement>('.game-analysis__badge')!;
   const graphEl = container.querySelector<HTMLElement>('.game-analysis__graph')!;
   const emptyEl = container.querySelector<HTMLElement>('.game-analysis__empty')!;
   const summaryEl = container.querySelector<HTMLElement>('.game-analysis__summary')!;
@@ -402,9 +384,6 @@ export const initGameAnalysisView = (
 
   const draw = (): void => {
     if (!result) return;
-    badge.textContent = sourceLabel(result);
-    badge.dataset.source = result.source;
-    badge.title = statusLabel(result);
     analyzeBtn.disabled = analyzeBlocked || result.status === 'running';
     analyzeBtn.title = analyzeBlockReason ?? '';
 

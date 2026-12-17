@@ -199,9 +199,9 @@ export class UnifiedEvaluationHistory {
     if (this.isRunning(positionKey, engineProfileId)) return 'running';
     const checkpoint = this.visible(positionKey, engineProfileId);
     if (!checkpoint) return 'missing';
-    // A completed evaluation is accepted at whatever depth it reached; there
-    // is no minimum-depth requirement for using it.
-    return checkpoint.searchCompleted ? 'accepted' : 'provisional';
+    // Any evaluation that exists is accepted at whatever depth it reached:
+    // the graph never marks a move as incompletely analysed.
+    return 'accepted';
   }
 
   states(

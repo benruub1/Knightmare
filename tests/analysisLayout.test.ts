@@ -400,17 +400,17 @@ test('the Engine/Explorer/Theory selector is standalone and compact', () => {
   assert.match(html, /data-component="arrowLayers"/, 'the selector is a layout component');
 });
 
-test('the game-analysis controls name the displayed profile between Live and Analyze', () => {
+test('the game-analysis header names the displayed profile at the top right', () => {
+  const head = html.match(/<summary class="game-analysis__head">([\s\S]*?)<\/summary>/)?.[1] ?? '';
+  const order = ['game-analysis__title', 'game-analysis__engine', 'game-analysis__chevron'].map(
+    name => head.indexOf(name),
+  );
+  assert.ok(order.every(index => index >= 0), 'title, profile label and chevron exist');
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'the profile sits before the chevron');
+  assert.equal(html.includes('game-analysis__badge'), false, 'the source badge is gone');
+
   const controls =
     html.match(/<div class="game-analysis__controls">([\s\S]*?)<\/div>/)?.[1] ?? '';
-  const order = ['game-analysis__live', 'game-analysis__engine', 'game-analysis__analyze'].map(
-    name => controls.indexOf(name),
-  );
-  assert.ok(order.every(index => index >= 0), 'all three controls exist in index.html');
-  assert.deepEqual([...order].sort((a, b) => a - b), order, 'Live, profile, Analyze');
-  assert.match(
-    controls,
-    /<span class="game-analysis__engine"[^>]*><\/span>\s*<button[^>]*game-analysis__analyze/,
-    'the profile label sits immediately right of Live',
-  );
+  assert.ok(controls.indexOf('game-analysis__live') < controls.indexOf('game-analysis__analyze'));
+  assert.equal(controls.includes('game-analysis__engine'), false, 'no duplicate label in the controls');
 });

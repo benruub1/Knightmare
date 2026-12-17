@@ -30,11 +30,6 @@ export interface EngineEvaluation {
   nodes?: number;
 }
 
-export interface AnalysisPolicy {
-  minDepth?: number;
-  minNodes?: number;
-}
-
 export type ClassificationStatus = 'pending' | 'provisional' | 'evaluated';
 
 export type ClassificationReason =
@@ -61,7 +56,6 @@ export interface MoveClassificationInput {
   move: MoveReference;
   before?: EngineEvaluation;
   after?: EngineEvaluation;
-  policy?: AnalysisPolicy;
 }
 
 export interface MoveClassificationResult {
@@ -79,28 +73,6 @@ const sameProfile = (a: EngineProfile, b: EngineProfile): boolean =>
   (a.version ?? '') === (b.version ?? '') &&
   (a.optionsFingerprint ?? '') === (b.optionsFingerprint ?? '');
 
-const policyMiss = (
-  before: EngineEvaluation,
-  after: EngineEvaluation,
-  policy: AnalysisPolicy,
-): ClassificationReason | undefined => {
-  if (
-    policy.minDepth !== undefined &&
-    ((before.depth === undefined || before.depth < policy.minDepth) ||
-      (after.depth === undefined || after.depth < policy.minDepth))
-  ) {
-    return 'insufficient-depth';
-  }
-  if (
-    policy.minNodes !== undefined &&
-    ((before.nodes === undefined || before.nodes < policy.minNodes) ||
-      (after.nodes === undefined || after.nodes < policy.minNodes))
-  ) {
-    return 'insufficient-nodes';
-  }
-  return undefined;
-};
-
 const missing = (
   move: MoveReference,
   before: EngineEvaluation | undefined,
@@ -113,8 +85,6 @@ const missing = (
 };
 
 export class MoveClassificationService {
-  constructor(private readonly defaultPolicy: AnalysisPolicy = {}) {}
-
   classify(input: MoveClassificationInput): MoveClassificationResult {
     const { move } = input;
     const missingResult = missing(move, input.before, input.after);
@@ -130,12 +100,12 @@ export class MoveClassificationService {
     }
 
     const detail = classifyMove(before.score, after.score, move.color);
-    const policyReason = policyMiss(before, after, input.policy ?? this.defaultPolicy);
+    // A shallow evaluation is still an evaluation: the move is classified
+    // without an "insufficient depth/nodes" downgrade.
     return {
-      status: policyReason ? 'provisional' : 'evaluated',
+      status: 'evaluated',
       judgement: detail?.judgement ?? 'good',
       ...(detail ? { detail } : {}),
-      ...(policyReason ? { reason: policyReason } : {}),
       move,
     };
   }

@@ -403,7 +403,30 @@ export class WorkingAnalysisOverlay {
       source: 'working' as const,
     }));
     copy(this.provisional, value => ({ ...value, revisionKey: toKey }));
+    // Interrupted snapshots live only in the baseline (they are never
+    // accepted). Carry them as the new revision's provisional value so an
+    // engine whose stored analysis is all interrupted keeps it displayed and
+    // saveable instead of losing the whole analysis.
+    for (const value of [...this.persisted.values()]) {
+      if (value.revisionKey !== fromKey || value.ply > keepUpTo) continue;
+      const next = { ...value, revisionKey: toKey };
+      const nextKey = keyOf(next);
+      const existing = this.provisional.get(nextKey);
+      if (!existing || next.depth > existing.depth) this.provisional.set(nextKey, next);
+    }
     this.rebuildDirty();
+  }
+
+  /** Engine profile ids with any data (accepted, provisional or baseline)
+   *  recorded for one revision. */
+  profileIds(revisionKey: string): string[] {
+    const ids = new Set<string>();
+    for (const map of [this.accepted, this.provisional, this.persisted]) {
+      for (const entry of map.values()) {
+        if (entry.revisionKey === revisionKey) ids.add(entry.engineProfileId);
+      }
+    }
+    return [...ids];
   }
 
   /**

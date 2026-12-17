@@ -680,9 +680,20 @@ const loadSavedHistory = async (): Promise<void> => {
       workingAnalysis.displayCheckpoints(revisionKey, sessionProfile().id),
     );
     selectedAnalysisId = wanted?.id ?? null;
+    // Without a stored analysis for the selected engine, keep naming the
+    // profile that owns the working data (a carried prefix) instead of
+    // falling back to whatever profile the board happens to use.
+    const workingProfileId = wanted
+      ? undefined
+      : (workingAnalysis
+          .profileIds(revisionKey)
+          .find(id => profileForAnalysis(id).engineId === analysisEngineId) ??
+        workingAnalysis.profileIds(revisionKey)[0]);
     displayAnalysisProfile = wanted
       ? profileForAnalysis(wanted.engineProfileId)
-      : undefined;
+      : workingProfileId
+        ? profileForAnalysis(workingProfileId)
+        : undefined;
     renderUnified();
   } catch (error) {
     console.error('Could not load saved analysis history', error);

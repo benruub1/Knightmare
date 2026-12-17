@@ -72,7 +72,7 @@ export class DerivedGameAnalysisService {
   calculate(
     mainline: GameMainline,
     profile: EngineProfile,
-    policy: AnalysisPolicy,
+    _policy: AnalysisPolicy,
     accepted: ReadonlyMap<string, EvaluationCheckpoint>,
     options: DerivedAnalysisOptions = {},
   ): DerivedAnalysis {
@@ -117,15 +117,6 @@ export class DerivedGameAnalysisService {
       status: complete ? 'complete' : usable.size > 0 ? 'partial' : 'empty',
     });
 
-    const depthTargets = [policy.minDepth, policy.requestedDepth].filter(
-      (value): value is number => value !== undefined && value !== null && value > 0,
-    );
-    const classificationPolicy = {
-      ...(depthTargets.length ? { minDepth: Math.max(...depthTargets) } : {}),
-      ...(policy.requestedNodes !== undefined && policy.requestedNodes !== null
-        ? { minNodes: policy.requestedNodes }
-        : {}),
-    };
     const classifications: MoveClassificationResult[] = mainline.moves.map(move => {
       const before = evaluationFor(profile, usable.get(move.beforePositionKey));
       const after = evaluationFor(profile, usable.get(move.afterPositionKey));
@@ -139,7 +130,6 @@ export class DerivedGameAnalysisService {
         },
         ...(before ? { before } : {}),
         ...(after ? { after } : {}),
-        policy: classificationPolicy,
       });
     });
 
