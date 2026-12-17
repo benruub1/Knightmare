@@ -3202,7 +3202,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                16
+                17
             );
         }
         cleanup(&path);
@@ -3228,12 +3228,19 @@ mod tests {
             let conn = Connection::open(&path).expect("reopen");
             conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
             conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
-            migrate::run_app_migrations(&conn, &path).expect("v16");
+            migrate::run_app_migrations(&conn, &path).expect("latest");
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                16
+                17
             );
+            // v17 adds the opening half-move; legacy games simply have none.
+            let opening_ply: Option<i64> = conn
+                .query_row("SELECT opening_ply FROM games WHERE id = 'g-legacy'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(opening_ply, None);
             let count: i64 = conn
                 .query_row("SELECT COUNT(*) FROM engines", [], |row| row.get(0))
                 .unwrap();

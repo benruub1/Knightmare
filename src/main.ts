@@ -97,6 +97,7 @@ import { listenSyncTasks } from './onlineDb';
 import { saveCurrentPosition, saveFenPosition } from './positionSave';
 import { STUDY_HIDDEN_FOLDERS, scopedFolders } from './positionForm';
 import { chooseSaveTarget, gameFormDialog, withPgnHeaders } from './saveTree';
+import { OpeningBook } from './openings';
 import type { GameSaveValues } from './saveTree';
 import { textExportDialog, textImportDialog } from './transferDialogs';
 import {
@@ -141,6 +142,13 @@ import { showPromotionPicker } from './promotion';
 const boardEl = document.querySelector<HTMLElement>('.analyse__board')!;
 const boardFrameEl = document.querySelector<HTMLElement>('.analyse__board-frame')!;
 const movesEl = document.querySelector<HTMLElement>('.analyse__moves')!;
+const openingEl = document.querySelector<HTMLElement>('.analyse__opening')!;
+/** Local opening dataset (Lichess chess-openings, shipped in assets). */
+const openingBook = new OpeningBook(async file => {
+  const response = await fetch(`./assets/openings/${file}.tsv`);
+  if (!response.ok) throw new Error(`opening data ${file}: ${response.status}`);
+  return response.text();
+});
 const errorEl = document.querySelector<HTMLElement>('.error')!;
 let appMessageTimer: ReturnType<typeof setTimeout> | undefined;
 /** A short-lived shell message that never steals focus from the current view. */
@@ -1200,6 +1208,26 @@ function syncGameHeaderOnLoad(): void {
   if (column) column.scrollTop = 0;
 }
 
+/** Opening (or the study name, which must never overlap with it) shown in the
+ *  move-tree header. Recomputed from the tree on every redraw, so editing or
+ *  undoing a move recalculates it. */
+const syncOpening = (): void => {
+  if (!app) return;
+  const study = studyEditor?.currentStudy();
+  const text = study
+    ? study.title
+    : (() => {
+        const match = openingBook.identify(
+          app.initialFen,
+          app.nodeList.flatMap(node => (node.uci ? [node.uci] : [])),
+        );
+        return match ? `${match.eco} · ${match.name}` : '';
+      })();
+  openingEl.textContent = text;
+  openingEl.title = text;
+  openingEl.hidden = text === '';
+};
+
 const redraw = (): void => {
   // during the App constructor, onJump can fire before the assignment below
   if (!app) return;
@@ -1243,6 +1271,7 @@ const redraw = (): void => {
   }
   const unified = unifiedAnalysis();
   syncGameHeader();
+  syncOpening();
   renderMoveList(movesEl, app, unified.derived.result);
   if (
     lastPath !== undefined &&
@@ -2629,6 +2658,13 @@ const saveGameFromTree = async (): Promise<void> => {
     knownEvents,
   );
   if (!values) return;
+  const mainline = mainlineFromTree(app.tree.root);
+  // The opening is identified from the played moves and stored with the game
+  // (ECO/Opening columns plus the half-move it was reached at).
+  const opening = openingBook.identify(
+    app.initialFen,
+    mainline.moves.map(move => move.uci ?? ''),
+  );
   const pgn = withPgnHeaders(app.exportPgn(), {
     White: values.whiteName,
     Black: values.blackName,
@@ -2637,8 +2673,9 @@ const saveGameFromTree = async (): Promise<void> => {
     Event: values.event,
     ...(values.whiteElo ? { WhiteElo: String(values.whiteElo) } : {}),
     ...(values.blackElo ? { BlackElo: String(values.blackElo) } : {}),
+    ...(opening ? { ECO: opening.eco, Opening: opening.name } : {}),
+    OpeningPly: opening ? String(opening.ply) : null,
   });
-  const mainline = mainlineFromTree(app.tree.root);
   const revisionKey = revisionKeyOf(revisionFromMainline(mainline));
   const unresolvedBuiltins = await persistBuiltinWorkingProfiles(revisionKey);
   const input = buildOccurrenceSaveInput({
@@ -2893,6 +2930,13 @@ const startApp = async (): Promise<void> => {
 
   // Live analysis is an explicit opt-in and starts OFF on every launch. The
   // engine listener is attached before profiles load so no live events are lost.
+  // Opening data is local and optional: identification stays empty until it
+  // has loaded, and a missing file never blocks the app.
+  void openingBook
+    .load()
+    .then(() => syncOpening())
+    .catch(error => console.warn('Opening data unavailable', error));
+
   void engine.init().then(async () => {
     await refreshConfiguredEngines();
     await loadProfiles();

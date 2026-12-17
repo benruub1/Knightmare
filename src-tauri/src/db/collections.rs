@@ -22,7 +22,7 @@ const GAME_COLS: &str = "id, collection_id, white_id, black_id, white_name, blac
   white_elo, black_elo, result, date, event, site, round, eco, opening, comments, pgn,
   content_hash, imported_at, source,
   source_platform, external_game_id, imported_via_account_id, created_at, modified_at,
-  classification, provider_id";
+  classification, provider_id, opening_ply";
 
 fn row_to_collection(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameCollection> {
     Ok(GameCollection {
@@ -69,6 +69,7 @@ fn row_to_game(row: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
         modified_at: row.get(24)?,
         classification: row.get(25)?,
         provider_id: row.get(26)?,
+        opening_ply: row.get(27)?,
         collection_ids: Vec::new(),
     })
 }
@@ -1379,6 +1380,8 @@ pub(crate) fn insert_game(
     let round_header = extract_header(&input.pgn, "Round");
     let eco_header = extract_header(&input.pgn, "ECO");
     let opening_header = extract_header(&input.pgn, "Opening");
+    let opening_ply_header = extract_header(&input.pgn, "OpeningPly")
+        .and_then(|value| value.trim().parse::<i64>().ok());
     let white_elo_header = extract_header(&input.pgn, "WhiteElo");
     let black_elo_header = extract_header(&input.pgn, "BlackElo");
     let white_name = input
@@ -1457,9 +1460,10 @@ pub(crate) fn insert_game(
                             opening, comments, pgn,
                             content_hash, imported_at, source, source_platform,
                             external_game_id, imported_via_account_id,
-                            created_at, modified_at, classification, provider_id)
+                            created_at, modified_at, classification, provider_id,
+                            opening_ply)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?23, ?24, ?25)
+                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?23, ?24, ?25, ?26)
          RETURNING id"
             ),
             params![
@@ -1487,7 +1491,8 @@ pub(crate) fn insert_game(
                 imported_via_account_id,
                 now_ms(),
                 stored_classification,
-                provider_id
+                provider_id,
+                opening_ply_header
             ],
             |row| row.get(0),
         )
@@ -1627,6 +1632,10 @@ pub(crate) fn update_game_in_tx(
         None => game.comments.clone(),
     };
     let pgn = input.pgn.clone().unwrap_or_else(|| game.pgn.clone());
+    let eco = extract_header(&pgn, "ECO");
+    let opening = extract_header(&pgn, "Opening");
+    let opening_ply = extract_header(&pgn, "OpeningPly")
+        .and_then(|value| value.trim().parse::<i64>().ok());
     let write = GameWriteOptions {
         provider_id: input.provider_id.clone().or_else(|| {
             if input.classification.is_none() && input.provider.is_none() {
@@ -1670,8 +1679,8 @@ pub(crate) fn update_game_in_tx(
                         result = ?7, date = ?8, event = ?9, site = ?10, round = ?11,
                         comments = ?12, pgn = ?13,
                         modified_at = ?14, classification = ?15, source_platform = ?16,
-                        provider_id = ?17
-       WHERE id = ?18",
+                        provider_id = ?17, eco = ?18, opening = ?19, opening_ply = ?20
+       WHERE id = ?21",
         params![
             white.0,
             black.0,
@@ -1690,6 +1699,9 @@ pub(crate) fn update_game_in_tx(
             classification,
             provider,
             provider_id,
+            eco,
+            opening,
+            opening_ply,
             input.id
         ],
     )

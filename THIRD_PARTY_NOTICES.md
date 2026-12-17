@@ -134,6 +134,15 @@ reillycraig, riohacha), personal-use-only (alpha), or non-derivative
 A stored preference that still names a removed set resolves to the default
 (`cburnett`) through `pieceSet()`, so existing installations keep working.
 
+## Opening data
+
+`assets/openings/a.tsv` … `e.tsv` come from
+[lichess-org/chess-openings](https://github.com/lichess-org/chess-openings)
+(ECO code, opening name and PGN moves per line). The dataset is released under
+**CC0 1.0 Universal** (public domain dedication); its `COPYING.txt` ships next
+to the data in `assets/openings/`. Knightmare parses it locally to identify
+openings by position.
+
 ## Sounds
 
 Knightmare ships **no sampled audio**. The move, capture, check, and checkmate
