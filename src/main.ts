@@ -91,7 +91,7 @@ import { initGamesView } from './gamesView';
 import { initLibraryView } from './libraryView';
 import { renderMoveList } from './movelist';
 import { bindBoardWheel } from './analysisBoardWheel';
-import { renderGamePlayers, type PgnHeaders } from './gameHeader';
+import { headersWithPlayerNames, renderGamePlayers, type PgnHeaders } from './gameHeader';
 import { initNav, type NavController } from './nav';
 import { initPlayersView } from './playersView';
 import { listenSyncTasks } from './onlineDb';
@@ -99,6 +99,8 @@ import { saveCurrentPosition, saveFenPosition } from './positionSave';
 import { STUDY_HIDDEN_FOLDERS, scopedFolders } from './positionForm';
 import { chooseSaveTarget, gameFormDialog, withPgnHeaders } from './saveTree';
 import { OpeningBook } from './openings';
+import { participantNameLabel } from './gameDisplay';
+import type { GameParticipant } from './libraryDb';
 import type { GameSaveValues } from './saveTree';
 import { textExportDialog, textImportDialog } from './transferDialogs';
 import {
@@ -1189,6 +1191,44 @@ panel.setShowEvaluatedNodes(preferences.showEvalNodes);
  * redraw and from every PGN/FEN load path so the header can never be skipped
  * (redraw is a no-op during App construction, for example).
  */
+/** Participants of the game currently open, so the board strips can show the
+ *  current canonical player name instead of the original PGN name. */
+let currentParticipants: GameParticipant[] = [];
+
+/** Headers with the participants' display labels substituted in, using the
+ *  same helper as the library: `username (player name)` for linked online
+ *  participants, the canonical name for OTB ones. The original PGN names stay
+ *  untouched in the tree and the database. */
+const displayHeaders = (): PgnHeaders => {
+  const label = (color: 'white' | 'black'): string | undefined => {
+    const participant = currentParticipants.find(item => item.color === color);
+    if (!participant) return undefined;
+    const text = participantNameLabel({
+      original: participant.originalName,
+      player: participant.playerName,
+      account: participant.accountName,
+      online: Boolean(participant.platform),
+    });
+    return text && text !== 'Unknown' ? text : undefined;
+  };
+  return headersWithPlayerNames(app.headers, { white: label('white'), black: label('black') });
+};
+
+const refreshCurrentParticipants = async (): Promise<void> => {
+  const gameId = currentGameId;
+  if (!gameId) {
+    currentParticipants = [];
+    syncGameHeader();
+    return;
+  }
+  try {
+    currentParticipants = await library.gameParticipants(gameId);
+  } catch {
+    currentParticipants = [];
+  }
+  syncGameHeader();
+};
+
 function syncGameHeader(): void {
   if (!app) return;
   // While the layout editor is open the board uses its stable template; live
@@ -1196,7 +1236,7 @@ function syncGameHeader(): void {
   if (layoutManager?.isEditing) return;
   // app.headers belongs to the active tree: a library game is opened as its
   // own single-game PGN, and a multi-game file only loads its first game.
-  const changed = renderGamePlayers(boardFrameEl, app.headers, app.orientation);
+  const changed = renderGamePlayers(boardFrameEl, displayHeaders(), app.orientation);
   // Player bars are part of the board frame, so a game load/unload changes the
   // Content Area's natural height. Re-apply just the board, not the page.
   if (changed) layoutManager?.refreshItem('analysisBoard');
@@ -2267,6 +2307,7 @@ const openImportedGame = async (gameId: string): Promise<void> => {
     if (app.setPgn(game.pgn)) {
       redraw();
       syncGameHeaderOnLoad();
+      void refreshCurrentParticipants();
     }
     else currentGameId = previousGameId;
   } catch (e) {
@@ -2656,7 +2697,7 @@ const saveGameFromTree = async (): Promise<void> => {
       providerId: null,
     },
     tree,
-    knownPlayers.map(player => player.name),
+    knownPlayers.map(player => ({ id: player.id, name: player.name })),
     knownEvents,
   );
   if (!values) return;
@@ -2722,6 +2763,7 @@ const saveGameFromTree = async (): Promise<void> => {
   displayAnalysisProfile = undefined;
   applySavedGameHeaders(values);
   redraw();
+  void refreshCurrentParticipants();
   flashSaveLabel();
   void gamesView.refresh();
 };

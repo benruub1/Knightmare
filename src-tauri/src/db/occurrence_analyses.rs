@@ -677,8 +677,12 @@ fn with_discovered_players(
             .as_deref()
             .filter(|value| !value.trim().is_empty())
         {
-            let (player, _) = players::find_or_create(conn, discovered)?;
-            *id = Some(player.id);
+            // A manual save carries actual names: resolve the person or
+            // create the profile (ambiguous names stay unassigned).
+            let resolved = players::resolve_or_create(conn, discovered)?;
+            if let Some(player_id) = resolved.player_id {
+                *id = Some(player_id);
+            }
         }
     }
     Ok(game)
@@ -1363,42 +1367,38 @@ mod tests {
     }
 
     #[test]
-    fn saved_games_create_players_from_their_names() {
+    fn saved_games_link_existing_players_and_create_new_names() {
         let conn = open_test_db();
+        let kees = players::create(&conn, "Kees", None).unwrap();
         let mut game = game_input("[Event \"saved\"]\n\n1. e4 e5 *");
         game.white_name = Some("Kees".into());
         game.black_name = Some("Klaas".into());
         let saved = save_game(&conn, None, game, &["e2e4", "e7e5"]);
 
-        let white = players::find_by_norm(&conn, "kees")
-            .unwrap()
-            .expect("white player created");
-        let black = players::find_by_norm(&conn, "klaas")
-            .unwrap()
-            .expect("black player created");
         let stored = collections::get_game(&conn, &saved.game.id).unwrap();
-        assert_eq!(stored.white_id.as_deref(), Some(white.id.as_str()));
-        assert_eq!(stored.black_id.as_deref(), Some(black.id.as_str()));
+        assert_eq!(stored.white_id.as_deref(), Some(kees.id.as_str()));
+        let klaas = players::find_by_norm(&conn, "klaas").unwrap().unwrap();
+        assert_eq!(
+            stored.black_id.as_deref(),
+            Some(klaas.id.as_str()),
+            "a manual save creates the person for a new actual name"
+        );
+        assert_eq!(stored.black_name.as_deref(), Some("Klaas"), "name preserved");
         assert_eq!(players::list(&conn, 100, 0).unwrap().len(), 2);
     }
 
     #[test]
     fn saved_games_fall_back_to_pgn_headers_for_players() {
         let conn = open_test_db();
+        let kees = players::create(&conn, "Kees", None).unwrap();
         let mut game = game_input("[White \"Kees\"]\n[Black \"Klaas\"]\n\n1. e4 e5 *");
         game.white_name = None;
         game.black_name = None;
         let saved = save_game(&conn, None, game, &["e2e4", "e7e5"]);
 
-        let white = players::find_by_norm(&conn, "kees")
-            .unwrap()
-            .expect("white header discovered");
-        let black = players::find_by_norm(&conn, "klaas")
-            .unwrap()
-            .expect("black header discovered");
         let stored = collections::get_game(&conn, &saved.game.id).unwrap();
-        assert_eq!(stored.white_id.as_deref(), Some(white.id.as_str()));
-        assert_eq!(stored.black_id.as_deref(), Some(black.id.as_str()));
+        assert_eq!(stored.white_id.as_deref(), Some(kees.id.as_str()));
+        assert!(stored.black_id.is_some(), "the header name becomes a person");
     }
 
     #[test]
@@ -1429,6 +1429,8 @@ mod tests {
     #[test]
     fn saved_games_reuse_existing_players_for_new_spellings() {
         let conn = open_test_db();
+        let kees = players::create(&conn, "Kees", None).unwrap();
+        let klaas = players::create(&conn, "Klaas", None).unwrap();
         let mut first = game_input("[Event \"one\"]\n\n1. e4 e5 *");
         first.white_name = Some("Kees".into());
         first.black_name = Some("Klaas".into());
@@ -1443,12 +1445,16 @@ mod tests {
         let stored = collections::get_game(&conn, &two.game.id).unwrap();
         assert_eq!(stored.white_id, wanted.white_id);
         assert_eq!(stored.black_id, wanted.black_id);
+        assert_eq!(stored.white_id.as_deref(), Some(kees.id.as_str()));
+        assert_eq!(stored.black_id.as_deref(), Some(klaas.id.as_str()));
         assert_eq!(players::list(&conn, 100, 0).unwrap().len(), 2);
     }
 
     #[test]
     fn saving_an_existing_game_preserves_player_links() {
         let conn = open_test_db();
+        players::create(&conn, "Kees", None).unwrap();
+        players::create(&conn, "Klaas", None).unwrap();
         let mut first = game_input("[Event \"one\"]\n\n1. e4 e5 *");
         first.white_name = Some("Kees".into());
         first.black_name = Some("Klaas".into());
@@ -1457,7 +1463,7 @@ mod tests {
         assert!(before.white_id.is_some());
         assert!(before.black_id.is_some());
 
-        // A later save without names must not detach the discovered links.
+        // A later save without names must not detach the existing links.
         let mut edit = game_input("[Event \"renamed\"]\n\n1. e4 e5 *");
         edit.white_name = None;
         edit.black_name = None;

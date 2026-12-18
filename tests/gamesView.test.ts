@@ -799,6 +799,27 @@ test('gamesView: an absent player is shown as Unknown, never as a name', async (
   h.shell.remove();
 });
 
+test('gamesView: online games show the account, OTB games the person', async () => {
+  const h = harness();
+  h.backend.games = [
+    row('g1', {
+      whiteName: 'chess_master',
+      whitePlayerName: 'Klaas de Vries',
+      whiteAccountName: 'chess_master',
+      sourcePlatform: 'lichess',
+    }),
+    row('g2', { whiteName: 'K. de Vries', whitePlayerName: 'Klaas de Vries' }),
+  ];
+  await h.view.refresh();
+  const rows = [...h.rowsEl.querySelectorAll<HTMLElement>('.games__browse-row')];
+  const cells = (index: number) =>
+    [...rows[index]!.querySelectorAll('td')].map(td => td.textContent);
+  assert.equal(cells(0)[1], 'chess_master (Klaas de Vries)', 'account first, person second');
+  assert.equal(cells(1)[1], 'Klaas de Vries', 'OTB display unchanged');
+  assert.match(rows[0]!.getAttribute('aria-label') ?? '', /^chess_master \(Klaas de Vries\) vs/);
+  h.shell.remove();
+});
+
 test('gamesView: a fast double-click opens the row', async () => {
   const h = harness();
   h.backend.games = [row('g1'), row('g2', { whiteName: 'Gamma', blackName: 'Delta' })];
@@ -1027,6 +1048,10 @@ const row = (id: string, overrides: Partial<GameQueryRow> = {}): GameQueryRow =>
   blackId: null,
   whiteName: 'Alpha',
   blackName: 'Beta',
+  whitePlayerName: null,
+  blackPlayerName: null,
+  whiteAccountName: null,
+  blackAccountName: null,
   result: '1-0',
   date: '2024.01.02',
   event: 'Test',
@@ -1043,6 +1068,7 @@ const statsPlayer = (id: string, name: string): PlayerWithStats => ({
   name,
   nameNorm: name.toLowerCase(),
   notes: null,
+  hasBeenInGame: true,
   createdAt: 1,
   modifiedAt: 1,
   totalGames: 0,

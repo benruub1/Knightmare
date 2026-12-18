@@ -6,11 +6,14 @@
 // the user asked for. Game rows open on the analysis board exactly like the
 // Games browse (read-only: the PGN loads, nothing is written back).
 import { dialogShell } from './dialogs';
+import { participantLabels } from './gameDisplay';
 import {
   library,
   type GameQueryRow,
   type LibraryApi,
+  type DuplicatePlayerName,
   type PlayerDeleteMode,
+  type PlayerIdentity,
   type PlayerStatistics,
   type PlayerWithStats,
 } from './libraryDb';
@@ -94,7 +97,8 @@ function perspective(row: GameQueryRow, playerId: string): {
   outcome: 'Win' | 'Loss' | 'Draw' | 'Unfinished';
 } {
   const asWhite = row.whiteId === playerId;
-  const opponent = (asWhite ? row.blackName : row.whiteName) ?? 'Unknown';
+  const labels = participantLabels(row);
+  const opponent = asWhite ? labels.black : labels.white;
   const outcome =
     row.result === '1/2-1/2'
       ? 'Draw'
@@ -124,6 +128,8 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
   const nameEl = root.querySelector<HTMLElement>('.players__name')!;
   const editBtn = root.querySelector<HTMLButtonElement>('.players__edit')!;
   const updateBtn = root.querySelector<HTMLButtonElement>('.players__update')!;
+  const mergeBtn = root.querySelector<HTMLButtonElement>('.players__merge')!;
+  const duplicatesEl = root.querySelector<HTMLElement>('.players__duplicates')!;
   const syncStatusEl = root.querySelector<HTMLElement>('.players__sync-status')!;
   const statsEl = root.querySelector<HTMLElement>('.players__stats')!;
   const profileErrorEl = root.querySelector<HTMLElement>('.players__profile-error')!;
@@ -284,6 +290,7 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
       renderList();
       statusEl.textContent = total > 0 ? `Showing ${players.length} of ${total}` : '';
       moreBtn.hidden = players.length >= total;
+      if (!append) void refreshDuplicates();
     } catch (e) {
       if (mine === listSeq) errorEl.textContent = String(e);
     } finally {
@@ -452,7 +459,7 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     setTimeout(() => document.addEventListener('click', close, { once: true }), 0);
 
     const item = (
-      action: 'open' | 'edit' | 'remove',
+      action: 'open' | 'edit' | 'merge' | 'remove',
       label: string,
       run: () => void,
     ): void => {
@@ -472,6 +479,7 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
 
     item('open', 'Open', () => void selectPlayer(player));
     item('edit', 'Edit', () => void openEditPlayer(player));
+    item('merge', 'Merge into…', () => void openMergePlayer(player));
     item('remove', 'Remove', () => void removePlayer(player));
   };
 
@@ -532,6 +540,195 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
       remove.addEventListener('click', () => done('remove_games'));
     });
 
+  /** Merge one player into another; everything moves, the source disappears. */
+  const openMergePlayer = async (player: PlayerWithStats): Promise<void> => {
+    const { overlay, panel } = dialogShell();
+    panel.classList.add('player-merge-dialog');
+    panel.setAttribute('aria-label', 'Merge player');
+    const title = document.createElement('h3');
+    title.className = 'cm-dialog-title';
+    title.textContent = 'Merge player';
+    const text = document.createElement('p');
+    text.className = 'cm-dialog-note';
+    text.textContent = `Merge '${player.name}' into another player. Games, names and online accounts move; '${player.name}' is removed.`;
+    const field = document.createElement('label');
+    field.className = 'cm-field';
+    field.textContent = 'Merge into';
+    const select = document.createElement('select');
+    select.className = 'cm-input';
+    select.dataset.field = 'merge-target';
+    const errorEl = document.createElement('p');
+    errorEl.className = 'cm-error';
+    errorEl.hidden = true;
+    const actions = document.createElement('div');
+    actions.className = 'cm-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'cm-btn';
+    cancel.textContent = 'Cancel';
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.className = 'cm-btn cm-btn--primary';
+    confirm.textContent = 'Merge';
+    actions.append(cancel, confirm);
+    field.append(select);
+    panel.append(title, text, field, errorEl, actions);
+
+    const done = (): void => {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        done();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    cancel.addEventListener('click', done);
+
+    try {
+      const all = await api.queryPlayers({ limit: 500 });
+      for (const candidate of all.items) {
+        if (candidate.id === player.id) continue;
+        const option = document.createElement('option');
+        option.value = candidate.id;
+        option.textContent = candidate.name;
+        select.append(option);
+      }
+      if (!select.options.length) {
+        select.disabled = true;
+        confirm.disabled = true;
+      }
+    } catch (e) {
+      errorEl.textContent = e instanceof Error ? e.message : String(e);
+      errorEl.hidden = false;
+    }
+
+    confirm.addEventListener('click', () => {
+      const targetId = select.value;
+      if (!targetId) return;
+      confirm.disabled = true;
+      void api
+        .mergePlayers(player.id, targetId)
+        .then(async () => {
+          done();
+          if (selected?.id === player.id) closeProfile();
+          await loadList(false);
+          await refreshDuplicates();
+          opts.onChange?.();
+          statusEl.textContent = `Merged ${player.name}.`;
+        })
+        .catch((e: unknown) => {
+          errorEl.textContent = e instanceof Error ? e.message : String(e);
+          errorEl.hidden = false;
+          confirm.disabled = false;
+        });
+    });
+  };
+
+  /** Legacy duplicate normalized names must be resolved by the user before the
+   *  unique-name constraint can be applied. */
+  const refreshDuplicates = async (): Promise<void> => {
+    duplicatesEl.replaceChildren();
+    let groups: DuplicatePlayerName[] = [];
+    try {
+      groups = await api.playerDuplicates();
+    } catch {
+      duplicatesEl.hidden = true;
+      return;
+    }
+    duplicatesEl.hidden = groups.length === 0;
+    if (!groups.length) {
+      await api.finalizePlayerNames().catch(() => false);
+      return;
+    }
+    const label = document.createElement('span');
+    label.textContent = `${groups.length} name${groups.length === 1 ? '' : 's'} shared by several players.`;
+    const resolve = document.createElement('button');
+    resolve.type = 'button';
+    resolve.className = 'players__duplicates-resolve';
+    resolve.textContent = 'Resolve';
+    resolve.addEventListener('click', () => void openDuplicateResolver(groups));
+    duplicatesEl.append(label, resolve);
+  };
+
+  /** One dialog for every duplicate group: keep one player and merge the rest
+   *  into it, or rename through the normal edit dialog. */
+  const openDuplicateResolver = async (groups: DuplicatePlayerName[]): Promise<void> => {
+    const { overlay, panel } = dialogShell();
+    panel.classList.add('player-duplicates-dialog');
+    panel.setAttribute('aria-label', 'Duplicate player names');
+    const title = document.createElement('h3');
+    title.className = 'cm-dialog-title';
+    title.textContent = 'Duplicate player names';
+    const note = document.createElement('p');
+    note.className = 'cm-dialog-note';
+    note.textContent =
+      'These players share a normalized name. Keep one and merge the others into it, or rename a player so they stay separate people.';
+    const body = document.createElement('div');
+    body.className = 'player-duplicates-dialog__groups';
+    const actions = document.createElement('div');
+    actions.className = 'cm-actions';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'cm-btn';
+    close.textContent = 'Close';
+    actions.append(close);
+    panel.append(title, note, body, actions);
+
+    const done = (): void => overlay.remove();
+    close.addEventListener('click', done);
+
+    for (const group of groups) {
+      const section = document.createElement('section');
+      section.className = 'player-duplicates-dialog__group';
+      const head = document.createElement('h4');
+      head.textContent = group.players[0]?.name ?? group.nameNorm;
+      section.append(head);
+      for (const player of group.players) {
+        const row = document.createElement('div');
+        row.className = 'player-duplicates-dialog__row';
+        const name = document.createElement('span');
+        name.textContent = player.name;
+        const rename = document.createElement('button');
+        rename.type = 'button';
+        rename.className = 'cm-btn';
+        rename.textContent = 'Rename';
+        rename.addEventListener('click', () => {
+          done();
+          void openEditPlayer(player);
+        });
+        const keep = document.createElement('button');
+        keep.type = 'button';
+        keep.className = 'cm-btn cm-btn--primary';
+        keep.textContent = 'Keep this one';
+        keep.addEventListener('click', () => {
+          keep.disabled = true;
+          void (async () => {
+            try {
+              for (const other of group.players) {
+                if (other.id === player.id) continue;
+                await api.mergePlayers(other.id, player.id);
+              }
+              await api.finalizePlayerNames();
+              done();
+              await loadList(false);
+              await refreshDuplicates();
+              opts.onChange?.();
+            } catch (e) {
+              keep.disabled = false;
+              head.textContent = `${head.textContent}: ${e instanceof Error ? e.message : String(e)}`;
+            }
+          })();
+        });
+        row.append(name, rename, keep);
+        section.append(row);
+      }
+      body.append(section);
+    }
+  };
+
   const removePlayer = async (player: PlayerWithStats): Promise<void> => {
     const mode = await chooseRemovalMode(player.name);
     if (!mode) return;
@@ -549,25 +746,42 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     }
   };
 
-  const openEditPlayer = async (player: PlayerWithStats): Promise<void> => {
+  const openEditPlayer = async (
+    player: Pick<PlayerWithStats, 'id' | 'name' | 'notes'>,
+  ): Promise<void> => {
     let accounts: OnlineAccountWithState[] = [];
+    let identities: PlayerIdentity[] = [];
     try {
-      accounts = await onlineApi.listAccounts(player.id);
+      [accounts, identities] = await Promise.all([
+        onlineApi.listAccounts(player.id),
+        api.listPlayerIdentities(player.id),
+      ]);
     } catch (e) {
       errorEl.textContent = e instanceof Error ? e.message : String(e);
       return;
     }
-    let savedPlayer: PlayerWithStats | null = null;
+    let savedPlayer: Pick<PlayerWithStats, 'id' | 'name' | 'notes'> | null = null;
     const saved = await openPlayerDialog({
       mode: 'edit',
       name: player.name,
       notes: player.notes,
       accounts,
+      identities,
       onSubmit: async values => {
         const updated = await api.updatePlayer(player.id, {
           name: values.name,
           notes: values.notes,
         });
+        for (const id of values.removedIdentityIds) {
+          await api.deletePlayerIdentity(id);
+        }
+        for (const identity of values.addedIdentities) {
+          await api.createPlayerIdentity({
+            playerId: player.id,
+            identityType: identity.identityType,
+            name: identity.name,
+          });
+        }
         for (const id of values.removedAccountIds) {
           await onlineApi.deleteAccount({ id, mode: 'keep_games' });
         }
@@ -584,14 +798,21 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
         savedPlayer = { ...player, ...updated };
       },
     });
-    if (!saved || !savedPlayer) return;
-    const edited = savedPlayer as PlayerWithStats;
+    // Both values are assigned inside the dialog callback, so they are read
+    // through functions: control-flow narrowing would otherwise treat them as
+    // still-null.
+    const savedValues = (): Pick<PlayerWithStats, 'id' | 'name' | 'notes'> | null => savedPlayer;
+    const edited = savedValues();
+    if (!saved || !edited) return;
     await loadList(false);
-    if (selected?.id === player.id) {
-      selected = { ...selected, ...edited };
-      nameEl.textContent = selected.name;
+    const currentPlayer = (): PlayerWithStats | null => selected;
+    const current = currentPlayer();
+    if (current && current.id === player.id) {
+      const next = { ...current, ...edited };
+      selected = next;
+      nameEl.textContent = next.name;
       await accountsView?.refresh();
-      await loadProfile(selected);
+      await loadProfile(next);
     }
     statusEl.textContent = `Updated ${edited.name}.`;
     opts.onChange?.();
@@ -652,6 +873,9 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     if (selected) void openEditPlayer(selected);
   });
   backBtn.addEventListener('click', closeProfile);
+  mergeBtn.addEventListener('click', () => {
+    if (selected) void openMergePlayer(selected);
+  });
 
   void loadList(false);
 

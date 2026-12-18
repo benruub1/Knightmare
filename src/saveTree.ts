@@ -86,8 +86,8 @@ export interface GameSaveDefaults {
 }
 
 export interface GameSaveValues {
-  /** null = no player recorded. The UI displays Unknown, but no player row
-   *  is ever created from that label. */
+  /** Original participant name; null = none recorded. The player
+   *  association is resolved from this name by the backend. */
   whiteName: string | null;
   blackName: string | null;
   whiteElo: number | null;
@@ -167,10 +167,15 @@ export const withPgnHeaders = (pgn: string, patch: Record<string, string | null>
   return `${lines.join('\n')}\n\n${body}`;
 };
 
+export interface PlayerChoice {
+  id: string;
+  name: string;
+}
+
 export function gameFormDialog(
   defaults: GameSaveDefaults,
   tree: LibraryTree,
-  playerNames: readonly string[] = [],
+  playerChoices: readonly PlayerChoice[] = [],
   eventNames: readonly string[] = [],
 ): Promise<GameSaveValues | null> {
   return new Promise(resolve => {
@@ -189,7 +194,11 @@ export function gameFormDialog(
       placeholder: 'Optional',
       inputMode: 'numeric',
     });
-    const suggestions = datalistSuggestions(panel, playerNames, 'save-game-players');
+    const suggestions = datalistSuggestions(
+      panel,
+      playerChoices.map(choice => choice.name),
+      'save-game-players',
+    );
     if (suggestions) {
       whiteName.input.setAttribute('list', suggestions.id);
       blackName.input.setAttribute('list', suggestions.id);

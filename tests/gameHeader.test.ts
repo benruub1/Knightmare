@@ -8,6 +8,7 @@ import {
   combinedGameLabel,
   displayResult,
   gameHeaderData,
+  headersWithPlayerNames,
   playerScore,
   renderGamePlayers,
   type BoardOrientation,
@@ -152,4 +153,23 @@ test('a single library game PGN shows its own metadata', () => {
   assert.equal(top.textContent, '1/2 | Library Black (1999)');
   assert.ok(bottom.querySelector('.player-strip__score--draw'));
   assert.ok(top.querySelector('.player-strip__score--draw'));
+});
+
+test('a linked player name replaces the PGN name for display only', () => {
+  const headers: PgnHeaders = [
+    ['White', 'chess_master'],
+    ['Black', 'Opponent'],
+    ['Result', '1-0'],
+  ];
+  assert.deepEqual(headersWithPlayerNames(headers, { white: 'Klaas de Vries' }), [
+    ['White', 'Klaas de Vries'],
+    ['Black', 'Opponent'],
+    ['Result', '1-0'],
+  ]);
+  assert.deepEqual(headersWithPlayerNames(headers, {}), headers, 'nothing linked, nothing changes');
+  assert.deepEqual(
+    headersWithPlayerNames(headers, { white: '  ', black: null }),
+    headers,
+    'blank names are ignored',
+  );
 });

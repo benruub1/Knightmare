@@ -117,7 +117,7 @@ test('save-game player fields suggest the library players and still accept a new
       providerId: null,
     },
     tree(),
-    ['Boris', 'Alice', 'alice', 'Alice', '  '],
+    ['Boris', 'Alice', 'alice', 'Alice', '  '].map(name => ({ id: `p-${name}`, name })),
   );
 
   const overlay = document.querySelector<HTMLElement>('.cm-overlay')!;

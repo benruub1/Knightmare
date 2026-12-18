@@ -12,6 +12,7 @@ import {
   createLibraryApi,
   type GameQueryRow,
   type Invoke,
+  type PlayerIdentity,
   type PlayerStatistics,
   type PlayerWithStats,
 } from '../src/libraryDb';
@@ -67,6 +68,7 @@ const player = (id: string, name: string, overrides: Partial<PlayerWithStats> = 
   name,
   nameNorm: name.toLowerCase(),
   notes: null,
+  hasBeenInGame: true,
   createdAt: 1,
   modifiedAt: 1,
   ...stats(),
@@ -82,6 +84,10 @@ const row = (id: string, overrides: Partial<GameQueryRow> = {}): GameQueryRow =>
   blackId: null,
   whiteName: 'Klaas',
   blackName: 'Anna',
+  whitePlayerName: null,
+  blackPlayerName: null,
+  whiteAccountName: null,
+  blackAccountName: null,
   result: '1-0',
   date: '2024.03.15',
   event: 'Match',
@@ -119,6 +125,7 @@ class PlayersBackend {
   players: PlayerWithStats[] = [];
   games: GameQueryRow[] = [];
   accounts: OnlineAccountWithState[] = [];
+  identities: PlayerIdentity[] = [];
   statistics = new Map<string, PlayerStatistics>();
   listError: string | null = null;
   statsError: string | null = null;
@@ -212,6 +219,38 @@ class PlayersBackend {
         this.accounts = this.accounts.filter(account => account.id !== input.id);
         return null;
       }
+      case 'db_player_identity_list':
+        return this.identities
+          .filter(identity => identity.playerId === args.playerId)
+          .map(identity => ({ ...identity }));
+      case 'db_player_identity_create': {
+        const input = args.input as { playerId: string; identityType: 'otb' | 'alias'; name: string };
+        const created: PlayerIdentity = {
+          id: `id-${this.identities.length + 1}`,
+          playerId: input.playerId,
+          identityType: input.identityType,
+          name: input.name,
+          nameNorm: input.name.toLowerCase(),
+          createdAt: 1,
+          modifiedAt: 1,
+        };
+        this.identities.push(created);
+        return created;
+      }
+      case 'db_player_identity_delete':
+        this.identities = this.identities.filter(identity => identity.id !== args.id);
+        return null;
+      case 'db_player_merge': {
+        const sourceId = args.sourceId as string;
+        const targetId = args.targetId as string;
+        this.players = this.players.filter(player => player.id !== sourceId);
+        const target = this.players.find(player => player.id === targetId)!;
+        return { player: { ...target }, participants: 1, identities: 0, accounts: 0 };
+      }
+      case 'db_player_duplicates':
+        return [];
+      case 'db_player_finalize_names':
+        return true;
       case 'db_player_statistics': {
         if (this.statsError) throw new Error(this.statsError);
         const found = this.statistics.get(args.id as string);
@@ -426,7 +465,7 @@ test('playersView: right-click offers Open, Edit and Remove', async () => {
   const items = [...menu.querySelectorAll('.cm-context-menu__item')];
   assert.deepEqual(
     items.map(item => item.textContent),
-    ['Open', 'Edit', 'Remove'],
+    ['Open', 'Edit', 'Merge into…', 'Remove'],
   );
   click(items[0]);
   await settle();
@@ -861,5 +900,87 @@ test('playersView: a failed update surfaces the error and re-enables the button'
   assert.match(h.syncStatusEl.textContent ?? '', /network down/);
   assert.equal(h.updateEl.disabled, false);
   assert.equal(h.updateEl.textContent, 'Update player');
+  h.root.remove();
+});
+
+test('playersView: OTB names and aliases are managed from the player form', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Alice')];
+  backend.statistics.set('p1', stats());
+  backend.identities = [
+    {
+      id: 'i1',
+      playerId: 'p1',
+      identityType: 'otb',
+      name: 'A. van Dijk',
+      nameNorm: 'a. van dijk',
+      createdAt: 1,
+      modifiedAt: 1,
+    },
+  ];
+  const h = await harness(backend);
+  click(h.listEl.querySelector('.players__item-button')!);
+  await settle();
+  click(h.editEl);
+  await settle();
+
+  const overlay = win.document.querySelector<HTMLElement>('.cm-overlay')!;
+  assert.equal(
+    overlay.querySelector('.player-dialog__identity-label')?.textContent,
+    'A. van Dijk',
+    'the existing OTB name is listed',
+  );
+  overlay.querySelector<HTMLButtonElement>('.player-dialog__remove-identity')!.click();
+  const type = overlay.querySelector<HTMLSelectElement>('.player-dialog__identity-type')!;
+  const name = overlay.querySelector<HTMLInputElement>('.player-dialog__identity-name')!;
+  type.value = 'alias';
+  name.value = 'Ally';
+  overlay.querySelector<HTMLButtonElement>('.player-dialog__add-identity')!.click();
+  overlay.querySelector<HTMLButtonElement>('.player-dialog__save')!.click();
+  await settle();
+
+  assert.deepEqual(backend.called('db_player_identity_delete'), [{ id: 'i1' }]);
+  assert.deepEqual(backend.called('db_player_identity_create').map(args => args.input), [
+    { playerId: 'p1', identityType: 'alias', name: 'Ally' },
+  ]);
+  h.root.remove();
+});
+
+test('playersView: no duplicate banner when there are no duplicate groups', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Alice')];
+  backend.statistics.set('p1', stats());
+  const h = await harness(backend);
+  const banner = h.root.querySelector<HTMLElement>('.players__duplicates')!;
+  assert.equal(banner.hidden, true);
+  assert.equal(banner.textContent, '');
+  h.root.remove();
+});
+
+test('playersView: merging two players calls the transactional merge', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Alice'), player('p2', 'Bob')];
+  backend.statistics.set('p1', stats());
+  const h = await harness(backend);
+  const menu = openPlayerContextMenu(h, 'p1');
+  click(
+    [...menu.querySelectorAll<HTMLElement>('.cm-context-menu__item')].find(item =>
+      item.textContent?.includes('Merge'),
+    )!,
+  );
+  await settle();
+  const dialog = win.document.querySelector<HTMLElement>('.player-merge-dialog')!;
+  const select = dialog.querySelector<HTMLSelectElement>('select')!;
+  assert.deepEqual(
+    [...select.options].map(option => option.textContent),
+    ['Bob'],
+    'only the other players are merge targets',
+  );
+  select.value = 'p2';
+  [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent === 'Merge')!
+    .click();
+  await settle();
+  assert.deepEqual(backend.called('db_player_merge'), [{ sourceId: 'p1', targetId: 'p2' }]);
   h.root.remove();
 });

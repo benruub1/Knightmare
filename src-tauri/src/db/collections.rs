@@ -457,7 +457,21 @@ pub fn list_games(
 const QUERY_COLS: &str =
     "g.id, g.collection_id, c.name, f.name, g.white_id, g.black_id, g.white_name,
    g.black_name, g.result, g.date, g.event, g.eco, g.opening, g.source,
-   g.source_platform, g.external_game_id, g.classification, g.source_platform";
+   g.source_platform, g.external_game_id, g.classification, g.source_platform,
+   (SELECT p.name FROM game_participants gp JOIN players p ON p.id = gp.player_id
+     WHERE gp.game_id = g.id AND gp.color = 'white') AS white_player_name,
+   (SELECT p.name FROM game_participants gp JOIN players p ON p.id = gp.player_id
+     WHERE gp.game_id = g.id AND gp.color = 'black') AS black_player_name,
+   (SELECT oa.username FROM game_participants gp
+      JOIN online_accounts oa ON oa.player_id = gp.player_id
+     WHERE gp.game_id = g.id AND gp.color = 'white'
+       AND oa.platform = g.source_platform
+     ORDER BY oa.username_norm LIMIT 1) AS white_account_name,
+   (SELECT oa.username FROM game_participants gp
+      JOIN online_accounts oa ON oa.player_id = gp.player_id
+     WHERE gp.game_id = g.id AND gp.color = 'black'
+       AND oa.platform = g.source_platform
+     ORDER BY oa.username_norm LIMIT 1) AS black_account_name";
 
 /// A game date counts as usable when it starts with a 4-digit year; that
 /// same predicate seeds the possible-range comparison below.
@@ -555,14 +569,26 @@ fn query_where(
     }
 
     if let Some(search) = non_empty(&input.search) {
+        // General PGN-text search: the original participant names and the
+        // canonical names of the linked players. Online usernames are not
+        // player identities and are never matched here.
+        // Player text search resolves people, never accounts: a participant
+        // linked to a player is searched by the canonical player name (and
+        // its non-online identities) only, so a visible online username is
+        // not searchable. An unassigned participant keeps its recorded PGN
+        // name searchable as plain text.
         let pattern = format!("%{}%", escape_like(&normalize_name(&search)));
         sql.push_str(
-            " AND (IFNULL(g.white_name, '') LIKE ? ESCAPE '\\'
-          OR IFNULL(g.black_name, '') LIKE ? ESCAPE '\\'
-          OR g.white_id IN (SELECT id FROM players WHERE name_norm LIKE ? ESCAPE '\\')
-          OR g.black_id IN (SELECT id FROM players WHERE name_norm LIKE ? ESCAPE '\\'))",
+            " AND (EXISTS (SELECT 1 FROM game_participants gp
+                            JOIN players p ON p.id = gp.player_id
+                           WHERE gp.game_id = g.id AND p.name_norm LIKE ? ESCAPE '\\')
+          OR EXISTS (SELECT 1 FROM game_participants gp
+                       JOIN player_identities pi ON pi.player_id = gp.player_id
+                      WHERE gp.game_id = g.id AND pi.name_norm LIKE ? ESCAPE '\\')
+          OR EXISTS (SELECT 1 FROM game_participants gp
+                      WHERE gp.game_id = g.id AND gp.player_id IS NULL
+                        AND LOWER(TRIM(gp.original_name)) LIKE ? ESCAPE '\\'))",
         );
-        params.push(Box::new(pattern.clone()));
         params.push(Box::new(pattern.clone()));
         params.push(Box::new(pattern.clone()));
         params.push(Box::new(pattern));
@@ -576,18 +602,28 @@ fn query_where(
             return Err("color filter requires a player".into());
         }
     } else if let Some(player) = &player {
+        // A player is a person: every game of every linked account matches.
+        let side = "EXISTS (SELECT 1 FROM game_participants gp
+                              WHERE gp.game_id = g.id AND gp.player_id = ?)";
         match color.as_deref() {
             None | Some("either") => {
-                sql.push_str(" AND (g.white_id = ? OR g.black_id = ?)");
-                params.push(Box::new(player.clone()));
+                sql.push_str(&format!(" AND {side}"));
                 params.push(Box::new(player.clone()));
             }
             Some("white") => {
-                sql.push_str(" AND g.white_id = ?");
+                sql.push_str(
+                    " AND EXISTS (SELECT 1 FROM game_participants gp
+                                   WHERE gp.game_id = g.id AND gp.player_id = ?
+                                     AND gp.color = 'white')",
+                );
                 params.push(Box::new(player.clone()));
             }
             Some("black") => {
-                sql.push_str(" AND g.black_id = ?");
+                sql.push_str(
+                    " AND EXISTS (SELECT 1 FROM game_participants gp
+                                   WHERE gp.game_id = g.id AND gp.player_id = ?
+                                     AND gp.color = 'black')",
+                );
                 params.push(Box::new(player.clone()));
             }
             Some(other) => return Err(format!("unsupported color: {other}")),
@@ -597,18 +633,27 @@ fn query_where(
     // Opponent: with a player+color the other side; otherwise any game the
     // opponent played in.
     if let Some(opponent) = non_empty(&input.opponent_player_id) {
+        let side = "EXISTS (SELECT 1 FROM game_participants gp
+                              WHERE gp.game_id = g.id AND gp.player_id = ?)";
         match (player.is_some(), color.as_deref()) {
             (true, Some("white")) => {
-                sql.push_str(" AND g.black_id = ?");
+                sql.push_str(
+                    " AND EXISTS (SELECT 1 FROM game_participants gp
+                                   WHERE gp.game_id = g.id AND gp.player_id = ?
+                                     AND gp.color = 'black')",
+                );
                 params.push(Box::new(opponent));
             }
             (true, Some("black")) => {
-                sql.push_str(" AND g.white_id = ?");
+                sql.push_str(
+                    " AND EXISTS (SELECT 1 FROM game_participants gp
+                                   WHERE gp.game_id = g.id AND gp.player_id = ?
+                                     AND gp.color = 'white')",
+                );
                 params.push(Box::new(opponent));
             }
             _ => {
-                sql.push_str(" AND (g.white_id = ? OR g.black_id = ?)");
-                params.push(Box::new(opponent.clone()));
+                sql.push_str(&format!(" AND {side}"));
                 params.push(Box::new(opponent));
             }
         }
@@ -626,18 +671,20 @@ fn query_where(
                 match result.as_str() {
                     "win" => {
                         sql.push_str(
-                            " AND ((g.white_id = ? AND g.result = '1-0')
-                  OR (g.black_id = ? AND g.result = '0-1'))",
+                            " AND EXISTS (SELECT 1 FROM game_participants gp
+                                           WHERE gp.game_id = g.id AND gp.player_id = ?
+                                             AND ((gp.color = 'white' AND g.result = '1-0')
+                                               OR (gp.color = 'black' AND g.result = '0-1')))",
                         );
-                        params.push(Box::new(player.clone()));
                         params.push(Box::new(player.clone()));
                     }
                     "loss" => {
                         sql.push_str(
-                            " AND ((g.white_id = ? AND g.result = '0-1')
-                  OR (g.black_id = ? AND g.result = '1-0'))",
+                            " AND EXISTS (SELECT 1 FROM game_participants gp
+                                           WHERE gp.game_id = g.id AND gp.player_id = ?
+                                             AND ((gp.color = 'white' AND g.result = '0-1')
+                                               OR (gp.color = 'black' AND g.result = '1-0')))",
                         );
-                        params.push(Box::new(player.clone()));
                         params.push(Box::new(player.clone()));
                     }
                     "draw" => sql.push_str(" AND g.result = '1/2-1/2'"),
@@ -973,6 +1020,10 @@ fn row_to_game_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameQueryR
         external_game_id: row.get(15)?,
         classification: row.get(16)?,
         provider: row.get(17)?,
+        white_player_name: row.get(18)?,
+        black_player_name: row.get(19)?,
+        white_account_name: row.get(20)?,
+        black_account_name: row.get(21)?,
     })
 }
 
@@ -1498,6 +1549,10 @@ pub(crate) fn insert_game(
         )
         .map_err(|e| e.to_string())?;
 
+    // Participants are the authoritative player relationship; the legacy
+    // white_*/black_* columns above stay their mirror.
+    super::participants::ensure_for_game(conn, &id)?;
+
     // The source row is written with the game, inside the caller's
     // transaction/savepoint. Manual games are internal; PGN imports carry the
     // original filename as their label.
@@ -1706,6 +1761,53 @@ pub(crate) fn update_game_in_tx(
         ],
     )
     .map_err(|e| e.to_string())?;
+    // An explicit participant patch is mirrored into the participant rows
+    // (and back), so both representations stay equal. A changed participant
+    // name is resolved to a person (or creates one) in the same transaction.
+    for (color, id_patch, name_patch, resolved) in [
+        ("white", &input.white_id, &input.white_name, &white),
+        ("black", &input.black_id, &input.black_name, &black),
+    ] {
+        if id_patch.is_none() && name_patch.is_none() {
+            continue;
+        }
+        let mut player_id = resolved.0.clone();
+        let mut identity_id: Option<String> = None;
+        let resolved_name = resolved.1.clone();
+        if let Some(name) = name_patch {
+            // Compare with the game before this update: the database trigger
+            // already copied the new name into the participant row.
+            let before = if color == "white" {
+                game.white_name.as_deref()
+            } else {
+                game.black_name.as_deref()
+            };
+            let changed = name.as_deref() != before
+                && !name.as_deref().unwrap_or("").trim().is_empty();
+            if changed {
+                match super::players::resolve_or_create(conn, resolved_name.as_deref().unwrap_or(""))? {
+                    resolution if resolution.player_id.is_some() => {
+                        player_id = resolution.player_id;
+                        identity_id = resolution.identity_id;
+                    }
+                    _ => {
+                        // Ambiguous: keep the name but never guess a person.
+                        player_id = None;
+                    }
+                }
+            }
+        }
+        super::participants::set_side(
+            conn,
+            &input.id,
+            color,
+            player_id.as_deref(),
+            resolved_name.as_deref(),
+            identity_id.as_deref(),
+        )?;
+    }
+    // A participant that moved away may have been its player's last game.
+    super::players::prune_players_without_games(conn)?;
     if let Some(ids) = &input.collection_ids {
         set_game_collections(conn, &input.id, ids)?;
         // Memberships are authoritative once replaced; clear the legacy
@@ -1724,12 +1826,11 @@ pub fn delete_game(conn: &Connection, id: &str) -> Result<(), String> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("cannot start game delete: {e}"))?;
-    let candidates = super::players::ids_for_games(&tx, &[id])?;
     tx.execute("DELETE FROM games WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     // A player whose only game just disappeared leaves the player list; a
     // hand-added player was never a candidate and keeps its row.
-    super::players::prune_without_games(&tx, &candidates)?;
+    super::players::prune_players_without_games(&tx)?;
     tx.commit()
         .map_err(|e| format!("cannot commit game delete: {e}"))?;
     Ok(())
@@ -1742,14 +1843,13 @@ pub fn delete_games(conn: &Connection, ids: &[String]) -> Result<i64, String> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("cannot start game delete: {e}"))?;
-    let candidates = super::players::ids_for_games(&tx, ids)?;
     let mut deleted = 0i64;
     for id in ids {
         deleted += tx
             .execute("DELETE FROM games WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())? as i64;
     }
-    super::players::prune_without_games(&tx, &candidates)?;
+    super::players::prune_players_without_games(&tx)?;
     tx.commit()
         .map_err(|e| format!("cannot commit game delete: {e}"))?;
     Ok(deleted)
@@ -2128,6 +2228,8 @@ fn import_one(
     let mut input = input.clone();
     let mut players_created = 0usize;
     let mut players_reused = 0usize;
+    // Matched OTB/alias identities to attach after the game exists.
+    let mut identity_links: Vec<(&str, String)> = Vec::new();
     for side in ["white", "black"] {
         let header = extract_header(&input.pgn, if side == "white" { "White" } else { "Black" });
         let explicit = match side {
@@ -2143,15 +2245,22 @@ fn import_one(
         }
         let name = explicit.or(header);
         if let Some(name) = name.as_deref().filter(|n| !n.trim().is_empty()) {
-            let (player, created) = super::players::find_or_create(conn, name)?;
-            if created {
+            // A manual PGN carries actual names: resolve the person or create
+            // the profile. Ambiguous names stay unassigned.
+            let resolved = super::players::resolve_or_create(conn, name)?;
+            if resolved.created {
                 players_created += 1;
-            } else {
+            } else if resolved.player_id.is_some() {
                 players_reused += 1;
             }
-            match side {
-                "white" => input.white_id = Some(player.id),
-                _ => input.black_id = Some(player.id),
+            if let Some(player_id) = resolved.player_id {
+                match side {
+                    "white" => input.white_id = Some(player_id),
+                    _ => input.black_id = Some(player_id),
+                }
+                if let Some(identity) = resolved.identity_id {
+                    identity_links.push((side, identity));
+                }
             }
         }
     }
@@ -2179,6 +2288,9 @@ fn import_one(
         provider_id,
         classification,
     )?;
+    for (color, identity) in identity_links {
+        super::participants::set_identity(conn, &game.id, color, Some(&identity))?;
+    }
     set_game_collections(conn, &game.id, &write.collection_ids)?;
     Ok(Imported::Game {
         id: game.id,
@@ -3129,36 +3241,36 @@ mod tests {
     }
 
     #[test]
-    fn import_discovers_players_and_reuses_normalized_matches() {
+    fn manual_import_resolves_known_players_and_creates_new_ones() {
         let conn = open_test_db();
+        let magnus = players::create(&conn, "Magnus Carlsen", None).expect("magnus");
+        let caruana = players::create(&conn, "Fabiano Caruana", None).expect("caruana");
         let games = vec![
       input("[White \"Magnus Carlsen\"]\n[Black \"  Fabiano   CARUANA \"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0"),
       input("[White \"magnus carlsen\"]\n[Black \"Hikaru Nakamura\"]\n[Result \"0-1\"]\n\n1. d4 d5 0-1"),
     ];
         let report = import_games(&conn, None, &games, &ImportOptions::default()).expect("import");
         assert_eq!(report.imported_games, 2);
-        assert_eq!(
-            report.players_created, 3,
-            "Carlsen reused; Caruana + Nakamura new"
-        );
-        assert_eq!(report.players_reused, 1);
+        assert_eq!(report.players_created, 1, "only the new name becomes a person");
+        assert_eq!(report.players_reused, 3, "three participants matched a person");
         let first = get_game(&conn, &report.imported_ids[0]).expect("game 1");
         let second = get_game(&conn, &report.imported_ids[1]).expect("game 2");
+        assert_eq!(first.white_id.as_deref(), Some(magnus.id.as_str()));
         assert_eq!(
             first.white_id, second.white_id,
-            "same normalized name reuses the player"
+            "same normalized name resolves to the same person"
         );
-        let caruana = players::find_by_norm(&conn, "fabiano caruana")
-            .expect("find")
-            .expect("row");
         assert_eq!(first.black_id.as_deref(), Some(caruana.id.as_str()));
+        let hikaru = players::find_by_norm(&conn, "hikaru nakamura")
+            .expect("find")
+            .expect("created from the actual name");
+        assert_eq!(second.black_id.as_deref(), Some(hikaru.id.as_str()));
         assert_eq!(first.white_name.as_deref(), Some("Magnus Carlsen"));
         assert_eq!(
             second.white_name.as_deref(),
             Some("magnus carlsen"),
-            "denormalized header name kept"
+            "the original PGN name is kept"
         );
-        // one games row per import; three players total
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM players", [], |r| r.get(0))
             .expect("n");
@@ -3168,11 +3280,9 @@ mod tests {
     #[test]
     fn import_links_same_player_on_both_sides_and_skips_blank_names() {
         let conn = open_test_db();
+        let anonymous = players::create(&conn, "Anonymous", None).expect("anonymous");
         let mirror = input("[White \"Anonymous\"]\n[Black \"Anonymous\"]\n[Result \"1/2-1/2\"]\n\n1. e4 e5 1/2-1/2");
         let blank = input("[White \"?\"]\n[Black \"\"]\n[Result \"*\"]\n\n1. e4 *");
-        // "?" and "" are treated as missing names ("?" is a common PGN placeholder
-        // but stored verbatim when non-blank — here White "?" creates a player
-        // named "?"; use a truly blank black name for the no-link case).
         let report =
             import_games(&conn, None, &[mirror, blank], &ImportOptions::default()).expect("import");
         assert_eq!(report.imported_games, 2);
@@ -3181,10 +3291,278 @@ mod tests {
             mirror_game.white_id, mirror_game.black_id,
             "same person both colors"
         );
-        assert_eq!(report.players_created, 2, "? player + one shared Anonymous");
+        assert_eq!(mirror_game.white_id.as_deref(), Some(anonymous.id.as_str()));
+        assert_eq!(report.players_created, 0);
         let blank_game = get_game(&conn, &report.imported_ids[1]).expect("blank");
         assert_eq!(blank_game.black_id, None, "blank name gets no link");
-        assert_eq!(blank_game.black_name, None);
+        assert_eq!(blank_game.white_id, None, "'?' is not a person");
+    }
+
+    fn update_input(id: &str) -> GameUpdateInput {
+        GameUpdateInput {
+            id: id.into(),
+            white_id: None,
+            black_id: None,
+            white_name: None,
+            black_name: None,
+            result: None,
+            date: None,
+            event: None,
+            site: None,
+            round: None,
+            white_elo: None,
+            black_elo: None,
+            comments: None,
+            pgn: None,
+            classification: None,
+            provider: None,
+            provider_id: None,
+            collection_ids: None,
+        }
+    }
+
+    #[test]
+    fn player_search_uses_canonical_names_not_online_usernames() {
+        let conn = open_test_db();
+        let klaas = players::create(&conn, "Klaas de Vries", None).unwrap();
+        conn.execute(
+            "INSERT INTO online_accounts
+               (player_id, platform, username, username_norm, enabled, created_at, modified_at)
+             VALUES (?1, 'lichess', 'chess_master', 'chess_master', 1, 1, 1)",
+            params![klaas.id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO games (id, pgn, provider_id, classification, source_platform,
+                                white_id, white_name, black_name, created_at, modified_at)
+             VALUES ('g1', '1. e4 *', 'provider-system-lichess', 'online', 'lichess',
+                     ?1, 'chess_master', 'Opponent', 1, 1)",
+            params![klaas.id],
+        )
+        .unwrap();
+        // An unassigned participant keeps its recorded PGN name searchable.
+        conn.execute(
+            "INSERT INTO games (id, pgn, provider_id, classification,
+                                white_name, black_name, created_at, modified_at)
+             VALUES ('g2', '1. d4 *', 'provider-system-otb', 'otb',
+                     'Unknown Guy', 'Other', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        let search = |text: &str| -> Vec<String> {
+            query(
+                &conn,
+                &GameQueryInput {
+                    search: Some(text.into()),
+                    limit: Some(50),
+                    offset: Some(0),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+        };
+        assert_eq!(search("Klaas de Vries"), vec!["g1"]);
+        assert_eq!(search("klaas"), vec!["g1"]);
+        assert!(
+            search("chess_master").is_empty(),
+            "an online username is not a player identity"
+        );
+        assert_eq!(search("unknown guy"), vec!["g2"]);
+    }
+
+    #[test]
+    fn the_displayed_online_username_follows_the_game_platform() {
+        let conn = open_test_db();
+        let player = players::create(&conn, "Klaas de Vries", None).unwrap();
+        for (platform, username) in [("lichess", "master_li"), ("chesscom", "master_cc")] {
+            conn.execute(
+                "INSERT INTO online_accounts
+                   (player_id, platform, username, username_norm, enabled, created_at, modified_at)
+                 VALUES (?1, ?2, ?3, ?3, 1, 1, 1)",
+                params![player.id, platform, username],
+            )
+            .unwrap();
+        }
+        for (id, platform, provider) in [
+            ("g-li", "lichess", "provider-system-lichess"),
+            ("g-cc", "chesscom", "provider-system-chesscom"),
+            ("g-otb", "", "provider-system-otb"),
+        ] {
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification,
+                                    source_platform, white_id, white_name,
+                                    created_at, modified_at)
+                 VALUES (?1, '1. e4 *', ?2, ?3, ?4, ?5, 'master', 1, 1)",
+                params![
+                    id,
+                    provider,
+                    if platform.is_empty() { "otb" } else { "online" },
+                    if platform.is_empty() { None } else { Some(platform) },
+                    player.id
+                ],
+            )
+            .unwrap();
+        }
+        let found = query(
+            &conn,
+            &GameQueryInput {
+                game_ids: Some(vec!["g-li".into(), "g-cc".into(), "g-otb".into()]),
+                limit: Some(10),
+                offset: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let by_id: std::collections::HashMap<&str, &GameQueryRow> =
+            found.items.iter().map(|row| (row.id.as_str(), row)).collect();
+        assert_eq!(
+            by_id["g-li"].white_account_name.as_deref(),
+            Some("master_li"),
+            "the lichess game shows the lichess account"
+        );
+        assert_eq!(
+            by_id["g-cc"].white_account_name.as_deref(),
+            Some("master_cc"),
+            "the chess.com game shows the chess.com account"
+        );
+        assert_eq!(by_id["g-otb"].white_account_name, None);
+        assert_eq!(
+            by_id["g-li"].white_player_name.as_deref(),
+            Some("Klaas de Vries")
+        );
+    }
+
+    #[test]
+    fn renaming_a_player_updates_the_displayed_game_names() {
+        let conn = open_test_db();
+        let player = players::create(&conn, "K. de Vries", None).expect("player");
+        let mut game_input = input(GAME);
+        game_input.white_id = Some(player.id.clone());
+        game_input.white_name = Some("K. de Vries".into());
+        let game = create_game(&conn, None, &game_input).expect("game");
+
+        players::update(&conn, &player.id, Some("Klaas de Vries"), None).expect("rename");
+
+        let found = query(
+            &conn,
+            &GameQueryInput {
+                game_ids: Some(vec![game.id.clone()]),
+                limit: Some(10),
+                offset: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let row = &found.items[0];
+        assert_eq!(
+            row.white_name.as_deref(),
+            Some("K. de Vries"),
+            "the original PGN name is preserved"
+        );
+        assert_eq!(
+            row.white_player_name.as_deref(),
+            Some("Klaas de Vries"),
+            "the canonical name is displayed"
+        );
+    }
+
+    #[test]
+    fn changing_a_participant_name_reassociates_the_player() {
+        let conn = open_test_db();
+        let old = players::create(&conn, "Old Name", None).unwrap();
+        let mut game_input = input(GAME);
+        game_input.white_id = Some(old.id.clone());
+        game_input.white_name = Some("Old Name".into());
+        let game = create_game(&conn, None, &game_input).unwrap();
+
+        // An existing person is resolved by the new name.
+        let existing = players::create(&conn, "Existing Person", None).unwrap();
+        let mut patch = update_input(&game.id);
+        patch.white_name = Some(Some("Existing Person".into()));
+        update_game(&conn, &patch).unwrap();
+        let participant = crate::db::participants::get(&conn, &game.id, "white")
+            .unwrap()
+            .unwrap();
+        assert_eq!(participant.player_id.as_deref(), Some(existing.id.as_str()));
+        assert_eq!(participant.original_name, "Existing Person");
+        assert!(players::get(&conn, &old.id).is_err(), "the old player is pruned");
+
+        // A new name creates the person.
+        let mut patch = update_input(&game.id);
+        patch.white_name = Some(Some("Brand New".into()));
+        update_game(&conn, &patch).unwrap();
+        let created = players::find_by_norm(&conn, "brand new").unwrap().unwrap();
+        let participant = crate::db::participants::get(&conn, &game.id, "white")
+            .unwrap()
+            .unwrap();
+        assert_eq!(participant.player_id.as_deref(), Some(created.id.as_str()));
+        let mirror: Option<String> = conn
+            .query_row("SELECT white_id FROM games WHERE id = ?1", params![game.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mirror.as_deref(), Some(created.id.as_str()));
+    }
+
+    #[test]
+    fn player_filters_use_participants_and_never_online_usernames() {
+        let conn = open_test_db();
+        let klaas = players::create(&conn, "Klaas de Vries", None).expect("klaas");
+        let other = players::create(&conn, "Someone Else", None).expect("other");
+        conn.execute(
+            "INSERT INTO online_accounts
+               (player_id, platform, username, username_norm, enabled, created_at, modified_at)
+             VALUES (?1, 'lichess', 'chess_master', 'chess_master', 1, 1, 1)",
+            params![klaas.id],
+        )
+        .unwrap();
+        let mut game_input = input(GAME);
+        // The participant name is the online username, the person is Klaas.
+        game_input.white_id = Some(klaas.id.clone());
+        game_input.white_name = Some("chess_master".into());
+        let game = create_game(&conn, None, &game_input).expect("game");
+
+        let query = |player_id: &str| {
+            query(
+                &conn,
+                &GameQueryInput {
+                    player_id: Some(player_id.into()),
+                    limit: Some(50),
+                    offset: Some(0),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(query(&klaas.id).items.len(), 1, "the person owns the game");
+        assert_eq!(query(&other.id).items.len(), 0, "no other player matches");
+
+        // Online usernames are not player suggestions.
+        let suggestions = players::query(
+            &conn,
+            &crate::db::types::PlayerQueryInput {
+                search: Some("chess_master".into()),
+                limit: None,
+                offset: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(suggestions.total, 0);
+        let by_person = players::query(
+            &conn,
+            &crate::db::types::PlayerQueryInput {
+                search: Some("Klaas".into()),
+                limit: None,
+                offset: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(by_person.total, 1);
+        assert_eq!(by_person.items[0].stats.total_games, 1);
+        assert_eq!(game.white_id.as_deref(), Some(klaas.id.as_str()));
     }
 
     #[test]
@@ -3231,11 +3609,11 @@ mod tests {
     }
 
     #[test]
-    fn failed_game_rolls_back_its_discovery_and_keeps_neighbours() {
+    fn a_failed_game_leaves_no_participants_and_keeps_neighbours() {
         let conn = open_test_db();
         let games = vec![
       input("[White \"First Player\"]\n[Black \"Second Player\"]\n[Result \"1-0\"]\n\n1. e4 1-0"),
-      // Invalid result: fails validation after player discovery would run.
+      // Invalid result: fails validation after participant resolution.
       input("[White \"Ghost Player\"]\n[Black \"Victim Player\"]\n[Result \"2-0\"]\n\n1. e4 2-0"),
       input("[White \"Third Player\"]\n[Black \"Fourth Player\"]\n[Result \"*\"]\n\n1. d4 *"),
     ];
@@ -3248,32 +3626,22 @@ mod tests {
             "{}",
             report.errors[0].error
         );
-        assert_eq!(
-            report.players_created, 4,
-            "only committed games tally players"
-        );
-        let names: Vec<String> = {
-            let mut stmt = conn
-                .prepare("SELECT name FROM players ORDER BY name")
-                .expect("stmt");
-            let rows = stmt.query_map([], |r| r.get(0)).expect("rows");
-            rows.collect::<Result<Vec<_>, _>>().expect("collect")
-        };
-        assert_eq!(
-            names,
-            [
-                "First Player",
-                "Fourth Player",
-                "Second Player",
-                "Third Player"
-            ]
-        );
-        assert!(players::find_by_norm(&conn, "ghost player")
-            .expect("lookup")
-            .is_none());
-        assert!(players::find_by_norm(&conn, "victim player")
-            .expect("lookup")
-            .is_none());
+        let participants: i64 = conn
+            .query_row("SELECT COUNT(*) FROM game_participants", [], |r| r.get(0))
+            .expect("participants");
+        assert_eq!(participants, 4, "two participants for each committed game");
+        let ghosts: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM game_participants WHERE original_name LIKE '%Ghost%'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("ghost");
+        assert_eq!(ghosts, 0, "the failed game left nothing behind");
+        let people: i64 = conn
+            .query_row("SELECT COUNT(*) FROM players", [], |r| r.get(0))
+            .expect("players");
+        assert_eq!(people, 4, "each side of the two imported games became a person");
     }
 
     #[test]
@@ -3321,9 +3689,9 @@ mod tests {
                 .expect("other");
             assert_eq!(n, 1, "other connection sees the committed game");
             let p: i64 = conn
-                .query_row("SELECT COUNT(*) FROM players", [], |r| r.get(0))
-                .expect("players");
-            assert_eq!(p, 2, "discovered players committed too");
+                .query_row("SELECT COUNT(*) FROM game_participants", [], |r| r.get(0))
+                .expect("participants");
+            assert_eq!(p, 2, "participants committed with the game");
             cleanup_wal_db(&path);
         }
     }

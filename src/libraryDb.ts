@@ -57,8 +57,53 @@ export interface Player {
   name: string;
   nameNorm: string;
   notes: string | null;
+  /** The player appeared in a game and is pruned when the last link goes. */
+  hasBeenInGame: boolean;
   createdAt: number;
   modifiedAt: number;
+}
+
+/** One side of one game: the PGN name plus optional player identity links. */
+export interface GameParticipant {
+  id: string;
+  gameId: string;
+  color: 'white' | 'black';
+  originalName: string;
+  playerId: string | null;
+  playerName: string | null;
+  identityId: string | null;
+  identityName: string | null;
+  /** Platform the game was imported from, if any. */
+  platform: string | null;
+  /** Username of the linked player's account on that platform. */
+  accountName: string | null;
+  createdAt: number;
+  modifiedAt: number;
+}
+
+/** Additional human identity (OTB name or alias) of a player. Online
+ *  usernames stay in the online accounts. */
+export interface PlayerIdentity {
+  id: string;
+  playerId: string;
+  identityType: 'otb' | 'alias';
+  name: string;
+  nameNorm: string;
+  createdAt: number;
+  modifiedAt: number;
+}
+
+/** One normalized name shared by several player rows. */
+export interface DuplicatePlayerName {
+  nameNorm: string;
+  players: Player[];
+}
+
+export interface PlayerMergeResult {
+  player: Player;
+  participants: number;
+  identities: number;
+  accounts: number;
 }
 
 export interface Provider {
@@ -174,6 +219,12 @@ export interface GameQueryRow {
   blackId: string | null;
   whiteName: string | null;
   blackName: string | null;
+  /** Current canonical name of the linked player, when assigned. */
+  whitePlayerName: string | null;
+  blackPlayerName: string | null;
+  /** Username of that player's account on this game's platform, if any. */
+  whiteAccountName: string | null;
+  blackAccountName: string | null;
   result: string;
   date: string | null;
   event: string | null;
@@ -798,6 +849,37 @@ export interface LibraryApi {
   ): Promise<Player>;
   /** Remove a player; `keep_games` keeps all games, `remove_games` deletes the player's own games. */
   deletePlayer(id: string, mode?: PlayerDeleteMode): Promise<void>;
+  /** Merge one player into another; everything moves, the source is removed. */
+  mergePlayers(sourceId: string, targetId: string): Promise<PlayerMergeResult>;
+  /** Normalized names still shared by several players (legacy conflicts). */
+  playerDuplicates(): Promise<DuplicatePlayerName[]>;
+  /** Retry the deferred unique-name constraint; true when it is applied. */
+  finalizePlayerNames(): Promise<boolean>;
+  listPlayerIdentities(playerId: string): Promise<PlayerIdentity[]>;
+  createPlayerIdentity(input: {
+    playerId: string;
+    identityType: 'otb' | 'alias';
+    name: string;
+  }): Promise<PlayerIdentity>;
+  deletePlayerIdentity(id: string): Promise<void>;
+
+  /** The two sides of a game with their player/identity links. */
+  gameParticipants(gameId: string): Promise<GameParticipant[]>;
+  /** Assign, reassign or clear the player of one side. */
+  setGameParticipant(
+    gameId: string,
+    color: 'white' | 'black',
+    playerId: string | null,
+    identityId?: string | null,
+  ): Promise<GameParticipant>;
+  /** Explicitly rename the original PGN name of one side. */
+  renameGameParticipant(
+    gameId: string,
+    color: 'white' | 'black',
+    name: string,
+  ): Promise<GameParticipant>;
+  /** Participants without a player, newest games first. */
+  unassignedParticipants(limit?: number, offset?: number): Promise<GameParticipant[]>;
 
   listSystemCollections(): Promise<SystemCollection[]>;
   renameSystemCollection(id: string, name: string): Promise<SystemCollection>;
@@ -996,6 +1078,32 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
     },
     deletePlayer: (id, mode = 'keep_games') =>
       inv<void>('db_player_delete', { id, mode }),
+    mergePlayers: (sourceId, targetId) =>
+      inv<PlayerMergeResult>('db_player_merge', { sourceId, targetId }),
+    playerDuplicates: () => inv<DuplicatePlayerName[]>('db_player_duplicates'),
+    finalizePlayerNames: () => inv<boolean>('db_player_finalize_names'),
+    listPlayerIdentities: playerId =>
+      inv<PlayerIdentity[]>('db_player_identity_list', { playerId }),
+    createPlayerIdentity: input =>
+      inv<PlayerIdentity>('db_player_identity_create', { input }),
+    deletePlayerIdentity: id => inv<void>('db_player_identity_delete', { id }),
+
+    gameParticipants: gameId =>
+      inv<GameParticipant[]>('db_game_participants', { gameId }),
+    setGameParticipant: (gameId, color, playerId, identityId = null) =>
+      inv<GameParticipant>('db_game_participant_set', {
+        gameId,
+        color,
+        playerId,
+        identityId,
+      }),
+    renameGameParticipant: (gameId, color, name) =>
+      inv<GameParticipant>('db_game_participant_name', { gameId, color, name }),
+    unassignedParticipants: (limit, offset) =>
+      inv<GameParticipant[]>('db_game_participants_unassigned', {
+        limit: limit ?? null,
+        offset: offset ?? null,
+      }),
 
     createGameFolder: (name, parentId = null, classification = null, providerId = null) =>
       inv<GameCollection>('db_game_folder_create', {
