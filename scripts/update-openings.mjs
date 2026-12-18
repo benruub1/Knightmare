@@ -61,7 +61,11 @@ const fetchText = async url => {
   return response.text();
 };
 
-const upToDate = async path => existsSync(path) && (await readFile(path, 'utf8'));
+// Git may check files out with CRLF on Windows; the dataset itself is LF.
+const normalize = text => text.replace(/\r\n/g, '\n');
+
+const upToDate = async path =>
+  existsSync(path) && normalize(await readFile(path, 'utf8'));
 
 const revision = (await (async () => {
   try {
@@ -78,14 +82,14 @@ for (const file of FILES) {
   const path = `${DIR}/${file}.tsv`;
   const text = await fetchText(`${RAW}/${file}.tsv`);
   total += validate(text, file);
-  if ((await upToDate(path)) !== text) {
+  if ((await upToDate(path)) !== normalize(text)) {
     await writeFile(path, text);
     changed = true;
   }
 }
 const revisionPath = `${DIR}/REVISION`;
 const revisionText = `${revision}\n`;
-if ((await upToDate(revisionPath)) !== revisionText) {
+if ((await upToDate(revisionPath)) !== normalize(revisionText)) {
   await writeFile(revisionPath, revisionText);
   changed = true;
 }

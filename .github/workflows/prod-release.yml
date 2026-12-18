@@ -146,6 +146,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add assets/openings
+          # Line-ending normalization can leave nothing staged even when the
+          # download reported a change; never fail the release for that.
+          if git diff --cached --quiet; then
+            echo "Opening dataset already up to date; nothing to commit."
+            exit 0
+          fi
           git commit -m "chore(openings): update the Lichess opening dataset"
           git push origin HEAD:main
 
