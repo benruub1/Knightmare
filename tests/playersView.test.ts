@@ -970,17 +970,47 @@ test('playersView: merging two players calls the transactional merge', async () 
   );
   await settle();
   const dialog = win.document.querySelector<HTMLElement>('.player-merge-dialog')!;
-  const select = dialog.querySelector<HTMLSelectElement>('select')!;
+  const input = dialog.querySelector<HTMLInputElement>('[data-field="merge-target"]')!;
+  const list = dialog.querySelector<HTMLDataListElement>('datalist')!;
   assert.deepEqual(
-    [...select.options].map(option => option.textContent),
+    [...list.options].map(option => option.value),
     ['Bob'],
-    'only the other players are merge targets',
+    'only the other players are suggested',
   );
-  select.value = 'p2';
+
+  // A name that does not exist is refused: the target must be a real player.
+  input.value = 'Nobody';
+  [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent === 'Merge')!
+    .click();
+  await settle();
+  assert.match(dialog.querySelector('.cm-error')!.textContent!, /No player named 'Nobody'/);
+  assert.deepEqual(backend.called('db_player_merge'), []);
+
+  input.value = 'bob';
   [...dialog.querySelectorAll<HTMLButtonElement>('button')]
     .find(button => button.textContent === 'Merge')!
     .click();
   await settle();
   assert.deepEqual(backend.called('db_player_merge'), [{ sourceId: 'p1', targetId: 'p2' }]);
+  h.root.remove();
+});
+
+test('playersView: the profile page has no merge button, only the context menu', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Alice'), player('p2', 'Bob')];
+  backend.statistics.set('p1', stats());
+  const h = await harness(backend);
+  click(h.listEl.querySelector('.players__item-button')!);
+  await settle();
+  assert.equal(h.profileEl.hidden, false);
+  assert.equal(h.root.querySelector('.players__merge'), null);
+  const menu = openPlayerContextMenu(h, 'p1');
+  assert.ok(
+    [...menu.querySelectorAll('.cm-context-menu__item')].some(item =>
+      item.textContent?.includes('Merge'),
+    ),
+    'the context menu keeps Merge into…',
+  );
   h.root.remove();
 });
