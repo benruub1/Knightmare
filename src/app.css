@@ -2686,6 +2686,12 @@ index {
   line-height: 1.35;
 }
 
+.cm-error {
+  margin: 0.5rem 0 0;
+  color: #e66666;
+  font-size: 0.8rem;
+}
+
 .cm-actions {
   display: flex;
   justify-content: flex-end;

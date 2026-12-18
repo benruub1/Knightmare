@@ -128,7 +128,6 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
   const nameEl = root.querySelector<HTMLElement>('.players__name')!;
   const editBtn = root.querySelector<HTMLButtonElement>('.players__edit')!;
   const updateBtn = root.querySelector<HTMLButtonElement>('.players__update')!;
-  const mergeBtn = root.querySelector<HTMLButtonElement>('.players__merge')!;
   const duplicatesEl = root.querySelector<HTMLElement>('.players__duplicates')!;
   const syncStatusEl = root.querySelector<HTMLElement>('.players__sync-status')!;
   const statsEl = root.querySelector<HTMLElement>('.players__stats')!;
@@ -554,11 +553,20 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     const field = document.createElement('label');
     field.className = 'cm-field';
     field.textContent = 'Merge into';
-    const select = document.createElement('select');
-    select.className = 'cm-input';
-    select.dataset.field = 'merge-target';
+    // Typeable, with the existing players as suggestions: the target must be
+    // a real player in the list, never a new name.
+    const input = document.createElement('input');
+    input.className = 'cm-input';
+    input.type = 'text';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.placeholder = 'Player name';
+    input.dataset.field = 'merge-target';
+    const list = document.createElement('datalist');
+    list.id = `player-merge-targets-${Date.now()}`;
+    input.setAttribute('list', list.id);
     const errorEl = document.createElement('p');
-    errorEl.className = 'cm-error';
+    errorEl.className = 'cm-error player-merge-dialog__error';
     errorEl.hidden = true;
     const actions = document.createElement('div');
     actions.className = 'cm-actions';
@@ -571,8 +579,8 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     confirm.className = 'cm-btn cm-btn--primary';
     confirm.textContent = 'Merge';
     actions.append(cancel, confirm);
-    field.append(select);
-    panel.append(title, text, field, errorEl, actions);
+    field.append(input);
+    panel.append(title, text, field, list, errorEl, actions);
 
     const done = (): void => {
       document.removeEventListener('keydown', onKey, true);
@@ -587,44 +595,65 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     document.addEventListener('keydown', onKey, true);
     cancel.addEventListener('click', done);
 
+    const normalize = (value: string): string =>
+      value.trim().replace(/\s+/g, ' ').toLowerCase();
+
     try {
       const all = await api.queryPlayers({ limit: 500 });
       for (const candidate of all.items) {
         if (candidate.id === player.id) continue;
         const option = document.createElement('option');
-        option.value = candidate.id;
-        option.textContent = candidate.name;
-        select.append(option);
-      }
-      if (!select.options.length) {
-        select.disabled = true;
-        confirm.disabled = true;
+        option.value = candidate.name;
+        list.append(option);
       }
     } catch (e) {
       errorEl.textContent = e instanceof Error ? e.message : String(e);
       errorEl.hidden = false;
     }
 
-    confirm.addEventListener('click', () => {
-      const targetId = select.value;
-      if (!targetId) return;
+    const resolveTarget = async (typed: string): Promise<string> => {
+      const wanted = normalize(typed);
+      if (!wanted) throw new Error('Enter the name of the player to merge into.');
+      const found = await api.queryPlayers({ search: typed.trim(), limit: 50 });
+      const exact = found.items.filter(candidate => normalize(candidate.name) === wanted);
+      if (exact.length === 0) {
+        throw new Error(`No player named '${typed.trim()}' exists. Merge into an existing player.`);
+      }
+      if (exact.length > 1) {
+        throw new Error(`Several players are named '${typed.trim()}'. Rename them first.`);
+      }
+      if (exact[0]!.id === player.id) throw new Error('A player cannot be merged into itself.');
+      return exact[0]!.id;
+    };
+
+    const submit = (): void => {
+      errorEl.hidden = true;
       confirm.disabled = true;
-      void api
-        .mergePlayers(player.id, targetId)
-        .then(async () => {
-          done();
-          if (selected?.id === player.id) closeProfile();
-          await loadList(false);
-          await refreshDuplicates();
-          opts.onChange?.();
-          statusEl.textContent = `Merged ${player.name}.`;
-        })
+      void resolveTarget(input.value)
+        .then(targetId =>
+          api.mergePlayers(player.id, targetId).then(async () => {
+            done();
+            if (selected?.id === player.id) closeProfile();
+            await loadList(false);
+            await refreshDuplicates();
+            opts.onChange?.();
+            statusEl.textContent = `Merged ${player.name}.`;
+          }),
+        )
         .catch((e: unknown) => {
           errorEl.textContent = e instanceof Error ? e.message : String(e);
           errorEl.hidden = false;
           confirm.disabled = false;
         });
+    };
+    confirm.addEventListener('click', submit);
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        submit();
+      }
     });
+    input.focus();
   };
 
   /** Legacy duplicate normalized names must be resolved by the user before the
@@ -873,9 +902,6 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     if (selected) void openEditPlayer(selected);
   });
   backBtn.addEventListener('click', closeProfile);
-  mergeBtn.addEventListener('click', () => {
-    if (selected) void openMergePlayer(selected);
-  });
 
   void loadList(false);
 
