@@ -86,7 +86,13 @@ import { initExplorerView, type ExplorerView } from './explorerView';
 import { initStudiesView, type StudiesView } from './studiesView';
 import { initStudyEditor, studyTreePgn, type StudyEditor } from './studyEditor';
 import { NEW_STUDY, chooseStudyDialog, studyFormDialog } from './studyForm';
-import { library, openSavedPosition, type ExplorerMove, type Position } from './libraryDb';
+import {
+  library,
+  loadAllPlayers,
+  openSavedPosition,
+  type ExplorerMove,
+  type Position,
+} from './libraryDb';
 import { initGamesView } from './gamesView';
 import { initLibraryView } from './libraryView';
 import { renderMoveList } from './movelist';
@@ -180,7 +186,6 @@ const studyBarEl = document.querySelector<HTMLElement>('.study-bar')!;
 const saveBtn = document.querySelector<HTMLButtonElement>('.save-position')!;
 const newGameBtn = document.querySelector<HTMLButtonElement>('.analyse__new-game')!;
 const closeAppBtn = document.querySelector<HTMLButtonElement>('.close-app-link')!;
-const libraryTabsEl = document.querySelector<HTMLElement>('.library-tabs')!;
 const pgnFileEl = document.querySelector<HTMLInputElement>('.nav-pgn-file')!;
 const settingsEl = document.querySelector<HTMLElement>('.settings')!;
 
@@ -1686,7 +1691,6 @@ const hideAllViews = (): void => {
   playersEl.hidden = true;
   studiesEl.hidden = true;
   settingsEl.hidden = true;
-  libraryTabsEl.hidden = true;
 };
 
 const openLayoutEditor = (pageId: string): void => {
@@ -2255,14 +2259,12 @@ const showView = async (view: string, keepStudy = false, pageId?: string): Promi
   if (!inAnalysis && !keepStudy && studyEditor?.currentStudy()) {
     if (!(await leaveStudy(true))) return;
   }
-  const inLibraryGroup = inLibrary || inGames || inStudies;
   analysisEl.hidden = !inAnalysis;
   libraryEl.hidden = !inLibrary;
   gamesEl.hidden = !inGames;
   playersEl.hidden = !inPlayers;
   studiesEl.hidden = !inStudies;
   settingsEl.hidden = !inSettings;
-  libraryTabsEl.hidden = !inLibraryGroup;
   document.title = inSettings
     ? 'Settings • Knightmare'
     : inStudies
@@ -2356,8 +2358,8 @@ const playersView = initPlayersView(playersEl, {
     // The standalone manager needs the player list for its "add account"
     // form; the embedded panel is scoped to the open player.
     listPlayers: async () => {
-      const result = await library.queryPlayers({ limit: 500, offset: 0 });
-      return result.items.map(player => ({ id: player.id, name: player.name }));
+      const result = await loadAllPlayers(library);
+      return result.map(player => ({ id: player.id, name: player.name }));
     },
     onChange: () => {
       void playersView.refresh();
@@ -2680,8 +2682,8 @@ const saveGameFromTree = async (): Promise<void> => {
     return Number.isFinite(value) && value >= 1 && value <= 4000 ? value : null;
   };
   const tree = await library.libraryTree();
-  const [{ items: knownPlayers }, knownEvents] = await Promise.all([
-    library.queryPlayers({ limit: 500 }),
+  const [knownPlayers, knownEvents] = await Promise.all([
+    loadAllPlayers(library),
     library.listGameEvents(),
   ]);
   const values = await gameFormDialog(

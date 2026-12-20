@@ -12,6 +12,7 @@ import {
   fenOnlyPgn,
   gamesFromPgn,
   importPgnFile,
+  loadAllPlayers,
   openSavedPosition,
   validateFen,
   type GameInput,
@@ -361,4 +362,30 @@ test('parsePgnGames passes through a non-standard starting FEN', () => {
   const { games, failed } = gamesFromPgn(setup);
   assert.equal(failed.length, 0);
   assert.ok(games[0].pgn.includes('[FEN'));
+});
+
+test('loadAllPlayers pages through more than a thousand players', async () => {
+  const all = Array.from({ length: 1201 }, (_, index) => ({
+    id: `p-${index}`,
+    name: `Player ${String(index).padStart(4, '0')}`,
+  }));
+  const offsets: number[] = [];
+  const api = {
+    queryPlayers: async (input: { limit?: number; offset?: number } = {}) => {
+      const limit = input.limit ?? 50;
+      const offset = input.offset ?? 0;
+      offsets.push(offset);
+      return {
+        items: all.slice(offset, offset + limit) as never,
+        total: all.length,
+        limit,
+        offset,
+      };
+    },
+  };
+  const loaded = await loadAllPlayers(api);
+  assert.equal(loaded.length, 1201);
+  assert.equal(new Set(loaded.map(player => player.id)).size, 1201);
+  assert.deepEqual(offsets, [0, 500, 1000], 'each page continues where the previous ended');
+  assert.equal(loaded.at(-1)?.name, 'Player 1200');
 });

@@ -1839,6 +1839,7 @@ mod tests {
                 black_name: Some("Opponent".into()),
                 owner_side: Some("white".into()),
                 played_at: Some(start + index as i64),
+                variant: None,
             })
             .collect()
     }
@@ -2321,6 +2322,7 @@ mod tests {
                     black_name: Some("opponent".into()),
                     owner_side: Some("white".into()),
                     played_at: Some(month.start_epoch() + index as i64 * 60),
+                    variant: None,
                 })
             })
             .collect()
@@ -2493,6 +2495,7 @@ mod tests {
             black_name: Some("opponent".into()),
             owner_side: Some("white".into()),
             played_at: Some(newest.start_epoch() + 3_600),
+            variant: None,
         });
 
         let options = ArchiveOptions {

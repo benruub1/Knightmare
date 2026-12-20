@@ -174,6 +174,8 @@ export interface OnlineGameInput {
   ownerSide?: 'white' | 'black' | null;
   /** Epoch seconds the game was played. */
   playedAt?: number | null;
+  /** Provider-reported variant key hint (backend validates it). */
+  variant?: string | null;
 }
 
 export interface OnlineGameImportInput {

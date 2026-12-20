@@ -145,6 +145,12 @@ export interface GameCollection {
   modifiedAt: number;
 }
 
+export interface TimeControlStage {
+  moves: number | null;
+  baseSeconds: number;
+  incrementSeconds: number;
+}
+
 export interface Game {
   id: string;
   collectionId: string | null;
@@ -164,6 +170,24 @@ export interface Game {
   opening: string | null;
   /** Half-moves played when the opening was identified, if any. */
   openingPly: number | null;
+  /** Mainline half-moves played; null = not extracted / no countable movetext. */
+  plyCount: number | null;
+  /** Derived `(plyCount + 1) / 2` — move-pairs played from the start. */
+  moveCount: number | null;
+  /** Shared-extractor version that last processed this row (0 = legacy). */
+  metadataExtractedVersion: number;
+  /** First extraction problem for this row, if any. */
+  metadataExtractionError: string | null;
+  /** Trimmed original TimeControl header value. */
+  timeControlRaw: string | null;
+  /** Structured stages (empty for `-`/`?`/missing/malformed). */
+  timeControl: TimeControlStage[];
+  /** First stage base seconds. */
+  timeControlBaseSeconds: number | null;
+  /** First stage increment seconds. */
+  timeControlIncrementSeconds: number | null;
+  /** Canonical category; null only on rows not yet processed (legacy). */
+  timeControlCategory: string | null;
   /** Optional game-level comment (not a move annotation). */
   comments: string | null;
   pgn: string;
@@ -236,6 +260,16 @@ export interface GameQueryRow {
   externalGameId?: string | null;
   classification: 'otb' | 'online';
   provider: string | null;
+  timeControlRaw?: string | null;
+  timeControlBaseSeconds?: number | null;
+  timeControlIncrementSeconds?: number | null;
+  timeControlCategory?: string | null;
+  plyCount?: number | null;
+  moveCount?: number | null;
+  whiteElo?: number | null;
+  blackElo?: number | null;
+  sourceKind?: string | null;
+  sourceLabel?: string | null;
 }
 
 /** One imported PGN filename and how many games use it. */
@@ -324,6 +358,34 @@ export interface GameQueryResult {
  * - `sort`: date|white|black|result (default date), `direction` asc|desc
  *   (default desc); NULL keys sort last, id breaks ties.
  */
+export interface ColumnFilter {
+  column: string;
+  value: string;
+}
+
+/** One advanced filter condition (field/operator/value, see db_filter_schema). */
+export interface AdvancedCondition {
+  field: string;
+  operator: string;
+  value?: unknown;
+}
+
+/** AND-group of advanced conditions (group-shaped for future OR support). */
+export interface AdvancedFilterGroup {
+  logic?: 'and' | 'or';
+  conditions: AdvancedCondition[];
+}
+
+/** One filterable field as defined by the backend (`db_filter_schema`). */
+export interface FilterFieldDef {
+  id: string;
+  label: string;
+  dataType: 'text' | 'number' | 'date' | 'select' | 'entity';
+  operators: string[];
+  options: string[];
+  autocomplete: string | null;
+}
+
 export interface GameQuery {
   search?: string | null;
   playerId?: string | null;
@@ -354,7 +416,12 @@ export interface GameQuery {
   onlineAccountIds?: string[] | null;
   onlineAccountKey?: string | null;
   onlineAccountKeys?: string[] | null;
-  sort?: 'date' | 'white' | 'black' | 'result';
+  plyMin?: number | null;
+  plyMax?: number | null;
+  timeCategory?: string | null;
+  columnFilters?: ColumnFilter[] | null;
+  advanced?: AdvancedFilterGroup | null;
+  sort?: 'date' | 'white' | 'black' | 'result' | 'ply';
   direction?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
@@ -662,12 +729,6 @@ export function fenOnlyPgn(fen: string): string {
  * unknown headers, comments, NAGs, variations, shapes — round-trips into
  * the stored pgn text. Games that fail to parse are reported per index.
  */
-function parseElo(value: string | undefined): number | null {
-  if (!value) return null;
-  const rating = Number.parseInt(value.trim(), 10);
-  return Number.isFinite(rating) && rating >= 1 && rating <= 4000 ? rating : null;
-}
-
 function splitPgnGames(pgn: string): {
   games: GameInput[];
   failed: ImportFailure[];
@@ -685,8 +746,9 @@ function splitPgnGames(pgn: string): {
     games.push({
       whiteName: headers.get('White') ?? null,
       blackName: headers.get('Black') ?? null,
-      whiteElo: parseElo(headers.get('WhiteElo')),
-      blackElo: parseElo(headers.get('BlackElo')),
+      // Ratings are deliberately not pre-parsed here: the backend shared
+      // extractor (`game_metadata::parse_elo`, strict whole-value parsing)
+      // is the single authority on every ingestion path.
       result: headers.get('Result') ?? null,
       date: headers.get('Date') ?? null,
       event: headers.get('Event') ?? null,
@@ -825,6 +887,51 @@ export function openSavedPosition(
 }
 
 // ----------------------------------------------------------------- commands
+
+export interface MetadataBackfillFieldReport {
+  field: string;
+  populated: number;
+  changed: number;
+  preserved: number;
+  undeterminable: number;
+}
+
+export interface MetadataBackfillExample {
+  gameId: string;
+  field: string;
+  existing: string | null;
+  proposed: string | null;
+}
+
+export interface MetadataBackfillDryRunReport {
+  totalGames: number;
+  eligibleGames: number;
+  alreadyCurrentGames: number;
+  extractableGames: number;
+  gamesWithNoncriticalErrors: number;
+  gamesWithCriticalFailures: number;
+  unsupportedVariantGames: number;
+  fieldReports: MetadataBackfillFieldReport[];
+  protectedUserValues: number;
+  recordsWithDisagreements: number;
+  recordsWouldReceiveNull: number;
+  recordsWithExtractionErrors: number;
+  examples: MetadataBackfillExample[];
+}
+
+export interface MetadataBackfillRunReport {
+  backupPath: string;
+  schemaVersion: number;
+  totalGames: number;
+  eligibleGames: number;
+  processed: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  unsupportedVariantGames: number;
+  failed: number;
+  errors: Array<{ gameId: string; error: string }>;
+}
 
 export interface LibraryApi {
   info(): Promise<DbInfo>;
@@ -978,6 +1085,18 @@ export interface LibraryApi {
   ): Promise<number>;
   /** All ids matching a game query, ignoring pagination. */
   queryGameIds(input?: GameQuery): Promise<string[]>;
+  /** Allowlisted advanced-filter fields/operators (single backend source). */
+  filterSchema(): Promise<FilterFieldDef[]>;
+  /** Distinct displayed values for one column (filter-row suggestions). */
+  columnValues(input: {
+    column: string;
+    search?: string | null;
+    query?: GameQuery;
+  }): Promise<string[]>;
+  /** Stage 7 Phase B dry run: proposed metadata backfill changes, no writes. */
+  metadataBackfillDryRun(): Promise<MetadataBackfillDryRunReport>;
+  /** Stage 7 Phase C production backfill (explicit only; backs up first). */
+  metadataBackfillRun(): Promise<MetadataBackfillRunReport>;
   importGames(
     collectionId: string | null,
     games: GameInput[],
@@ -1039,6 +1158,29 @@ export interface LibraryApi {
   attachTag(target: { tagId: string; positionId?: string | null; studyId?: string | null }): Promise<void>;
   detachTag(target: { tagId: string; positionId?: string | null; studyId?: string | null }): Promise<void>;
   listTagsFor(target: { positionId?: string | null; studyId?: string | null }): Promise<Tag[]>;
+}
+
+/** Every player matching `search`, paged until the backend total is reached.
+ *  The backend searches before paginating, so this is complete for any library
+ *  size; the offset counts fetched rows so no page is skipped or repeated. */
+export async function loadAllPlayers(
+  api: Pick<LibraryApi, 'queryPlayers'>,
+  search?: string | null,
+  pageSize = 500,
+): Promise<PlayerWithStats[]> {
+  const items: PlayerWithStats[] = [];
+  const seen = new Set<string>();
+  let offset = 0;
+  for (;;) {
+    const page = await api.queryPlayers({ search: search ?? null, limit: pageSize, offset });
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push(item);
+    }
+    offset += page.items.length;
+    if (page.items.length === 0 || offset >= page.total) return items;
+  }
 }
 
 export function createLibraryApi(inv: Invoke): LibraryApi {
@@ -1224,6 +1366,11 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
           onlineAccountIds: input.onlineAccountIds ?? null,
           onlineAccountKey: input.onlineAccountKey ?? null,
           onlineAccountKeys: input.onlineAccountKeys ?? null,
+          plyMin: input.plyMin ?? null,
+          plyMax: input.plyMax ?? null,
+          timeCategory: input.timeCategory ?? null,
+          columnFilters: input.columnFilters ?? [],
+          advanced: input.advanced ?? null,
           sort: input.sort ?? 'date',
           direction: input.direction ?? 'desc',
           limit: input.limit ?? 50,
@@ -1260,6 +1407,11 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
           onlineAccountIds: input.onlineAccountIds ?? null,
           onlineAccountKey: input.onlineAccountKey ?? null,
           onlineAccountKeys: input.onlineAccountKeys ?? null,
+          plyMin: input.plyMin ?? null,
+          plyMax: input.plyMax ?? null,
+          timeCategory: input.timeCategory ?? null,
+          columnFilters: input.columnFilters ?? [],
+          advanced: input.advanced ?? null,
           sort: input.sort ?? 'date',
           direction: input.direction ?? 'desc',
           limit: 500,
@@ -1351,12 +1503,21 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
           onlineAccountIds: input.onlineAccountIds ?? null,
           onlineAccountKey: input.onlineAccountKey ?? null,
           onlineAccountKeys: input.onlineAccountKeys ?? null,
+          plyMin: input.plyMin ?? null,
+          plyMax: input.plyMax ?? null,
+          timeCategory: input.timeCategory ?? null,
+          columnFilters: input.columnFilters ?? [],
+          advanced: input.advanced ?? null,
           sort: input.sort ?? 'date',
           direction: input.direction ?? 'desc',
           limit: input.limit ?? null,
           offset: input.offset ?? null,
         },
       }),
+    columnValues: input => inv<string[]>('db_game_column_values', { input }),
+    filterSchema: () => inv<FilterFieldDef[]>('db_filter_schema'),
+    metadataBackfillDryRun: () => inv<MetadataBackfillDryRunReport>('db_metadata_backfill_dry_run'),
+    metadataBackfillRun: () => inv<MetadataBackfillRunReport>('db_metadata_backfill_run'),
     importGames: (collectionId, games, options = {}) =>
       inv<ImportReport>('db_game_import', {
         collectionId,

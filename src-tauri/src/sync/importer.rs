@@ -673,6 +673,7 @@ mod tests {
                 black_name: Some("vernon".into()),
                 owner_side: Some("white".into()),
                 played_at: Some(1_183_957_872),
+                variant: None,
             }],
             FetchedArchive {
                 month: "2007-07".into(),

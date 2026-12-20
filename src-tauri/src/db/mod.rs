@@ -45,6 +45,7 @@
 // cannot be opened or migrated leaves the app running: the state records
 // the error and every command fails with it instead of panicking.
 
+mod advanced_filter;
 mod analysis_datasets;
 mod collections;
 mod engine_profiles;
@@ -52,6 +53,7 @@ mod engines;
 mod explorer;
 pub(crate) mod folder_ops;
 mod folders;
+pub(crate) mod game_metadata;
 pub(crate) mod game_sources;
 mod library_tree;
 mod migrate;
@@ -1177,6 +1179,40 @@ pub fn db_game_query_ids(state: DbHandle, input: GameQueryInput) -> Result<Vec<S
 /// Transactional batch import for PGN: per-game savepoints inside one batch
 /// transaction, with player discovery, content-hash duplicate detection,
 /// and a structured report (see `collections::import_games`).
+/// Stage 7 Phase B: report what a metadata backfill would change for
+/// records below the current extraction version. Performs no writes.
+#[tauri::command]
+pub fn db_metadata_backfill_dry_run(
+    state: DbHandle,
+) -> Result<MetadataBackfillDryRunReport, String> {
+    state.with(|conn| game_metadata::metadata_backfill_dry_run(conn))
+}
+
+/// Stage 7 Phase C: production metadata backfill. Explicit invocation
+/// only — verifies a backup first, then updates eligible records in
+/// bounded batches with per-record transactions. Never automatic.
+#[tauri::command]
+pub fn db_metadata_backfill_run(state: DbHandle) -> Result<MetadataBackfillRunReport, String> {
+    state.with(|conn| game_metadata::metadata_backfill_run(conn, &state.path, 100))
+}
+
+/// Distinct displayed values for one library column (filter-row
+/// autocomplete), honouring the current library filters.
+#[tauri::command]
+pub fn db_game_column_values(
+    state: DbHandle,
+    input: GameColumnValuesInput,
+) -> Result<Vec<String>, String> {
+    state.with(|conn| collections::column_values(conn, &input))
+}
+
+/// The allowlisted advanced-filter fields, their operators, options and
+/// autocomplete sources. The UI renders from this single source.
+#[tauri::command]
+pub fn db_filter_schema() -> Result<Vec<FilterFieldDef>, String> {
+    Ok(advanced_filter::schema())
+}
+
 #[tauri::command]
 pub fn db_game_import(
     state: DbHandle,
@@ -3273,6 +3309,142 @@ mod tests {
     }
 
     #[test]
+    fn v22_database_migrates_to_v23_with_time_categories() {
+        let path = temp_path("v22-to-v23");
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, &migrate::MIGRATIONS[..22]).expect("v22");
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification, ply_count, \
+                 metadata_extracted_version, time_control_raw, time_control_base_seconds, \
+                 time_control_increment_seconds, created_at, modified_at) \
+                 VALUES ('g-legacy', '[TimeControl \"300+3\"]\n\n1. e4 1-0', \
+                 'provider-system-otb', 'otb', 1, 2, '300+3', 300, 3, 1, 1)",
+                [],
+            )
+            .expect("legacy game");
+        }
+        {
+            let conn = Connection::open(&path).expect("reopen");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, migrate::MIGRATIONS).expect("v23");
+            let (category, raw, base, version): (Option<String>, Option<String>, Option<i64>, i64) = conn
+                .query_row(
+                    "SELECT time_control_category, time_control_raw, time_control_base_seconds, metadata_extracted_version FROM games WHERE id = 'g-legacy'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(category, None, "legacy rows start unclassified");
+            assert_eq!(raw.as_deref(), Some("300+3"), "Stage 4 data preserved");
+            assert_eq!(base, Some(300));
+            assert_eq!(version, 2);
+            let report = super::game_metadata::backfill_metadata(&conn).expect("backfill");
+            assert_eq!((report.processed, report.updated, report.failed), (1, 1, 0));
+            let category: Option<String> = conn
+                .query_row("SELECT time_control_category FROM games WHERE id = 'g-legacy'", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(category.as_deref(), Some("blitz"));
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn v21_database_migrates_to_v22_with_time_controls() {
+        let path = temp_path("v21-to-v22");
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, &migrate::MIGRATIONS[..21]).expect("v21");
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification, ply_count, metadata_extracted_version, created_at, modified_at)
+                 VALUES ('g-legacy', '[TimeControl \"300+3\"]\n\n1. e4 1-0', 'provider-system-otb', 'otb', 1, 1, 1, 1)",
+                [],
+            )
+            .expect("legacy game");
+        }
+        {
+            let conn = Connection::open(&path).expect("reopen");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, migrate::MIGRATIONS).expect("v22");
+            let (raw, base, version): (Option<String>, Option<i64>, i64) = conn
+                .query_row(
+                    "SELECT time_control_raw, time_control_base_seconds, metadata_extracted_version FROM games WHERE id = 'g-legacy'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(raw, None);
+            assert_eq!(base, None);
+            assert_eq!(version, 1, "v21-processed rows stay identifiable for v22 backfill");
+            let report = super::game_metadata::backfill_metadata(&conn).expect("backfill");
+            assert_eq!((report.processed, report.updated, report.failed), (1, 1, 0));
+            let (raw, base, inc, version): (Option<String>, Option<i64>, Option<i64>, i64) = conn
+                .query_row(
+                    "SELECT time_control_raw, time_control_base_seconds, time_control_increment_seconds, metadata_extracted_version FROM games WHERE id = 'g-legacy'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(raw.as_deref(), Some("300+3"));
+            assert_eq!(base, Some(300));
+            assert_eq!(inc, Some(3));
+            assert_eq!(version, 3);
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn v20_database_migrates_to_v21_with_ply_tracking() {
+        let path = temp_path("v20-to-v21");
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, &migrate::MIGRATIONS[..20]).expect("v20");
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification, created_at, modified_at)
+                 VALUES ('g-legacy', '1. e4 1-0', 'provider-system-otb', 'otb', 1, 1)",
+                [],
+            )
+            .expect("legacy game");
+        }
+        {
+            let conn = Connection::open(&path).expect("reopen");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, migrate::MIGRATIONS).expect("v21");
+            let (ply, version): (Option<i64>, i64) = conn
+                .query_row(
+                    "SELECT ply_count, metadata_extracted_version FROM games WHERE id = 'g-legacy'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(ply, None, "legacy rows start unextracted");
+            assert_eq!(version, 0);
+            // The Stage 2 backfill pass fills it idempotently.
+            let report = super::game_metadata::backfill_ply_counts(&conn).expect("backfill");
+            assert_eq!((report.processed, report.updated, report.failed), (1, 1, 0));
+            let ply: Option<i64> = conn
+                .query_row("SELECT ply_count FROM games WHERE id = 'g-legacy'", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(ply, Some(1));
+            let again = super::game_metadata::backfill_ply_counts(&conn).expect("backfill again");
+            assert_eq!(again.processed, 0);
+        }
+        cleanup(&path);
+    }
+
+    #[test]
     fn v13_database_migrates_to_v14_with_nullable_ratings_and_comments() {
         let path = temp_path("v13-to-v14");
         cleanup(&path);
@@ -3319,7 +3491,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                20
+                23
             );
         }
         cleanup(&path);
@@ -3349,7 +3521,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                20
+                23
             );
             // v17 adds the opening half-move; legacy games simply have none.
             let opening_ply: Option<i64> = conn
@@ -3424,7 +3596,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                20
+                23
             );
 
             // Every game has exactly its two sides, with the legacy names and ids.

@@ -2686,6 +2686,43 @@ index {
   line-height: 1.35;
 }
 
+.player-merge-dialog__field {
+  position: relative;
+}
+
+.player-merge-dialog__suggestions {
+  position: absolute;
+  z-index: 12;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0.2rem;
+  list-style: none;
+  max-height: 14rem;
+  overflow-y: auto;
+  background: #161513;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.4);
+}
+
+.player-merge-dialog__suggestions[hidden] {
+  display: none;
+}
+
+.player-merge-dialog__suggestion {
+  padding: 0.25rem 0.4rem;
+  border-radius: 3px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.player-merge-dialog__suggestion:hover,
+.player-merge-dialog__suggestion.is-active {
+  background: #3d3a36;
+}
+
 .cm-error {
   margin: 0.5rem 0 0;
   color: #e66666;
@@ -3405,7 +3442,10 @@ index {
 }
 
 .games__select-all,
-.games__bulk button {
+.games__bulk button,
+.games__filter-button,
+.games__columns-button,
+.games__selection-bar > .cm-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3421,8 +3461,16 @@ index {
   cursor: pointer;
 }
 
+.games__filter-button,
+.games__columns-button {
+  padding: 0.25rem 0.55rem;
+}
+
 .games__select-all:hover,
-.games__bulk button:hover {
+.games__bulk button:hover,
+.games__filter-button:hover,
+.games__columns-button:hover,
+.games__selection-bar > .cm-btn:hover {
   background: #4d4a45;
 }
 
@@ -3768,6 +3816,7 @@ index {
 .games__browse-toolbar > input[type='text'] {
   box-sizing: border-box;
   min-width: 9em;
+  min-height: 1.9rem;
   flex: 1 1 9em;
   background: #161513;
   color: var(--c-font);
@@ -3790,6 +3839,7 @@ index {
   box-sizing: border-box;
   width: 100%;
   min-width: 9em;
+  min-height: 1.9rem;
   background: #161513;
   color: var(--c-font);
   border: 1px solid #3d3a36;
@@ -3840,6 +3890,8 @@ index {
 }
 
 .games__browse-toolbar > select {
+  box-sizing: border-box;
+  min-height: 1.9rem;
   background: #161513;
   color: var(--c-font);
   border: 1px solid #3d3a36;
@@ -3866,19 +3918,35 @@ index {
   accent-color: #4179ac;
 }
 
+.games__browse-toolbar .filter-dropdown__button,
+.games__advanced-button,
 .games__browse-clear {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 1.9rem;
+  padding: 0.3em 0.65em;
   background: #161513;
   color: var(--c-font);
   border: 1px solid #3d3a36;
   border-radius: 4px;
   font: inherit;
   font-size: 0.85rem;
-  padding: 0.4em 0.7em;
+  white-space: nowrap;
   cursor: pointer;
 }
 
+.games__browse-toolbar .filter-dropdown__button:hover,
+.games__advanced-button:hover,
 .games__browse-clear:hover {
   background: #3d3a36;
+  border-color: #5b5853;
+}
+
+.games__advanced-button.is-active {
+  color: #4da3ff;
+  border-color: #4da3ff;
 }
 
 .games__browse-error {
@@ -3937,7 +4005,466 @@ index {
   width: 18%;
 }
 
+.games__col-moves {
+  width: 5em;
+}
+
+.games__col-whiteElo,
+.games__col-blackElo {
+  width: 7em;
+}
+
+.games__col-timeControl {
+  width: 9em;
+}
+
+.games__col-category {
+  width: 8em;
+}
+
+.games__columns-button {
+  flex: none;
+}
+
+.games-columns-dialog {
+  min-width: 20rem;
+}
+
+.games-columns-dialog h4 {
+  margin: 0.55rem 0 0.25rem;
+  color: var(--c-font-dim);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.games-columns-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 0.7rem;
+}
+
+.games-columns-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: grab;
+}
+
+.games-columns-row.is-dragging {
+  opacity: 0.5;
+}
+
+.games-columns-row.is-drop-target {
+  border-color: #4da3ff;
+  background: rgb(77 163 255 / 0.12);
+}
+
+.games-columns-grip {
+  color: var(--c-font-dim);
+  cursor: grab;
+  user-select: none;
+}
+
+.games-columns-row label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 1;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.games-columns-move {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  padding: 0;
+  background: #161513;
+  color: var(--c-font);
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.games-columns-move:hover,
+.games-columns-move:focus-visible {
+  background: #3d3a36;
+}
+
+.games__col-sort {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.games__col-sort > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.games__col-arrow {
+  flex: none;
+  margin-left: auto;
+  color: #8a857e;
+  font-size: 0.65em;
+}
+
+.games__filter-button {
+  gap: 0.25rem;
+  margin-left: auto;
+  position: relative;
+}
+
+.games__filter-button.is-active {
+  color: #4da3ff;
+  border-color: #4da3ff;
+}
+
+/* Same counter treatment as the analysis library filter: a small primary
+   pill pinned to the funnel's top-right corner. */
+.games__filter-badge {
+  position: absolute;
+  top: -0.35rem;
+  right: -0.35rem;
+  min-width: 1.15em;
+  padding: 0 0.24em;
+  border-radius: 999px;
+  background: var(--c-primary);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1.2em;
+  text-align: center;
+}
+
+.games__filter-badge[hidden],
+.games__filter-done[hidden],
+.games__clear-column-filters[hidden] {
+  display: none;
+}
+
+.games__filter-cell {
+  position: relative;
+  padding: 0.2rem 0.3rem;
+}
+
+.games__filter-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.games__filter-suggestions {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0.2rem;
+  list-style: none;
+  max-height: 12rem;
+  overflow-y: auto;
+  background: #161513;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.4);
+}
+
+.games__filter-suggestions[hidden] {
+  display: none;
+}
+
+.games__filter-suggestion {
+  padding: 0.25rem 0.4rem;
+  border-radius: 3px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.games__filter-suggestion:hover {
+  background: #3d3a36;
+}
+
+.is-width-editing .games__browse-table {
+  position: relative;
+  z-index: 65;
+}
+
+.is-width-editing .games__browse-table th,
+.is-width-editing .games__browse-table td {
+  position: relative;
+}
+
+.is-width-editing .games__browse-row {
+  cursor: default;
+}
+
+.games__col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  width: 8px;
+  height: 100%;
+  border-right: 1px solid rgb(255 255 255 / 0.35);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.games__col-resize-handle:hover {
+  border-right-color: #4da3ff;
+  background: rgb(77 163 255 / 0.2);
+}
+
+/* Bridge the 2px row spacing so the separator reads as one continuous line
+   from the header to the last row. */
+.games__browse-row td .games__col-resize-handle {
+  top: -2px;
+  height: calc(100% + 4px);
+}
+
+.games-widths-guide {
+  position: fixed;
+  width: 2px;
+  background: #4da3ff;
+  z-index: 66;
+  pointer-events: none;
+}
+
+.games__col-arrow.is-active {
+  color: #4da3ff;
+}
+
+.games-columns-widths-btn {
+  margin-right: auto;
+}
+
+.is-width-editing .games__col-sort {
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+.games-widths-overlay {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgb(0 0 0 / 0.45);
+  z-index: 60;
+}
+
+.games-widths-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.6rem;
+  background: #1d1b19;
+  border-bottom: 1px solid #3d3a36;
+  z-index: 70;
+}
+
+.games-widths-title {
+  font-weight: 600;
+  margin-right: 0.4rem;
+}
+
+.games-widths-save {
+  margin-left: auto;
+}
+
+.advanced-filter-dialog {
+  min-width: min(46rem, 92vw);
+  max-height: 85vh;
+  overflow-y: auto;
+}
+
+.advanced-filter__basic {
+  margin-bottom: 0.6rem;
+  font-size: 0.85rem;
+}
+
+.advanced-filter__basic summary {
+  cursor: pointer;
+  color: var(--c-font-dim);
+}
+
+.advanced-filter__basic ul {
+  margin: 0.3rem 0 0;
+  padding-left: 1.2rem;
+}
+
+.advanced-filter__head,
+.advanced-filter__row {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1.2fr) minmax(8rem, 1fr) minmax(10rem, 1.4fr) auto;
+  gap: 0.4rem;
+  align-items: start;
+}
+
+.advanced-filter__head {
+  padding: 0.25rem 0;
+  border-bottom: 1px solid #3d3a36;
+  color: var(--c-font-dim);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.advanced-filter__rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.advanced-filter__row {
+  padding: 0.35rem 0;
+  border-bottom: 1px solid #2f2c29;
+}
+
+.advanced-filter__row .advanced-filter__error {
+  grid-column: 1 / -1;
+}
+
+.advanced-filter__value {
+  position: relative;
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.advanced-filter__value .advanced-filter__single,
+.advanced-filter__value .advanced-filter__entity,
+.advanced-filter__value .advanced-filter__list {
+  width: 100%;
+  min-width: 0;
+}
+
+.advanced-filter__value .advanced-filter__from,
+.advanced-filter__value .advanced-filter__to {
+  min-width: 0;
+  width: 50%;
+}
+
+.advanced-filter__suggestions {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0.2rem;
+  list-style: none;
+  max-height: 12rem;
+  overflow-y: auto;
+  background: #161513;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.4);
+}
+
+.advanced-filter__suggestions[hidden] {
+  display: none;
+}
+
+.advanced-filter__suggestion {
+  padding: 0.25rem 0.4rem;
+  border-radius: 3px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.advanced-filter__suggestion:hover {
+  background: #3d3a36;
+}
+
+.advanced-filter__remove {
+  padding: 0.2rem 0.45rem;
+  border: 1px solid #3d3a36;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-font);
+  cursor: pointer;
+}
+
+.advanced-filter__empty {
+  padding: 1rem 0;
+  color: var(--c-font-dim);
+  text-align: center;
+}
+
+.advanced-filter__empty p {
+  margin: 0 0 0.5rem;
+}
+
+.advanced-filter__preview {
+  min-height: 1.2em;
+  margin: 0.4rem 0 0;
+  color: var(--c-font-dim);
+  font-size: 0.85rem;
+}
+
+.advanced-filter__actions .cm-btn:first-child,
+.advanced-filter__actions .cm-btn:nth-child(2) {
+  margin-right: 0.25rem;
+}
+
+.advanced-filter__actions .cm-btn--primary {
+  margin-left: auto;
+}
+
+@media (max-width: 720px) {
+  .advanced-filter-dialog {
+    min-width: 0;
+    width: 92vw;
+  }
+
+  .advanced-filter__head {
+    display: none;
+  }
+
+  .advanced-filter__row {
+    grid-template-columns: 1fr;
+    padding: 0.5rem;
+    margin-bottom: 0.4rem;
+    border: 1px solid #3d3a36;
+    border-radius: 6px;
+  }
+}
+
 .games__browse-table th {
+  position: relative;
+  overflow: hidden;
   padding: 0.35rem 0.45rem;
   border-bottom: 1px solid #3d3a36;
   color: var(--c-font-dim);

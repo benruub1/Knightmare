@@ -10,8 +10,9 @@ use super::game_sources::{
 };
 use super::providers;
 use super::types::{
-    Game, GameCollection, GameInput, GameQueryInput, GameQueryResult, GameQueryRow,
-    GameSourceSummary, GameUpdateInput, ImportFailure, ImportReport,
+    ColumnFilter, Game, GameCollection, GameColumnValuesInput, GameInput, GameQueryInput,
+    GameQueryResult, GameQueryRow, GameSourceSummary, GameUpdateInput, ImportFailure,
+    ImportReport,
 };
 use super::{escape_like, normalize_name, now_ms, validate_fen_structure, RESULT_VALUES};
 
@@ -22,7 +23,10 @@ const GAME_COLS: &str = "id, collection_id, white_id, black_id, white_name, blac
   white_elo, black_elo, result, date, event, site, round, eco, opening, comments, pgn,
   content_hash, imported_at, source,
   source_platform, external_game_id, imported_via_account_id, created_at, modified_at,
-  classification, provider_id, opening_ply";
+  classification, provider_id, opening_ply, ply_count,
+  metadata_extracted_version, metadata_extraction_error,
+  time_control_raw, time_control_json, time_control_base_seconds,
+  time_control_increment_seconds, time_control_category";
 
 fn row_to_collection(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameCollection> {
     Ok(GameCollection {
@@ -70,6 +74,18 @@ fn row_to_game(row: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
         classification: row.get(25)?,
         provider_id: row.get(26)?,
         opening_ply: row.get(27)?,
+        ply_count: row.get(28)?,
+        move_count: super::game_metadata::move_count_for(row.get(28)?),
+        metadata_extracted_version: row.get(29)?,
+        metadata_extraction_error: row.get(30)?,
+        time_control_raw: row.get(31)?,
+        time_control: row
+            .get::<_, Option<String>>(32)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
+        time_control_base_seconds: row.get(33)?,
+        time_control_increment_seconds: row.get(34)?,
+        time_control_category: row.get(35)?,
         collection_ids: Vec::new(),
     })
 }
@@ -471,21 +487,30 @@ const QUERY_COLS: &str =
       JOIN online_accounts oa ON oa.player_id = gp.player_id
      WHERE gp.game_id = g.id AND gp.color = 'black'
        AND oa.platform = g.source_platform
-     ORDER BY oa.username_norm LIMIT 1) AS black_account_name";
+     ORDER BY oa.username_norm LIMIT 1) AS black_account_name,
+   g.time_control_raw, g.time_control_base_seconds,
+   g.time_control_increment_seconds, g.time_control_category,
+   g.ply_count, g.white_elo, g.black_elo,
+   (SELECT gs.source_kind FROM game_sources gs WHERE gs.game_id = g.id
+     ORDER BY CASE gs.source_kind WHEN 'online' THEN 0 WHEN 'pgn' THEN 1 ELSE 2 END,
+              gs.created_at, gs.id LIMIT 1) AS source_kind,
+   (SELECT gs.source_label FROM game_sources gs WHERE gs.game_id = g.id
+     ORDER BY CASE gs.source_kind WHEN 'online' THEN 0 WHEN 'pgn' THEN 1 ELSE 2 END,
+              gs.created_at, gs.id LIMIT 1) AS source_label";
 
 /// A game date counts as usable when it starts with a 4-digit year; that
 /// same predicate seeds the possible-range comparison below.
-const DATED: &str = "g.date IS NOT NULL AND g.date GLOB '[0-9][0-9][0-9][0-9]*'";
+pub(crate) const DATED: &str = "g.date IS NOT NULL AND g.date GLOB '[0-9][0-9][0-9][0-9]*'";
 
 /// Lower bound of a game's possible date range: dots stripped, unknown
 /// parts (`?`) widened to zero, then zero-padded to 8 digits — so "2024"
 /// → 20240000 and "2024.??.??" → 20240000.
-const DATE_LO: &str = "substr(replace(replace(g.date, '.', ''), '?', '0') || '00000000', 1, 8)";
+pub(crate) const DATE_LO: &str = "substr(replace(replace(g.date, '.', ''), '?', '0') || '00000000', 1, 8)";
 
 /// Upper bound of a game's possible date range: unknown parts widened to
 /// nine and padded with nines — so "2024" → 20249999 and "2024.??.??" →
 /// 20249999.
-const DATE_HI: &str = "substr(replace(replace(g.date, '.', ''), '?', '9') || '99999999', 1, 8)";
+pub(crate) const DATE_HI: &str = "substr(replace(replace(g.date, '.', ''), '?', '9') || '99999999', 1, 8)";
 
 fn parse_bound_part(value: &str, min: u32, max: u32, what: &str) -> Result<String, String> {
     if value.len() != 2 || !value.chars().all(|c| c.is_ascii_digit()) {
@@ -500,15 +525,15 @@ fn parse_bound_part(value: &str, min: u32, max: u32, what: &str) -> Result<Strin
     Ok(value.to_string())
 }
 
-/// "YYYY" | "YYYY-MM" | "YYYY-MM-DD" → inclusive (from, to) keys as
+/// "YYYY" | "YYYY.MM" | "YYYY.MM.DD" (dashes also accepted) → inclusive (from, to) keys as
 /// "YYYYMMDD". Partial bounds widen to the full month/year (from gets the
 /// earliest, to the latest). A year must be exactly 4 digits, so anything
 /// above 9999 is rejected rather than truncated to 8 characters.
-fn parse_date_bound(value: &str) -> Result<(String, String), String> {
+pub(crate) fn parse_date_bound(value: &str) -> Result<(String, String), String> {
     let value = value.trim();
-    let parts: Vec<&str> = value.split('-').collect();
+    let parts: Vec<&str> = value.split(['-', '.']).collect();
     let invalid =
-        || format!("invalid date bound: {value:?} (expected YYYY, YYYY-MM, or YYYY-MM-DD)");
+        || format!("invalid date bound: {value:?} (expected YYYY, YYYY.MM, or YYYY.MM.DD)");
     match parts.as_slice() {
         [year] => {
             if year.len() != 4 || !year.chars().all(|c| c.is_ascii_digit()) {
@@ -533,6 +558,115 @@ fn parse_date_bound(value: &str) -> Result<(String, String), String> {
         }
         _ => Err(invalid()),
     }
+}
+
+/// SQL expression for a library column's *displayed* value (Stage 8
+/// filter row). White/Black mirror `participantLabels`: the linked
+/// player's account username on this game's platform first (with the
+/// canonical name in parentheses), then — online — the recorded PGN name,
+/// otherwise the canonical player name. Unknown columns are rejected.
+fn column_display_expr(column: &str) -> Result<String, String> {
+    let participant = |color: &str| {
+        format!(
+            "(SELECT gp.original_name FROM game_participants gp \
+              WHERE gp.game_id = g.id AND gp.color = '{color}')"
+        )
+    };
+    let player_name = |color: &str| {
+        format!(
+            "(SELECT p.name FROM game_participants gp JOIN players p ON p.id = gp.player_id \
+              WHERE gp.game_id = g.id AND gp.color = '{color}')"
+        )
+    };
+    let account_name = |color: &str| {
+        format!(
+            "(SELECT oa.username FROM game_participants gp \
+              JOIN online_accounts oa ON oa.player_id = gp.player_id \
+              WHERE gp.game_id = g.id AND gp.color = '{color}' \
+                AND oa.platform = g.source_platform \
+              ORDER BY oa.username_norm LIMIT 1)"
+        )
+    };
+    let label = |color: &str| {
+        let account = account_name(color);
+        let player = player_name(color);
+        let original = participant(color);
+        format!(
+            "CASE \
+               WHEN {account} IS NOT NULL THEN \
+                 CASE WHEN {player} IS NOT NULL AND LOWER({player}) <> LOWER({account}) \
+                      THEN {account} || ' (' || {player} || ')' ELSE {account} END \
+               WHEN g.source_platform IS NOT NULL THEN COALESCE({original}, 'Unknown') \
+               ELSE COALESCE({player}, {original}, 'Unknown') END"
+        )
+    };
+    let by_kind = |expr: &str| {
+        format!(
+            "(SELECT {expr} FROM game_sources gs WHERE gs.game_id = g.id \
+              ORDER BY CASE gs.source_kind WHEN 'online' THEN 0 WHEN 'pgn' THEN 1 ELSE 2 END, \
+                       gs.created_at, gs.id LIMIT 1)"
+        )
+    };
+    Ok(match column {
+        "date" => "g.date".into(),
+        "white" => label("white"),
+        "black" => label("black"),
+        "result" => "g.result".into(),
+        "event" => "CASE WHEN g.event IS NULL OR TRIM(g.event) = '' THEN '-' ELSE g.event END".into(),
+        "eco" => "g.eco".into(),
+        "opening" => "g.opening".into(),
+        "folder" => "COALESCE(g.source, c.name)".into(),
+        "sourceType" => format!(
+            "CASE {} WHEN 'online' THEN 'Online' WHEN 'pgn' THEN 'PGN' \
+             WHEN 'internal' THEN 'Manual' \
+             WHEN g.source_platform IS NOT NULL THEN 'Online' \
+             WHEN g.source IS NOT NULL THEN 'PGN' ELSE 'Manual' END",
+            by_kind("gs.source_kind")
+        ),
+        "sourceDetail" => format!(
+            "COALESCE({}, g.source, 'manual')",
+            by_kind("gs.source_label")
+        ),
+        "moves" => "CAST((g.ply_count + 1) / 2 AS TEXT)".into(),
+        "whiteElo" => "CAST(g.white_elo AS TEXT)".into(),
+        "blackElo" => "CAST(g.black_elo AS TEXT)".into(),
+        "timeControl" => "g.time_control_raw".into(),
+        "category" => {
+            "CASE WHEN g.time_control_raw IS NULL THEN '-' ELSE g.time_control_category END".into()
+        }
+        other => return Err(format!("unsupported column filter: {other}")),
+    })
+}
+
+/// Normalize a displayed value in SQL the way `normalize_name` does in
+/// Rust (trim + collapse whitespace + lowercase), for exact matching.
+pub(crate) fn sql_normalized(expr: &str) -> String {
+    format!(
+        "replace(replace(replace(lower(trim(CAST({expr} AS TEXT))), '  ', ' '), '  ', ' '), char(9), ' ')"
+    )
+}
+
+fn column_filter_clauses(
+    filters: &[ColumnFilter],
+    sql: &mut String,
+    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
+) -> Result<(), String> {
+    for filter in filters {
+        let value = filter.value.trim().to_string();
+        if value.is_empty() {
+            continue;
+        }
+        let expr = column_display_expr(&filter.column)?;
+        let normalized = super::normalize_name(&value);
+        // Substring match (partial searches: 'kla' finds 'Klaas'), still
+        // case- and whitespace-insensitive; LIKE wildcards are escaped.
+        sql.push_str(&format!(
+            " AND {} LIKE ? ESCAPE '\\'",
+            sql_normalized(&expr)
+        ));
+        params.push(Box::new(format!("%{}%", escape_like(&normalized))));
+    }
+    Ok(())
 }
 
 /// WHERE clause + bound params for `query()`. Returns the statement prefix
@@ -773,6 +907,35 @@ fn query_where(
         params.push(Box::new(source));
     }
 
+    if let Some(min) = input.ply_min {
+        if min < 0 {
+            return Err("ply_min must not be negative".into());
+        }
+        sql.push_str(" AND g.ply_count >= ?");
+        params.push(Box::new(min));
+    }
+    if let Some(max) = input.ply_max {
+        if max < 0 {
+            return Err("ply_max must not be negative".into());
+        }
+        sql.push_str(" AND g.ply_count <= ?");
+        params.push(Box::new(max));
+    }
+    if let Some(category) = non_empty(&input.time_category) {
+        match category.as_str() {
+            "bullet"
+            | "blitz"
+            | "rapid"
+            | "classical"
+            | "correspondence"
+            | "untimed"
+            | "unknown" => {}
+            other => return Err(format!("unsupported time category: {other}")),
+        }
+        sql.push_str(" AND g.time_control_category = ?");
+        params.push(Box::new(category));
+    }
+
     // Classification is game metadata, independent of import method.
     if let Some(classification) = non_empty(&input.classification) {
         match classification.as_str() {
@@ -914,6 +1077,12 @@ fn query_where(
         sql.push_str(&format!(" AND ({})", location_clauses.join(" OR ")));
     }
 
+    column_filter_clauses(&input.column_filters, &mut sql, &mut params)?;
+
+    if let Some(advanced) = input.advanced.as_ref().filter(|group| !group.conditions.is_empty()) {
+        super::advanced_filter::apply(advanced, &mut sql, &mut params)?;
+    }
+
     let account_id = non_empty(&input.online_account_id);
     let account_key = non_empty(&input.online_account_key);
     let mut account_clauses = Vec::new();
@@ -1024,6 +1193,16 @@ fn row_to_game_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameQueryR
         black_player_name: row.get(19)?,
         white_account_name: row.get(20)?,
         black_account_name: row.get(21)?,
+        time_control_raw: row.get(22)?,
+        time_control_base_seconds: row.get(23)?,
+        time_control_increment_seconds: row.get(24)?,
+        time_control_category: row.get(25)?,
+        ply_count: row.get(26)?,
+        move_count: super::game_metadata::move_count_for(row.get(26)?),
+        white_elo: row.get(27)?,
+        black_elo: row.get(28)?,
+        source_kind: row.get(29)?,
+        source_label: row.get(30)?,
     })
 }
 
@@ -1048,6 +1227,24 @@ pub fn query(conn: &Connection, input: &GameQueryInput) -> Result<GameQueryResul
         "white" => format!("(g.white_name IS NULL) ASC, g.white_name COLLATE NOCASE {dir}"),
         "black" => format!("(g.black_name IS NULL) ASC, g.black_name COLLATE NOCASE {dir}"),
         "result" => format!("g.result {dir}"),
+        "ply" => format!("(g.ply_count IS NULL) ASC, g.ply_count {dir}"),
+        "event" => format!("(g.event IS NULL) ASC, g.event COLLATE NOCASE {dir}"),
+        "eco" => format!("(g.eco IS NULL) ASC, g.eco COLLATE NOCASE {dir}"),
+        "opening" => format!("(g.opening IS NULL) ASC, g.opening COLLATE NOCASE {dir}"),
+        "whiteelo" => format!("(g.white_elo IS NULL) ASC, g.white_elo {dir}"),
+        "blackelo" => format!("(g.black_elo IS NULL) ASC, g.black_elo {dir}"),
+        "timecontrol" => format!(
+            "(g.time_control_base_seconds IS NULL) ASC, g.time_control_base_seconds {dir}, g.time_control_increment_seconds {dir}"
+        ),
+        "category" => format!(
+            "(g.time_control_category IS NULL) ASC, g.time_control_category COLLATE NOCASE {dir}"
+        ),
+        "sourcetype" => format!(
+            "(EXISTS (SELECT 1 FROM game_sources gs WHERE gs.game_id = g.id)) DESC, CASE (SELECT gs.source_kind FROM game_sources gs WHERE gs.game_id = g.id ORDER BY CASE gs.source_kind WHEN 'online' THEN 0 WHEN 'pgn' THEN 1 ELSE 2 END, gs.created_at, gs.id LIMIT 1) WHEN 'online' THEN 0 WHEN 'pgn' THEN 1 ELSE 2 END {dir}"
+        ),
+        "source" => format!(
+            "((SELECT gs.source_label FROM game_sources gs WHERE gs.game_id = g.id ORDER BY CASE gs.source_kind WHEN 'online' THEN 0 WHEN 'pgn' THEN 1 ELSE 2 END, gs.created_at, gs.id LIMIT 1) IS NULL) ASC, (SELECT gs.source_label FROM game_sources gs WHERE gs.game_id = g.id ORDER BY CASE gs.source_kind WHEN 'online' THEN 0 WHEN 'pgn' THEN 1 ELSE 2 END, gs.created_at, gs.id LIMIT 1) COLLATE NOCASE {dir}"
+        ),
         other => return Err(format!("unsupported sort field: {other}")),
     };
 
@@ -1111,6 +1308,53 @@ pub fn query_ids(conn: &Connection, input: &GameQueryInput) -> Result<Vec<String
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
+}
+
+/// Distinct displayed values of one column matching the current library
+/// filters (with that column's own filter cleared) and an optional typed
+/// suggestion search. Feeds the filter-row autocomplete.
+pub fn column_values(
+    conn: &Connection,
+    input: &GameColumnValuesInput,
+) -> Result<Vec<String>, String> {
+    let expr = column_display_expr(&input.column)?;
+    let mut query = input.query.clone().unwrap_or_default();
+    query
+        .column_filters
+        .retain(|filter| filter.column != input.column);
+    let (prefix, where_sql, mut params) = query_where(conn, &query)?;
+    let mut sql = format!(
+        "{prefix}SELECT DISTINCT {expr} AS v FROM games g \
+         LEFT JOIN game_collections c ON c.id = g.collection_id \
+         LEFT JOIN folders f ON f.id = c.folder_id \
+         WHERE {where_sql} AND {expr} IS NOT NULL AND TRIM(CAST({expr} AS TEXT)) <> ''"
+    );
+    if let Some(search) = input
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let pattern = format!("%{}%", escape_like(&super::normalize_name(search)));
+        sql.push_str(&format!(
+            " AND {} LIKE ? ESCAPE '\\'",
+            sql_normalized(&expr)
+        ));
+        params.push(Box::new(pattern));
+    }
+    sql.push_str(" ORDER BY v COLLATE NOCASE LIMIT 50");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(
+            params_from_iter(params.iter().map(|b| b.as_ref() as &dyn rusqlite::ToSql)),
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let mut values = Vec::new();
+    for row in rows {
+        values.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(values)
 }
 
 /// PGN text plus the stored result for every game matching the same
@@ -1249,29 +1493,11 @@ fn insert_comment(pgn: &str, comment: &str) -> String {
     }
 }
 
-/// Pull a quoted tag value (`[Key "Value"]`) out of a PGN. Keys must be
-/// followed by whitespace so `[FEN` never matches `[FENExtra`.
-/// Read one `[Tag "value"]` header out of a PGN text. Shared with the
-/// online importer, which lifts the same headers into game columns.
+/// Read one `[Tag "value"]` header out of a PGN text. The implementation
+/// lives in `game_metadata` (shared with the online importer and the
+/// platform adapters); this delegate keeps existing call sites unchanged.
 pub(crate) fn extract_header(pgn: &str, key: &str) -> Option<String> {
-    let prefix = format!("[{key}");
-    for line in pgn.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix(&prefix) else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        if !rest.starts_with([' ', '\t', '"']) {
-            continue;
-        }
-        let Some(rest) = rest.trim_start().strip_prefix('"') else {
-            continue;
-        };
-        if let Some(end) = rest.rfind('"') {
-            return Some(rest[..end].to_string());
-        }
-    }
-    None
+    super::game_metadata::extract_header(pgn, key)
 }
 
 /// The game's start position, for structural validation (chess legality
@@ -1280,12 +1506,7 @@ fn extract_fen_tag(pgn: &str) -> Option<String> {
     extract_header(pgn, "FEN")
 }
 
-/// Parse an Elo rating header. Empty, non-numeric and out-of-range values are
-/// "not recorded" rather than errors: imported PGNs commonly carry `?` or `-`.
-fn parse_elo(value: &str) -> Option<i64> {
-    let rating: i64 = value.trim().parse().ok()?;
-    (1..=4000).contains(&rating).then_some(rating)
-}
+
 
 fn validate_game(conn: &Connection, input: &GameInput) -> Result<(), String> {
     for (label, elo) in [("white", input.white_elo), ("black", input.black_elo)] {
@@ -1414,6 +1635,10 @@ pub(crate) fn insert_game(
     classification: &str,
 ) -> Result<Game, String> {
     validate_game(conn, input)?;
+    // Stage 3 gate: standard chess only, checked before any INSERT so a
+    // rejected game leaves no partial row. Batch imports turn this error
+    // into a per-game failure and continue with the rest of the file.
+    super::game_metadata::validate_supported_variant(&input.pgn, None)?;
     if let Some(id) = collection_id {
         assert_folder_can_receive_games(conn, id)?;
     }
@@ -1421,20 +1646,37 @@ pub(crate) fn insert_game(
         return Err(format!("unknown game classification '{classification}'"));
     }
     // Explicit fields win; PGN headers fill the gaps so a raw game import
-    // carries its metadata into the queryable columns.
-    let white_header = extract_header(&input.pgn, "White");
-    let black_header = extract_header(&input.pgn, "Black");
-    let result_header = extract_header(&input.pgn, "Result");
-    let date_header = extract_header(&input.pgn, "Date");
-    let event_header = extract_header(&input.pgn, "Event");
-    let site_header = extract_header(&input.pgn, "Site");
-    let round_header = extract_header(&input.pgn, "Round");
-    let eco_header = extract_header(&input.pgn, "ECO");
-    let opening_header = extract_header(&input.pgn, "Opening");
-    let opening_ply_header = extract_header(&input.pgn, "OpeningPly")
-        .and_then(|value| value.trim().parse::<i64>().ok());
-    let white_elo_header = extract_header(&input.pgn, "WhiteElo");
-    let black_elo_header = extract_header(&input.pgn, "BlackElo");
+    // carries its metadata into the queryable columns. The header values
+    // come from the shared metadata extraction (`game_metadata::extract`),
+    // which returns exactly what the previous per-header reads produced.
+    let extracted = super::game_metadata::extract(&input.pgn);
+    let super::game_metadata::ExtractedMetadata {
+        white_name: white_header,
+        black_name: black_header,
+        white_elo: white_elo_header,
+        black_elo: black_elo_header,
+        result: result_header,
+        date: date_header,
+        event: event_header,
+        site: site_header,
+        round: round_header,
+        eco: eco_header,
+        opening: opening_header,
+        opening_ply: opening_ply_header,
+        ply_count,
+        time_control_raw,
+        time_control,
+        time_control_base_seconds,
+        time_control_increment_seconds,
+        time_control_category,
+        errors: extraction_errors,
+    } = extracted;
+    let time_control_json = super::game_metadata::time_control_json(&time_control);
+    let extraction_error: Option<String> = if extraction_errors.is_empty() {
+        None
+    } else {
+        Some(extraction_errors.join("; "))
+    };
     let white_name = input
         .white_name
         .as_deref()
@@ -1464,12 +1706,8 @@ pub(crate) fn insert_game(
     let round = input.round.as_deref().or(round_header.as_deref());
     // An empty rating field is "not recorded", never zero. Explicit input wins
     // over the PGN header, so a user edit is not overwritten by the raw game.
-    let white_elo = input
-        .white_elo
-        .or_else(|| white_elo_header.as_deref().and_then(parse_elo));
-    let black_elo = input
-        .black_elo
-        .or_else(|| black_elo_header.as_deref().and_then(parse_elo));
+    let white_elo = input.white_elo.or(white_elo_header);
+    let black_elo = input.black_elo.or(black_elo_header);
     let comments = input
         .comments
         .as_deref()
@@ -1512,9 +1750,13 @@ pub(crate) fn insert_game(
                             content_hash, imported_at, source, source_platform,
                             external_game_id, imported_via_account_id,
                             created_at, modified_at, classification, provider_id,
-                            opening_ply)
+                            opening_ply, ply_count, metadata_extracted_version,
+                            metadata_extraction_error, time_control_raw,
+                            time_control_json, time_control_base_seconds,
+                            time_control_increment_seconds, time_control_category)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?23, ?24, ?25, ?26)
+                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?23, ?24, ?25, ?26, ?27, ?28, ?29,
+                 ?30, ?31, ?32, ?33, ?34)
          RETURNING id"
             ),
             params![
@@ -1543,7 +1785,15 @@ pub(crate) fn insert_game(
                 now_ms(),
                 stored_classification,
                 provider_id,
-                opening_ply_header
+                opening_ply_header,
+                ply_count,
+                super::game_metadata::METADATA_EXTRACTED_VERSION,
+                extraction_error,
+                time_control_raw,
+                time_control_json,
+                time_control_base_seconds,
+                time_control_increment_seconds,
+                time_control_category
             ],
             |row| row.get(0),
         )
@@ -1687,10 +1937,66 @@ pub(crate) fn update_game_in_tx(
         None => game.comments.clone(),
     };
     let pgn = input.pgn.clone().unwrap_or_else(|| game.pgn.clone());
-    let eco = extract_header(&pgn, "ECO");
-    let opening = extract_header(&pgn, "Opening");
-    let opening_ply = extract_header(&pgn, "OpeningPly")
-        .and_then(|value| value.trim().parse::<i64>().ok());
+    // Re-lifted from the final PGN exactly as before, via the shared
+    // extraction so update and insert can never disagree.
+    let extracted = super::game_metadata::extract(&pgn);
+    let eco = extracted.eco;
+    let opening = extracted.opening;
+    let opening_ply = extracted.opening_ply;
+    // A changed PGN must still be standard chess; a metadata-only edit
+    // keeps working even for a legacy row imported before this gate.
+    if pgn != game.pgn {
+        super::game_metadata::validate_supported_variant(&pgn, None)?;
+    }
+    // Ply metadata is a pure function of the PGN text: recompute it only
+    // when the text actually changes, so a metadata-only edit (ratings,
+    // names, folders) never rewrites it.
+    let (
+        ply_count,
+        metadata_extracted_version,
+        metadata_extraction_error,
+        time_control_raw,
+        time_control_json,
+        time_control_base_seconds,
+        time_control_increment_seconds,
+        time_control_category,
+    ) = if pgn != game.pgn {
+        let error: Option<String> = if extracted.errors.is_empty() {
+            None
+        } else {
+            Some(extracted.errors.join("; "))
+        };
+        (
+            extracted.ply_count,
+            super::game_metadata::METADATA_EXTRACTED_VERSION,
+            error,
+            extracted.time_control_raw.clone(),
+            super::game_metadata::time_control_json(&extracted.time_control),
+            extracted.time_control_base_seconds,
+            extracted.time_control_increment_seconds,
+            extracted.time_control_category.clone(),
+        )
+    } else {
+        // Preserve the stored structured JSON verbatim (NULL vs "[]" for
+        // -/? is not recoverable from the parsed DTO alone).
+        let stored_json: Option<String> = conn
+            .query_row(
+                "SELECT time_control_json FROM games WHERE id = ?1",
+                rusqlite::params![input.id],
+                |row| row.get(0),
+            )
+            .unwrap_or(None);
+        (
+            game.ply_count,
+            game.metadata_extracted_version,
+            game.metadata_extraction_error.clone(),
+            game.time_control_raw.clone(),
+            stored_json,
+            game.time_control_base_seconds,
+            game.time_control_increment_seconds,
+            game.time_control_category.clone(),
+        )
+    };
     let write = GameWriteOptions {
         provider_id: input.provider_id.clone().or_else(|| {
             if input.classification.is_none() && input.provider.is_none() {
@@ -1734,8 +2040,13 @@ pub(crate) fn update_game_in_tx(
                         result = ?7, date = ?8, event = ?9, site = ?10, round = ?11,
                         comments = ?12, pgn = ?13,
                         modified_at = ?14, classification = ?15, source_platform = ?16,
-                        provider_id = ?17, eco = ?18, opening = ?19, opening_ply = ?20
-       WHERE id = ?21",
+                        provider_id = ?17, eco = ?18, opening = ?19, opening_ply = ?20,
+                        ply_count = ?21, metadata_extracted_version = ?22,
+                        metadata_extraction_error = ?23, time_control_raw = ?24,
+                        time_control_json = ?25, time_control_base_seconds = ?26,
+                        time_control_increment_seconds = ?27,
+                        time_control_category = ?28
+       WHERE id = ?29",
         params![
             white.0,
             black.0,
@@ -1757,6 +2068,14 @@ pub(crate) fn update_game_in_tx(
             eco,
             opening,
             opening_ply,
+            ply_count,
+            metadata_extracted_version,
+            metadata_extraction_error,
+            time_control_raw,
+            time_control_json,
+            time_control_base_seconds,
+            time_control_increment_seconds,
+            time_control_category,
             input.id
         ],
     )
@@ -2362,6 +2681,558 @@ mod tests {
             comments: None,
             pgn: pgn.to_string(),
         }
+    }
+
+    #[test]
+    fn time_category_is_stored_preserved_and_recomputed_with_the_pgn() {
+        let conn = open_test_db();
+        let created = create_game(
+            &conn,
+            None,
+            &input("[TimeControl \"300+3\"]\n\n1. e4 e5 *"),
+        )
+        .expect("create");
+        assert_eq!(created.time_control_category.as_deref(), Some("blitz"));
+        assert_eq!(created.metadata_extracted_version, 3);
+        // Ply/TC metadata from Stage 2/4 ride along untouched.
+        assert_eq!(created.ply_count, Some(2));
+        assert_eq!(created.time_control_base_seconds, Some(300));
+
+        // Unrelated metadata edit preserves the category.
+        let mut patch = update_input(&created.id);
+        patch.white_name = Some(Some("Renamed".into()));
+        let updated = update_game(&conn, &patch).expect("rename");
+        assert_eq!(updated.time_control_category.as_deref(), Some("blitz"));
+
+        // PGN replacement recomputes category (and ply) from the new text.
+        let mut patch = update_input(&created.id);
+        patch.pgn = Some("[TimeControl \"1/604800\"]\n\n1. e4 e5 e6 *".into());
+        let updated = update_game(&conn, &patch).expect("replace pgn");
+        assert_eq!(updated.time_control_category.as_deref(), Some("correspondence"));
+        assert_eq!(updated.ply_count, Some(3));
+
+        // Untimed manual game.
+        let untimed = create_game(&conn, None, &input("[TimeControl \"-\"]\n\n1. e4 *"))
+            .expect("untimed");
+        assert_eq!(untimed.time_control_category.as_deref(), Some("untimed"));
+    }
+
+    #[test]
+    fn time_control_is_stored_preserved_and_recomputed_with_the_pgn() {
+        let conn = open_test_db();
+        let tc_pgn = "[White \"Alpha\"]\n[Black \"Beta\"]\n[TimeControl \"40/7200:3600+10\"]\n\n1. e4 e5 *";
+        let created = create_game(&conn, None, &input(tc_pgn)).expect("create");
+        assert_eq!(created.time_control_raw.as_deref(), Some("40/7200:3600+10"));
+        assert_eq!(created.time_control_base_seconds, Some(7200));
+        assert_eq!(created.time_control_increment_seconds, Some(0));
+        assert_eq!(created.time_control.len(), 2);
+        assert_eq!(created.time_control[1].moves, None);
+        assert_eq!(created.time_control[1].base_seconds, 3600);
+        assert_eq!(created.time_control[1].increment_seconds, 10);
+        assert_eq!(created.metadata_extracted_version, 3);
+        let json: Option<String> = conn
+            .query_row("SELECT time_control_json FROM games WHERE id = ?1", rusqlite::params![created.id], |r| r.get(0))
+            .unwrap();
+        assert!(json.unwrap().contains("\"baseSeconds\":7200"));
+
+        // Metadata-only edit preserves every time-control field verbatim.
+        let mut patch = update_input(&created.id);
+        patch.white_name = Some(Some("Alpha II".into()));
+        let updated = update_game(&conn, &patch).expect("rename");
+        assert_eq!(updated.time_control_raw.as_deref(), Some("40/7200:3600+10"));
+        assert_eq!(updated.time_control.len(), 2);
+
+        // PGN replacement recomputes from the new header.
+        let mut patch = update_input(&created.id);
+        patch.pgn = Some("[White \"Alpha\"]\n[Black \"Beta\"]\n[TimeControl \"300+3\"]\n\n1. e4 e5 *".into());
+        let updated = update_game(&conn, &patch).expect("replace pgn");
+        assert_eq!(updated.time_control_raw.as_deref(), Some("300+3"));
+        assert_eq!(updated.time_control_base_seconds, Some(300));
+        assert_eq!(updated.time_control_increment_seconds, Some(3));
+        assert_eq!(updated.time_control.len(), 1);
+    }
+
+    #[test]
+    fn time_control_errors_and_ply_errors_are_both_preserved() {
+        let conn = open_test_db();
+        // Unterminated variation (ply error) + malformed TC: both recorded,
+        // import still succeeds.
+        let pgn = "[White \"Alpha\"]\n[TimeControl \"soon\"]\n\n1. e4 (1... c5 *";
+        let created = create_game(&conn, None, &input(pgn)).expect("create despite metadata errors");
+        assert_eq!(created.ply_count, None);
+        assert_eq!(created.time_control_raw.as_deref(), Some("soon"));
+        assert!(created.time_control.is_empty());
+        assert_eq!(created.time_control_base_seconds, None);
+        let error = created.metadata_extraction_error.clone().expect("both errors stored");
+        assert!(error.contains("ply_count:"), "{error}");
+        assert!(error.contains("time_control:"), "{error}");
+
+        // Metadata-only edit preserves the combined error string.
+        let mut patch = update_input(&created.id);
+        patch.white_name = Some(Some("Alpha II".into()));
+        let updated = update_game(&conn, &patch).expect("rename");
+        assert_eq!(updated.metadata_extraction_error.as_deref(), Some(error.as_str()));
+
+        // Untimed and unknown store "[]" with no error.
+        for raw in ["-", "?"] {
+            let pgn = format!("[TimeControl \"{raw}\"]\n\n1. e4 *");
+            let game = create_game(&conn, None, &input(&pgn)).expect("untimed/unknown");
+            assert_eq!(game.time_control_raw.as_deref(), Some(raw));
+            assert!(game.time_control.is_empty());
+            assert_eq!(game.metadata_extraction_error, None);
+            let json: Option<String> = conn
+                .query_row("SELECT time_control_json FROM games WHERE id = ?1", rusqlite::params![game.id], |r| r.get(0))
+                .unwrap();
+            assert_eq!(json.as_deref(), Some("[]"));
+        }
+    }
+
+    #[test]
+    fn time_control_metadata_is_identical_across_manual_and_pgn_import() {
+        let conn = open_test_db();
+        let pgn = "[White \"Alpha\"]\n[Black \"Beta\"]\n[TimeControl \"1/604800\"]\n\n1. e4 e5 *";
+        let manual = create_game(&conn, None, &input(pgn)).expect("manual");
+        let report = import_games(
+            &conn,
+            None,
+            &[input(&pgn.replace("e4 e5", "d4 d5"))],
+            &ImportOptions { source: Some("tc.pgn".into()), skip_duplicates: true },
+        )
+        .unwrap();
+        let imported = get_game(&conn, &report.imported_ids[0]).unwrap();
+        for game in [&manual, &imported] {
+            assert_eq!(game.time_control_raw.as_deref(), Some("1/604800"));
+            assert_eq!(game.time_control_base_seconds, Some(604800));
+            assert_eq!(game.time_control_increment_seconds, Some(0));
+            assert_eq!(game.time_control.len(), 1);
+            assert_eq!(game.time_control[0].moves, Some(1));
+            assert_eq!(game.metadata_extracted_version, 3);
+        }
+    }
+
+    #[test]
+    fn unsupported_variants_are_rejected_without_partial_insert() {
+        let conn = open_test_db();
+        let count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(count(&conn), 0);
+        for (pgn, needle) in [
+            ("[Variant \"chess960\"]\n\n1. e4 e5 *", "Chess960"),
+            ("[Variant \"Fischer Random\"]\n\n1. e4 e5 *", "Chess960"),
+            ("[Variant \"Crazyhouse\"]\n\n1. e4 e5 *", "Crazyhouse"),
+            ("[Rules \"atomic\"]\n\n1. e4 e5 *", "Atomic"),
+            ("[Variant \"Martian Chess\"]\n\n1. e4 e5 *", "Martian Chess"),
+        ] {
+            let err = create_game(&conn, None, &input(pgn)).unwrap_err();
+            assert!(err.contains(needle), "{err}");
+            assert_eq!(count(&conn), 0, "no partial row for {needle}");
+        }
+        // Standard chess from a custom FEN is accepted.
+        let custom = "[SetUp \"1\"]\n[FEN \"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1\"]\n\n1... e5 *";
+        let game = create_game(&conn, None, &input(custom)).expect("custom start is standard");
+        assert_eq!(game.ply_count, Some(1));
+        assert_eq!(count(&conn), 1);
+    }
+
+    #[test]
+    fn a_mixed_pgn_batch_imports_standard_games_and_reports_the_rest() {
+        let conn = open_test_db();
+        let games = vec![
+            input(GAME),
+            input("[Variant \"chess960\"]\n\n1. e4 e5 *"),
+            input("[White \"Alpha\"]\n[Black \"Beta\"]\n\n1. d4 d5 *"),
+        ];
+        let report = import_games(
+            &conn,
+            None,
+            &games,
+            &ImportOptions { source: Some("mixed.pgn".into()), skip_duplicates: true },
+        )
+        .unwrap();
+        assert_eq!(report.imported_games, 2);
+        assert_eq!(report.failed_games, 1);
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].index, 1);
+        assert!(report.errors[0].error.contains("Chess960"), "{}", report.errors[0].error);
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 2, "only the standard games were stored");
+    }
+
+    #[test]
+    fn advanced_filters_compile_to_the_expected_games() {
+        use super::super::types::{AdvancedCondition, AdvancedFilterGroup};
+        let conn = open_test_db();
+        let cond = |field: &str, operator: &str, value: serde_json::Value| AdvancedCondition {
+            field: field.into(),
+            operator: operator.into(),
+            value: if value.is_null() { None } else { Some(value) },
+        };
+        let group = |conditions: Vec<AdvancedCondition>| {
+            Some(AdvancedFilterGroup {
+                logic: Some("and".into()),
+                conditions,
+            })
+        };
+        let make = |pgn: &str| create_game(&conn, None, &input(pgn)).expect("game");
+        // A: strong white, odd black rating, Sicilian, 2026, white win, blitz.
+        let a = make(
+            "[White \"Klaas de Vries\"]\n[Black \"Opponent\"]\n[WhiteElo \"1900\"]\n[BlackElo \"2001\"]\n[Opening \"Sicilian Defense\"]\n[Date \"2026.02.01\"]\n[Result \"1-0\"]\n[TimeControl \"300+3\"]\n\n1. e4 c5 2. Nf3 1-0",
+        );
+        // B: weaker white, even black rating, Italian, 2025, black win, bullet.
+        let b = make(
+            "[White \"K. Laat\"]\n[Black \"Other\"]\n[WhiteElo \"1500\"]\n[BlackElo \"1800\"]\n[Opening \"Italian Game\"]\n[Date \"2025.06.15\"]\n[Result \"0-1\"]\n[TimeControl \"60+0\"]\n\n1. e4 e5 0-1",
+        );
+        // C: no ratings, no TC, Sicilian, 2024, draw.
+        let c = make(
+            "[White \"Klaas\"]\n[Black \"Someone\"]\n[Opening \"Sicilian Defense\"]\n[Date \"2024.12.31\"]\n[Result \"1/2-1/2\"]\n\n1. d4 d5 1/2-1/2",
+        );
+        // D: long game (70 plies = 35 moves).
+        let long_moves: Vec<String> = (1..=35).map(|i| format!("{i}. e4 e5")).collect();
+        let d = make(&format!(
+            "[White \"Long\"]\n[Black \"Game\"]\n[Date \"2023.01.01\"]\n[Result \"1-0\"]\n\n{} 1-0",
+            long_moves.join(" ")
+        ));
+
+        let ids = |advanced: Option<AdvancedFilterGroup>| {
+            let mut found: Vec<String> = query(
+                &conn,
+                &GameQueryInput {
+                    advanced,
+                    limit: Some(500),
+                    ..GameQueryInput::default()
+                },
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+            found.sort();
+            found
+        };
+        let sorted = |games: &[&String]| {
+            let mut v: Vec<String> = games.iter().map(|id| (*id).clone()).collect();
+            v.sort();
+            v
+        };
+
+        // Numeric comparison, parity and divisibility.
+        assert_eq!(ids(group(vec![cond("whiteRating", "greaterThan", 1800.into())])), vec![a.id.clone()]);
+        assert_eq!(ids(group(vec![cond("blackRating", "isEven", serde_json::Value::Null)])), vec![b.id.clone()]);
+        assert_eq!(ids(group(vec![cond("blackRating", "isOdd", serde_json::Value::Null)])), vec![a.id.clone()]);
+        assert_eq!(ids(group(vec![cond("plies", "divisibleBy", 3.into())])), vec![a.id.clone()]);
+        assert_eq!(
+            ids(group(vec![
+                cond("moves", "greaterThan", 30.into()),
+                cond("moves", "lessThan", 60.into()),
+            ])),
+            vec![d.id.clone()]
+        );
+        assert_eq!(
+            ids(group(vec![cond("whiteRating", "between", serde_json::json!({"from": 1490, "to": 1600}))])),
+            vec![b.id.clone()]
+        );
+
+        // Text matching, including startsWith.
+        assert_eq!(
+            ids(group(vec![cond("opening", "startsWith", "Sicil".into())])),
+            sorted(&[&a.id, &c.id])
+        );
+        assert_eq!(ids(group(vec![cond("event", "isEmpty", serde_json::Value::Null)])), sorted(&[&a.id, &b.id, &c.id, &d.id]));
+
+        // Dates use the same possible-range semantics as basic bounds.
+        assert_eq!(
+            ids(group(vec![cond("date", "between", serde_json::json!({"from": "2025-01-01", "to": "2026-12-31"}))])),
+            sorted(&[&a.id, &b.id])
+        );
+        assert_eq!(ids(group(vec![cond("date", "after", "2025.12.31".into())])), vec![a.id.clone()]);
+
+        // Select fields, including multi-select negation.
+        assert_eq!(
+            ids(group(vec![cond("timeCategory", "isNotOneOf", serde_json::json!(["blitz", "bullet"]))])),
+            sorted(&[&c.id, &d.id])
+        );
+
+        // Entity matching by player id vs. text matching of historical names.
+        let klaas = players::create(&conn, "Klaas de Vries", None).unwrap();
+        conn.execute(
+            "UPDATE game_participants SET player_id = ?1 WHERE game_id = ?2 AND color = 'white'",
+            rusqlite::params![klaas.id, a.id],
+        )
+        .unwrap();
+        crate::db::participants::sync_legacy_columns(&conn, &a.id).unwrap();
+        assert_eq!(
+            ids(group(vec![cond("whitePlayer", "is", serde_json::json!({"playerId": klaas.id}))])),
+            vec![a.id.clone()]
+        );
+        assert_eq!(
+            ids(group(vec![cond("whitePlayer", "contains", "klaas".into())])),
+            sorted(&[&a.id, &c.id]),
+            "historical PGN names match by text even without a player row"
+        );
+
+        // Basic and advanced filters combine with AND.
+        let combined = query(
+            &conn,
+            &GameQueryInput {
+                result: Some("1-0".into()),
+                advanced: group(vec![cond("whiteRating", "greaterThan", 1800.into())]),
+                ..GameQueryInput::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(combined.total, 1);
+        assert_eq!(combined.items[0].id, a.id);
+
+        // Empty-value filtering and rejection of invalid conditions.
+        assert_eq!(ids(group(vec![cond("whiteRating", "isEmpty", serde_json::Value::Null)])), sorted(&[&c.id, &d.id]));
+        for bad in [
+            cond("nope", "is", "x".into()),
+            cond("opening", "isEven", serde_json::Value::Null),
+            cond("whiteRating", "greaterThan", "many".into()),
+            cond("whiteRating", "greaterThan", 9999.into()),
+            cond("date", "on", "not-a-date".into()),
+            cond("plies", "divisibleBy", 0.into()),
+            cond("timeCategory", "is", "hyperbullet".into()),
+        ] {
+            assert!(
+                query(
+                    &conn,
+                    &GameQueryInput {
+                        advanced: group(vec![bad.clone()]),
+                        ..GameQueryInput::default()
+                    },
+                )
+                .is_err(),
+                "expected rejection: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn column_filters_match_exactly_ignoring_case_and_whitespace() {
+        let conn = open_test_db();
+        let make = |event: &str, eco: &str, tc: &str, moves: &str| {
+            let pgn = format!(
+                "[White \"A\"]\n[Black \"B\"]\n[Event \"{event}\"]\n[ECO \"{eco}\"]\n[TimeControl \"{tc}\"]\n\n{moves} *"
+            );
+            create_game(&conn, None, &input(&pgn)).expect("game")
+        };
+        let a = make("King Pawn Open", "C20", "300+3", "1. e4 e5");
+        let b = make("Queen Pawn", "D02", "-", "1. d4 *");
+
+        let filtered = |filters: Vec<ColumnFilter>| {
+            query(
+                &conn,
+                &GameQueryInput {
+                    column_filters: filters,
+                    ..GameQueryInput::default()
+                },
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+        };
+        let one = |column: &str, value: &str| {
+            vec![ColumnFilter {
+                column: column.into(),
+                value: value.into(),
+            }]
+        };
+        // Case/whitespace-insensitive substring match.
+        assert_eq!(filtered(one("event", "  king   pawn OPEN ")), vec![a.id.clone()]);
+        assert_eq!(filtered(one("event", "King Pawn")), vec![a.id.clone()]);
+        assert_eq!(
+            {
+                let mut both = filtered(one("event", "pawn"));
+                both.sort();
+                both
+            },
+            {
+                let mut both = vec![a.id.clone(), b.id.clone()];
+                both.sort();
+                both
+            }
+        );
+        assert_eq!(filtered(one("eco", "c2")), vec![a.id.clone()]);
+        assert_eq!(filtered(one("category", "BLITZ")), vec![a.id.clone()]);
+        assert_eq!(filtered(one("category", "untimed")), vec![b.id.clone()]);
+        // Missing values match the displayed '-' (event/timeControl here
+        // both have values, so '-' matches nothing).
+        assert_eq!(filtered(one("event", "-")), Vec::<String>::new());
+        // Both games have move_count 1 (2 plies and 1 ply both round to
+        // one move-pair); ply sort keeps the comparison deterministic.
+        let both = query(
+            &conn,
+            &GameQueryInput {
+                column_filters: one("moves", "1"),
+                sort: Some("ply".into()),
+                direction: Some("asc".into()),
+                ..GameQueryInput::default()
+            },
+        )
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|row| row.id)
+        .collect::<Vec<_>>();
+        let mut both_sorted = both;
+        both_sorted.sort();
+        let mut expected = vec![b.id.clone(), a.id.clone()];
+        expected.sort();
+        assert_eq!(both_sorted, expected, "move count 1");
+        assert_eq!(filtered(one("moves", "2")), Vec::<String>::new(), "no 2-move game");
+        assert!(
+            query(
+                &conn,
+                &GameQueryInput {
+                    column_filters: one("bogus", "x"),
+                    ..GameQueryInput::default()
+                },
+            )
+            .is_err()
+        );
+
+        // Distinct values for suggestions, narrowed by search text.
+        let values = column_values(
+            &conn,
+            &GameColumnValuesInput {
+                column: "event".into(),
+                search: Some("pawn".into()),
+                query: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(values, vec!["King Pawn Open".to_string(), "Queen Pawn".to_string()]);
+        let categories = column_values(
+            &conn,
+            &GameColumnValuesInput {
+                column: "category".into(),
+                search: None,
+                query: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(categories, vec!["blitz".to_string(), "untimed".to_string()]);
+    }
+
+    #[test]
+    fn query_filters_by_ply_range_and_category_and_sorts_by_ply() {
+        let conn = open_test_db();
+        let make = |tc: &str, moves: &str| {
+            let pgn = format!(
+                "[White \"A\"]\n[Black \"B\"]\n[TimeControl \"{tc}\"]\n\n{moves} *"
+            );
+            create_game(&conn, None, &input(&pgn)).expect("game")
+        };
+        let bullet = make("60+0", "1. e4 *"); // 1 ply, bullet
+        let blitz = make("300+3", "1. e4 e5 2. Nf3 *"); // 3 plies, blitz
+        let rapid = make("900+10", "1. e4 e5 2. Nf3 Nc6 3. Bc4 *"); // 5 plies, rapid
+
+        let ids = |input: GameQueryInput| -> Vec<String> {
+            query(&conn, &input)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|row| row.id)
+                .collect()
+        };
+        // Inclusive ply bounds; NULL ply never matches.
+        assert_eq!(
+            ids(GameQueryInput {
+                ply_min: Some(3),
+                ply_max: Some(5),
+                sort: Some("ply".into()),
+                direction: Some("asc".into()),
+                ..GameQueryInput::default()
+            }),
+            vec![blitz.id.clone(), rapid.id.clone()]
+        );
+        assert_eq!(
+            ids(GameQueryInput {
+                ply_max: Some(1),
+                ..GameQueryInput::default()
+            }),
+            vec![bullet.id.clone()]
+        );
+        // Exact category filter.
+        assert_eq!(
+            ids(GameQueryInput {
+                time_category: Some("blitz".into()),
+                ..GameQueryInput::default()
+            }),
+            vec![blitz.id.clone()]
+        );
+        assert_eq!(
+            ids(GameQueryInput {
+                time_category: Some("classical".into()),
+                ..GameQueryInput::default()
+            }),
+            Vec::<String>::new()
+        );
+        assert!(
+            query(
+                &conn,
+                &GameQueryInput {
+                    time_category: Some("hyperbullet".into()),
+                    ..GameQueryInput::default()
+                },
+            )
+            .is_err()
+        );
+        // Ply sort ascending/descending.
+        assert_eq!(
+            ids(GameQueryInput {
+                sort: Some("ply".into()),
+                direction: Some("asc".into()),
+                ..GameQueryInput::default()
+            }),
+            vec![bullet.id.clone(), blitz.id.clone(), rapid.id.clone()]
+        );
+        assert_eq!(
+            ids(GameQueryInput {
+                sort: Some("ply".into()),
+                direction: Some("desc".into()),
+                ..GameQueryInput::default()
+            }),
+            vec![rapid.id.clone(), blitz.id.clone(), bullet.id.clone()]
+        );
+        // Row DTO carries derived move count + ratings fields.
+        let rows = query(&conn, &GameQueryInput::default()).unwrap();
+        let blitz_row = rows.items.iter().find(|r| r.id == blitz.id).unwrap();
+        assert_eq!(blitz_row.ply_count, Some(3));
+        assert_eq!(blitz_row.move_count, Some(2));
+        assert_eq!(blitz_row.time_control_category.as_deref(), Some("blitz"));
+    }
+
+    #[test]
+    fn ply_count_is_stored_on_create_and_recomputed_only_when_pgn_changes() {
+        let conn = open_test_db();
+        let created = create_game(&conn, None, &input(GAME)).expect("create");
+        // GAME mainline: e4 e5 Qh5 Nc6 Bc4 Nf6 Qxf7# = 7 ply.
+        assert_eq!(created.ply_count, Some(7));
+        assert_eq!(created.move_count, Some(4), "(7 + 1) / 2");
+        assert_eq!(created.metadata_extracted_version, 3);
+        assert_eq!(created.metadata_extraction_error, None);
+
+        // Metadata-only edit: ply metadata preserved.
+        let mut patch = update_input(&created.id);
+        patch.white_name = Some(Some("Alpha II".into()));
+        let updated = update_game(&conn, &patch).expect("rename");
+        assert_eq!(updated.ply_count, Some(7));
+
+        // PGN replacement: ply metadata recomputed from the new text.
+        let mut patch = update_input(&created.id);
+        patch.pgn = Some("[White \"Alpha\"]\n[Black \"Beta\"]\n\n1. e4 e5 *".into());
+        let updated = update_game(&conn, &patch).expect("replace pgn");
+        assert_eq!(updated.ply_count, Some(2));
+        assert_eq!(updated.move_count, Some(1));
+        assert_eq!(updated.metadata_extracted_version, 3);
     }
 
     #[test]

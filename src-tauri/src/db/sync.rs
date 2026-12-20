@@ -349,6 +349,16 @@ struct StoredGame {
     round: Option<String>,
     eco: Option<String>,
     opening: Option<String>,
+    ply_count: Option<i64>,
+    metadata_error: Option<String>,
+    time_control_raw: Option<String>,
+    time_control_json: Option<String>,
+    time_control_base_seconds: Option<i64>,
+    time_control_increment_seconds: Option<i64>,
+    time_control_category: Option<String>,
+    white_elo: Option<i64>,
+    black_elo: Option<i64>,
+    opening_ply: Option<i64>,
     pgn: String,
     content_hash: String,
 }
@@ -367,16 +377,25 @@ fn normalize(
     if game.pgn.trim().is_empty() {
         return Err("game has no pgn".into());
     }
-    let header = |key: &str| collections::extract_header(&game.pgn, key);
+    // Header-derived fields come from the shared extraction, the same
+    // values the previous per-header reads produced. (Ratings are parsed
+    // by the extractor but not stored on this path yet — Stage 6.)
+    let extracted = super::game_metadata::extract(&game.pgn);
 
     // The result comes from the PGN header; a missing header means an
     // unfinished game, a bogus one is a broken game.
-    let result = header("Result").unwrap_or_else(|| "*".to_string());
+    let result = extracted.result.clone().unwrap_or_else(|| "*".to_string());
     if !RESULT_VALUES.contains(&result.as_str()) {
         return Err(format!("invalid result '{result}'"));
     }
 
-    let date = header("Date").or_else(|| {
+    // Stage 3 gate, same rules as every other path: the provider hint and
+    // the PGN signals are combined by the shared detector. An error here
+    // fails only this game (counted in the batch report, never imported)
+    // and leaves the rest of the sync untouched.
+    super::game_metadata::validate_supported_variant(&game.pgn, game.variant.as_deref())?;
+
+    let date = extracted.date.clone().or_else(|| {
         game.played_at.map(|seconds| {
             let (year, month, day) = civil_date(seconds);
             format!("{year:04}.{month:02}.{day:02}")
@@ -387,12 +406,12 @@ fn normalize(
         .white_name
         .clone()
         .filter(|name| !name.trim().is_empty())
-        .or_else(|| header("White"));
+        .or_else(|| extracted.white_name.clone());
     let black_name = game
         .black_name
         .clone()
         .filter(|name| !name.trim().is_empty())
-        .or_else(|| header("Black"));
+        .or_else(|| extracted.black_name.clone());
 
     // The owner is the account's player; the opponent is never linked.
     let (white_id, black_id) = match game.owner_side.as_deref() {
@@ -411,11 +430,25 @@ fn normalize(
         black_name,
         result,
         date,
-        event: header("Event"),
-        site: header("Site"),
-        round: header("Round"),
-        eco: header("ECO"),
-        opening: header("Opening"),
+        event: extracted.event.clone(),
+        site: extracted.site.clone(),
+        round: extracted.round.clone(),
+        eco: extracted.eco.clone(),
+        opening: extracted.opening.clone(),
+        ply_count: extracted.ply_count,
+        metadata_error: if extracted.errors.is_empty() {
+            None
+        } else {
+            Some(extracted.errors.join("; "))
+        },
+        time_control_raw: extracted.time_control_raw.clone(),
+        time_control_json: super::game_metadata::time_control_json(&extracted.time_control),
+        time_control_base_seconds: extracted.time_control_base_seconds,
+        time_control_increment_seconds: extracted.time_control_increment_seconds,
+        time_control_category: extracted.time_control_category.clone(),
+        white_elo: extracted.white_elo,
+        black_elo: extracted.black_elo,
+        opening_ply: extracted.opening_ply,
         pgn: game.pgn.clone(),
         content_hash: content_hash(&game.pgn),
     })
@@ -654,9 +687,15 @@ fn import_games_chunk(
                                 result, date, event, site, round, eco, opening, pgn,
                                 content_hash, imported_at, source, source_platform,
                                 external_game_id, imported_via_account_id,
-                                created_at, modified_at, classification, provider_id)
+                                created_at, modified_at, classification, provider_id,
+                                ply_count, metadata_extracted_version,
+                                metadata_extraction_error, time_control_raw,
+                                time_control_json, time_control_base_seconds,
+                                time_control_increment_seconds, time_control_category,
+                                white_elo, black_elo, opening_ply)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?20, ?21, ?22)
+                     ?17, ?18, ?19, ?20, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
+                     ?31, ?32, ?33)
              ON CONFLICT DO NOTHING
              RETURNING id",
         )
@@ -747,7 +786,18 @@ fn import_games_chunk(
                 account.id,
                 imported_at,
                 "online",
-                providers::resolve_provider_for_platform(conn, "online", Some(&account.platform))?
+                providers::resolve_provider_for_platform(conn, "online", Some(&account.platform))?,
+                game.ply_count,
+                super::game_metadata::METADATA_EXTRACTED_VERSION,
+                game.metadata_error,
+                game.time_control_raw,
+                game.time_control_json,
+                game.time_control_base_seconds,
+                game.time_control_increment_seconds,
+                game.time_control_category,
+                game.white_elo,
+                game.black_elo,
+                game.opening_ply
             ],
             |row| row.get::<_, String>(0),
         );
@@ -890,6 +940,7 @@ mod tests {
             black_name: Some("opponent".into()),
             owner_side: owner_side.map(str::to_string),
             played_at: Some(1_788_000_000),
+            variant: None,
         }
     }
 
@@ -908,6 +959,294 @@ mod tests {
             },
         )
         .expect("import")
+    }
+
+    #[test]
+    fn equivalent_games_get_identical_metadata_on_every_path() {
+        // Every derived/stored metadata field Stage 6 standardises, read
+        // back through the full-game DTO.
+        #[derive(Debug, PartialEq)]
+        struct Snapshot {
+            ply_count: Option<i64>,
+            move_count: Option<i64>,
+            eco: Option<String>,
+            opening: Option<String>,
+            opening_ply: Option<i64>,
+            white_elo: Option<i64>,
+            black_elo: Option<i64>,
+            time_control_raw: Option<String>,
+            time_control: Vec<crate::db::types::TimeControlStage>,
+            time_control_base_seconds: Option<i64>,
+            time_control_increment_seconds: Option<i64>,
+            time_control_category: Option<String>,
+            metadata_extraction_error: Option<String>,
+            metadata_extracted_version: i64,
+        }
+        fn snapshot(game: &crate::db::types::Game) -> Snapshot {
+            Snapshot {
+                ply_count: game.ply_count,
+                move_count: game.move_count,
+                eco: game.eco.clone(),
+                opening: game.opening.clone(),
+                opening_ply: game.opening_ply,
+                white_elo: game.white_elo,
+                black_elo: game.black_elo,
+                time_control_raw: game.time_control_raw.clone(),
+                time_control: game.time_control.clone(),
+                time_control_base_seconds: game.time_control_base_seconds,
+                time_control_increment_seconds: game.time_control_increment_seconds,
+                time_control_category: game.time_control_category.clone(),
+                metadata_extraction_error: game.metadata_extraction_error.clone(),
+                metadata_extracted_version: game.metadata_extracted_version,
+            }
+        }
+        let cases: Vec<(&str, String)> = vec![
+            (
+                "standard",
+                "[Event \"Test\"]\n[Site \"Arena\"]\n[Date \"2026.01.01\"]\n[Round \"2\"]\n[White \"john123\"]\n[Black \"opponent\"]\n[WhiteElo \"2450\"]\n[BlackElo \"?\"]\n[ECO \"C50\"]\n[Opening \"Italian Game\"]\n[OpeningPly \"6\"]\n[TimeControl \"300+3\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 1-0".into(),
+            ),
+            (
+                "custom-fen",
+                "[SetUp \"1\"]\n[FEN \"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2\"]\n[White \"john123\"]\n[Black \"opponent\"]\n[Result \"1-0\"]\n\n2. Nf3 Nc6 1-0".into(),
+            ),
+            (
+                "missing-tc",
+                "[White \"john123\"]\n[Black \"opponent\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0".into(),
+            ),
+            (
+                "unknown-tc",
+                "[White \"john123\"]\n[Black \"opponent\"]\n[TimeControl \"?\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0".into(),
+            ),
+            (
+                "untimed",
+                "[White \"john123\"]\n[Black \"opponent\"]\n[TimeControl \"-\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0".into(),
+            ),
+            (
+                "malformed-tc",
+                "[White \"john123\"]\n[Black \"opponent\"]\n[TimeControl \"soon\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0".into(),
+            ),
+            (
+                "comments-variations",
+                "[White \"john123\"]\n[Black \"opponent\"]\n[TimeControl \"600\"]\n[Result \"1-0\"]\n\n1. e4 {note} e5 $1 (1... c5 2. Nf3) 2. Nf3 Nc6 1-0".into(),
+            ),
+        ];
+        for (label, pgn) in &cases {
+            let input = |pgn: &str| crate::db::types::GameInput {
+                white_id: None,
+                black_id: None,
+                white_name: None,
+                black_name: None,
+                white_elo: None,
+                black_elo: None,
+                result: None,
+                date: None,
+                event: None,
+                site: None,
+                round: None,
+                comments: None,
+                pgn: pgn.to_string(),
+            };
+            // Each path gets its own database: identical PGNs would
+            // legitimately dedupe against each other on a shared one.
+            let manual_conn = open_test_db();
+            let manual = collections::create_game(&manual_conn, None, &input(pgn)).unwrap();
+
+            let import_conn = open_test_db();
+            let report = collections::import_games(
+                &import_conn,
+                None,
+                &[input(pgn)],
+                &collections::ImportOptions {
+                    source: Some("parity.pgn".into()),
+                    skip_duplicates: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                report.imported_games, 1,
+                "{label}: import failed: {:?}",
+                report.errors
+            );
+            let imported = collections::get_game(&import_conn, &report.imported_ids[0]).unwrap();
+
+            let online_input = |id: &str| OnlineGameInput {
+                external_game_id: id.into(),
+                pgn: pgn.clone(),
+                white_name: Some("john123".into()),
+                black_name: Some("opponent".into()),
+                owner_side: Some("white".into()),
+                played_at: Some(1_788_000_000),
+                variant: None,
+            };
+            let lichess_conn = open_test_db();
+            let lichess = account_for(&lichess_conn, "lichess", "john123", "John");
+            let r1 = import(&lichess_conn, &lichess, vec![online_input("parity-lichess")]);
+            assert_eq!(
+                r1.imported_games, 1,
+                "{label}: lichess import failed: {:?}",
+                r1.errors
+            );
+            let lichess_game =
+                collections::get_game(&lichess_conn, &r1.imported_ids[0]).unwrap();
+
+            let chesscom_conn = open_test_db();
+            let chesscom = account_for(&chesscom_conn, "chesscom", "johnsmith", "John Chess");
+            let r2 = import(&chesscom_conn, &chesscom, vec![online_input("parity-chesscom")]);
+            assert_eq!(
+                r2.imported_games, 1,
+                "{label}: chesscom import failed: {:?}",
+                r2.errors
+            );
+            let chesscom_game =
+                collections::get_game(&chesscom_conn, &r2.imported_ids[0]).unwrap();
+
+            let expected = snapshot(&manual);
+            assert_eq!(snapshot(&imported), expected, "{label}: PGN import vs manual");
+            assert_eq!(snapshot(&lichess_game), expected, "{label}: Lichess vs manual");
+            assert_eq!(snapshot(&chesscom_game), expected, "{label}: Chess.com vs manual");
+        }
+    }
+
+    #[test]
+    fn reimporting_a_game_never_resets_its_metadata() {
+        let (conn, _, account) = setup();
+        let first = import(&conn, &account, vec![game("reimport-1", Some("white"))]);
+        let before = collections::get_game(&conn, &first.imported_ids[0]).unwrap();
+        // Online reimport of the same external game: duplicate, untouched.
+        let second = import(&conn, &account, vec![game("reimport-1", Some("white"))]);
+        assert_eq!(second.duplicate_games, 1);
+        let after = collections::get_game(&conn, &before.id).unwrap();
+        assert_eq!(after.ply_count, before.ply_count);
+        assert_eq!(after.time_control_raw, before.time_control_raw);
+        assert_eq!(after.time_control_category, before.time_control_category);
+        assert_eq!(after.metadata_extraction_error, before.metadata_extraction_error);
+        // PGN reimport of the identical file content: duplicate, untouched.
+        let pgn_input = crate::db::types::GameInput {
+            white_id: None,
+            black_id: None,
+            white_name: None,
+            black_name: None,
+            white_elo: None,
+            black_elo: None,
+            result: None,
+            date: None,
+            event: None,
+            site: None,
+            round: None,
+            comments: None,
+            pgn: before.pgn.clone(),
+        };
+        let report = collections::import_games(
+            &conn,
+            None,
+            &[pgn_input],
+            &collections::ImportOptions {
+                source: Some("again.pgn".into()),
+                skip_duplicates: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(report.duplicate_games, 1);
+        let after_pgn = collections::get_game(&conn, &before.id).unwrap();
+        assert_eq!(after_pgn.ply_count, before.ply_count);
+        assert_eq!(after_pgn.white_elo, before.white_elo);
+        assert_eq!(after_pgn.time_control_category, before.time_control_category);
+    }
+
+    #[test]
+    fn lichess_and_chesscom_imports_store_identical_time_control_metadata() {
+        let conn = open_test_db();
+        let tc_pgn = |moves: &str| {
+            format!("[Event \"Rated Blitz game\"]\n[Date \"2026.09.02\"]\n[TimeControl \"180+2\"]\n[White \"john123\"]\n[Black \"opponent\"]\n[Result \"1-0\"]\n\n{moves} 1-0")
+        };
+        let make = |id: &str, pgn: String| OnlineGameInput {
+            external_game_id: id.into(),
+            pgn,
+            white_name: Some("john123".into()),
+            black_name: Some("opponent".into()),
+            owner_side: Some("white".into()),
+            played_at: Some(1_788_000_000),
+            variant: None,
+        };
+        let lichess = account_for(&conn, "lichess", "john123", "John");
+        let chesscom = account_for(&conn, "chesscom", "johnsmith", "John Chess");
+        let r1 = import(
+            &conn,
+            &lichess,
+            vec![make("tc-lichess", tc_pgn("1. e4 e5"))],
+        );
+        let r2 = import(
+            &conn,
+            &chesscom,
+            vec![make("tc-chesscom", tc_pgn("1. d4 d5"))],
+        );
+        for report in [&r1, &r2] {
+            let stored = collections::get_game(&conn, &report.imported_ids[0]).unwrap();
+            assert_eq!(stored.time_control_raw.as_deref(), Some("180+2"));
+            assert_eq!(stored.time_control_base_seconds, Some(180));
+            assert_eq!(stored.time_control_increment_seconds, Some(2));
+            assert_eq!(
+                stored.time_control,
+                vec![crate::db::types::TimeControlStage {
+                    moves: None,
+                    base_seconds: 180,
+                    increment_seconds: 2,
+                }]
+            );
+            assert_eq!(stored.metadata_extracted_version, 3);
+            assert_eq!(stored.time_control_category.as_deref(), Some("blitz"));
+        }
+    }
+
+    #[test]
+    fn unsupported_online_variants_fail_per_game_without_importing() {
+        let (conn, _, account) = setup();
+        // Variant declared in the provider PGN.
+        let mut atomic = game("atomic-1", Some("white"));
+        atomic.pgn = atomic.pgn.replace("[Result", "[Variant \"Atomic\"]\n[Result");
+        let report = import(&conn, &account, vec![atomic]);
+        assert_eq!(report.imported_games, 0);
+        assert_eq!(report.failed_games, 1);
+        assert!(report.errors[0].error.contains("Atomic"), "{}", report.errors[0].error);
+        // Variant reported only by the provider hint.
+        let mut hinted = game("hint-960", Some("white"));
+        hinted.variant = Some("chess960".into());
+        let report = import(&conn, &account, vec![hinted]);
+        assert_eq!(report.imported_games, 0);
+        assert_eq!(report.failed_games, 1);
+        assert!(report.errors[0].error.contains("Chess960"), "{}", report.errors[0].error);
+        // Neither game reached the library; a standard game in a mixed
+        // batch still imports normally.
+        let mixed = import(
+            &conn,
+            &account,
+            vec![
+                game("std-1", Some("white")),
+                {
+                    let mut g = game("std-2", Some("white"));
+                    g.variant = Some("standard".into());
+                    g
+                },
+            ],
+        );
+        assert_eq!(mixed.imported_games, 2);
+        assert_eq!(mixed.failed_games, 0);
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 2);
+    }
+
+    #[test]
+    fn an_online_import_populates_ply_metadata() {
+        let (conn, _, account) = setup();
+        // Fixture PGN mainline: 1. e4 e5 2. Nf3 = 3 ply.
+        let report = import(&conn, &account, vec![game("ply-1", Some("white"))]);
+        let stored = collections::get_game(&conn, &report.imported_ids[0]).unwrap();
+        assert_eq!(stored.ply_count, Some(3));
+        assert_eq!(stored.move_count, Some(2));
+        assert_eq!(stored.metadata_extracted_version, 3);
+        assert_eq!(stored.metadata_extraction_error, None);
     }
 
     #[test]

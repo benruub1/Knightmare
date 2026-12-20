@@ -104,6 +104,33 @@ pub struct Game {
     pub opening: Option<String>,
     /// Half-moves played when the opening was identified, if any.
     pub opening_ply: Option<i64>,
+    /// Mainline half-moves played in this game (`None` = not extracted or
+    /// the stored PGN has no countable movetext). Distinct from
+    /// `opening_ply`, which is where the opening was identified.
+    pub ply_count: Option<i64>,
+    /// Derived from `ply_count` as `(ply_count + 1) / 2`: move-pairs played
+    /// from the starting position, regardless of who moved last. Never
+    /// stored; computed when the row is built.
+    pub move_count: Option<i64>,
+    /// Shared-extractor version that last processed this row (0 = legacy,
+    /// not yet extracted). See `game_metadata::METADATA_EXTRACTED_VERSION`.
+    pub metadata_extracted_version: i64,
+    /// First extraction problem for this row, if any (e.g. uncountable
+    /// movetext). The row still counts as processed at its version.
+    pub metadata_extraction_error: Option<String>,
+    /// Trimmed original `TimeControl` header value, preserved verbatim.
+    pub time_control_raw: Option<String>,
+    /// Structured stages parsed from the raw value (empty for `-`/`?` and
+    /// when the header is missing or malformed).
+    pub time_control: Vec<TimeControlStage>,
+    /// First stage's base seconds, when a structured parse exists.
+    pub time_control_base_seconds: Option<i64>,
+    /// First stage's increment seconds, when a structured parse exists.
+    pub time_control_increment_seconds: Option<i64>,
+    /// Canonical time category derived from the structured control
+    /// (`bullet|blitz|rapid|classical|correspondence|untimed|unknown`);
+    /// NULL only on rows not yet processed by the current extractor.
+    pub time_control_category: Option<String>,
     /// Optional game-level comment (not a move annotation).
     pub comments: Option<String>,
     pub pgn: String,
@@ -123,6 +150,103 @@ pub struct Game {
     pub classification: String,
     /// User collection memberships (many-to-many).
     pub collection_ids: Vec<String>,
+}
+
+/// One stage of a structured PGN time control: `moves` is the move limit
+/// completing this stage (`None` only on the final stage), then
+/// `base_seconds` for the stage plus `increment_seconds` per move.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeControlStage {
+    pub moves: Option<u32>,
+    pub base_seconds: u32,
+    pub increment_seconds: u32,
+}
+
+/// One field's proposed-change tallies from a metadata backfill dry run.
+/// Every eligible record contributes exactly one action per field, so the
+/// four counts sum to the eligible total.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBackfillFieldReport {
+    pub field: String,
+    /// Stored NULL, extraction has a value: would be populated.
+    pub populated: usize,
+    /// Stored has a value, extraction differs: would be refreshed.
+    pub changed: usize,
+    /// Existing value kept as-is (equal, user-protected, or both absent).
+    pub preserved: usize,
+    /// Cannot safely be determined (extraction error / unsupported variant).
+    pub undeterminable: usize,
+}
+
+/// One representative proposed change or conflict (values truncated).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBackfillExample {
+    pub game_id: String,
+    pub field: String,
+    pub existing: Option<String>,
+    pub proposed: Option<String>,
+}
+
+/// Deterministic dry-run report for the metadata backfill (Stage 7,
+/// Phase B). Produced without writing anything.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBackfillDryRunReport {
+    pub total_games: i64,
+    pub eligible_games: i64,
+    pub already_current_games: i64,
+    /// Eligible standard-chess games the extractor can process.
+    pub extractable_games: i64,
+    /// Extractable games whose extraction recorded non-critical errors.
+    pub games_with_noncritical_errors: i64,
+    /// Games that cannot complete extraction (unsupported variants).
+    pub games_with_critical_failures: i64,
+    pub unsupported_variant_games: i64,
+    pub field_reports: Vec<MetadataBackfillFieldReport>,
+    /// User-entered values kept because they differ from the PGN header.
+    pub protected_user_values: i64,
+    /// Eligible records where PGN/header metadata disagrees with stored.
+    pub records_with_disagreements: i64,
+    /// Records that would receive a NULL over a stored value (always 0 by
+    /// construction: extraction never nulls out a stored value).
+    pub records_would_receive_null: i64,
+    /// Eligible records whose proposed error string is non-empty.
+    pub records_with_extraction_errors: i64,
+    /// Capped, id-ordered representative examples.
+    pub examples: Vec<MetadataBackfillExample>,
+}
+
+/// One failed record from a production metadata backfill run (capped).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBackfillErrorSample {
+    pub game_id: String,
+    pub error: String,
+}
+
+/// Outcome of a production metadata backfill run (Stage 7 Phase C).
+/// `processed` counts standard records advanced to the current extraction
+/// version (`updated` + `unchanged`); unsupported-variant records are
+/// reported separately and keep their old version by design.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBackfillRunReport {
+    /// Verified pre-run backup (`chess.db.backup-v{schema_version}`).
+    pub backup_path: String,
+    pub schema_version: i64,
+    pub total_games: i64,
+    pub eligible_games: i64,
+    pub processed: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    /// Records whose recheck found them already current or changed.
+    pub skipped: usize,
+    pub unsupported_variant_games: usize,
+    pub failed: usize,
+    pub errors: Vec<MetadataBackfillErrorSample>,
 }
 
 /// Insert shape for a game (create / import batch item).
@@ -443,6 +567,12 @@ pub struct OnlineGameInput {
     /// Epoch seconds the game was played.
     #[serde(default)]
     pub played_at: Option<i64>,
+    /// Provider-reported variant key (e.g. Lichess `variant.key`, Chess.com
+    /// `rules`), when the adapter captured one. A hint only: the backend
+    /// `game_metadata` variant gate combines it with the PGN headers and
+    /// rejects any non-standard signal on every ingestion path.
+    #[serde(default)]
+    pub variant: Option<String>,
 }
 
 /// Validate a username against a platform. No account needs to exist in the
@@ -832,6 +962,22 @@ pub struct GameQueryRow {
     pub external_game_id: Option<String>,
     pub classification: String,
     pub provider: Option<String>,
+    /// Library-list summary only: raw value + first-stage base/increment.
+    /// The structured stage list loads with the full game (`db_game_get`).
+    pub time_control_raw: Option<String>,
+    pub time_control_base_seconds: Option<i64>,
+    pub time_control_increment_seconds: Option<i64>,
+    pub time_control_category: Option<String>,
+    pub ply_count: Option<i64>,
+    /// Derived `(ply_count + 1) / 2`, computed when the row is built.
+    pub move_count: Option<i64>,
+    pub white_elo: Option<i64>,
+    pub black_elo: Option<i64>,
+    /// Primary source kind for display: `internal` (Manual), `pgn`, or
+    /// `online`, resolved from `game_sources` for this game.
+    pub source_kind: Option<String>,
+    /// Primary source label (PGN filename or `platform:username`).
+    pub source_label: Option<String>,
 }
 
 /// One imported PGN file and how many games currently use it as their
@@ -929,7 +1075,7 @@ pub struct GameQueryResult {
 /// - `result`: perspective keywords "win" | "loss" | "draw" | "unknown"
 ///   (require `player_id`, interpreted relative to that player's color)
 ///   or an absolute token "1-0" | "0-1" | "1/2-1/2" | "*".
-/// - `date_from` / `date_to`: inclusive bounds as "YYYY-MM-DD" (partial
+/// - `date_from` / `date_to`: inclusive bounds as "YYYY.MM.DD" (partial
 ///   "YYYY" / "YYYY-MM" accepted). Incomplete PGN dates are never
 ///   expanded — a game matches when its *possible* date range (unknown
 ///   parts widest) intersects the requested range.
@@ -1003,10 +1149,81 @@ pub struct GameQueryInput {
     /// Or-group of disconnected account snapshots.
     #[serde(default)]
     pub online_account_keys: Option<Vec<String>>,
+    /// Inclusive ply-count bounds (Stage 8 library filters). NULL ply
+    /// counts never match a bound.
+    pub ply_min: Option<i64>,
+    pub ply_max: Option<i64>,
+    /// Exact canonical time category (`bullet|blitz|rapid|classical|
+    /// correspondence|untimed|unknown`); NULL categories never match.
+    pub time_category: Option<String>,
+    /// Per-column exact-match filters from the library filter row
+    /// (Stage 8 revision): each matches the column's displayed value
+    /// ignoring case and whitespace.
+    #[serde(default)]
+    pub column_filters: Vec<ColumnFilter>,
+    /// Structured advanced conditions, AND-combined with everything else.
+    #[serde(default)]
+    pub advanced: Option<AdvancedFilterGroup>,
     pub sort: Option<String>,
     pub direction: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+}
+
+/// One advanced filter condition: an allowlisted field, an operator valid
+/// for that field, and an operator-dependent value (`null` when the operator
+/// takes none). Validated in `db::advanced_filter`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdvancedCondition {
+    pub field: String,
+    pub operator: String,
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
+}
+
+/// A group of advanced conditions. Only `"and"` is supported today; the
+/// group shape leaves room for OR/nested groups later.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdvancedFilterGroup {
+    #[serde(default)]
+    pub logic: Option<String>,
+    #[serde(default)]
+    pub conditions: Vec<AdvancedCondition>,
+}
+
+/// One filterable field as served to the UI (`db_filter_schema`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterFieldDef {
+    pub id: String,
+    pub label: String,
+    pub data_type: String,
+    pub operators: Vec<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    pub autocomplete: Option<String>,
+}
+
+/// One exact-match column filter value (column id as used by the library
+/// table: `date|white|black|result|event|eco|opening|folder|sourceType|
+/// sourceDetail|moves|whiteElo|blackElo|timeControl|category`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnFilter {
+    pub column: String,
+    pub value: String,
+}
+
+/// Distinct displayed values for one library column, optionally narrowed
+/// by a typed suggestion search and the current library filters.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GameColumnValuesInput {
+    pub column: String,
+    pub search: Option<String>,
+    pub query: Option<GameQueryInput>,
 }
 
 /// Scope filters for the read-only opening explorer (`db_explorer_query`).

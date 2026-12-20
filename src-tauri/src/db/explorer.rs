@@ -482,13 +482,21 @@ mod tests {
     }
 
     fn add_variant(conn: &Connection, moves: &str, result: &str, variant: &str) -> String {
-        let mut input = game_input(moves, result);
-        input.pgn = format!(
+        // Raw insert on purpose: variant games can only exist in older
+        // libraries now (the Stage 3 gate rejects them at every ingestion
+        // path), and the explorer must still skip them gracefully.
+        let pgn = format!(
       "[Event \"Test\"]\n[White \"White\"]\n[Black \"Black\"]\n[Result \"{result}\"]\n[Variant \"{variant}\"]\n\n{moves} {result}\n"
     );
-        collections::create_game(conn, None, &input)
-            .expect("insert variant game")
-            .id
+        conn.query_row(
+            "INSERT INTO games (id, white_name, black_name, result, pgn, provider_id, \
+             classification, created_at, modified_at) \
+             VALUES (lower(hex(randomblob(16))), 'White', 'Black', ?1, ?2, \
+             'provider-system-otb', 'otb', 1, 1) RETURNING id",
+            rusqlite::params![result, pgn],
+            |row| row.get(0),
+        )
+        .expect("insert variant game")
     }
 
     fn query_at(conn: &Connection, fen: &str) -> ExplorerResponse {

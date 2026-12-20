@@ -155,6 +155,8 @@ pub fn search(
 /// total count. Stats ride as subqueries so each player appears exactly
 /// once — no join fan-out, no client-side tallies.
 pub fn query(conn: &Connection, input: &PlayerQueryInput) -> Result<PlayerQueryResult, String> {
+    // The search is applied before this page limit and the total is returned,
+    // so a caller pages through the whole result set instead of raising it.
     let limit = input.limit.unwrap_or(50).clamp(1, 500);
     let offset = input.offset.unwrap_or(0).max(0);
     let mut where_sql = String::from("1 = 1");
@@ -1096,6 +1098,73 @@ mod tests {
             params![id, player_id, name],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn the_whole_player_library_is_reachable_by_paging() {
+        let conn = open_test_db();
+        for i in 0..1200 {
+            create(&conn, &format!("Player {i:04}"), None).expect("player");
+        }
+        create(&conn, "Zoe Zebra", None).expect("late alphabet");
+
+        // Walk every page with the backend's own cap; the union is complete,
+        // sorted and duplicate-free.
+        let mut ids: Vec<String> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        let mut offset = 0i64;
+        loop {
+            let page = query(
+                &conn,
+                &PlayerQueryInput {
+                    limit: Some(500),
+                    offset: Some(offset),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            if page.items.is_empty() {
+                break;
+            }
+            offset += page.items.len() as i64;
+            names.extend(page.items.iter().map(|p| p.player.name.clone()));
+            ids.extend(page.items.iter().map(|p| p.player.id.clone()));
+            if offset >= page.total {
+                break;
+            }
+        }
+        assert_eq!(ids.len(), 1201);
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), 1201, "no page repeats a player");
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "sorting holds across pages");
+        assert_eq!(names.last(), Some(&"Zoe Zebra".to_string()));
+
+        // The search term reaches the end of the alphabet from any page.
+        for term in ["zebra", "player 1199", "player 0"] {
+            let found = query(
+                &conn,
+                &PlayerQueryInput {
+                    search: Some(term.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(found.total >= 1, "search {term} finds a player");
+        }
+        assert_eq!(
+            query(
+                &conn,
+                &PlayerQueryInput {
+                    search: Some("zebra".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .total,
+            1
+        );
     }
 
     #[test]

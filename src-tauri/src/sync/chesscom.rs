@@ -514,6 +514,9 @@ struct ArchiveGameJson {
     url: Option<String>,
     #[serde(default)]
     uuid: Option<String>,
+    /// Variant/rules label when the archive payload carries one.
+    #[serde(default)]
+    rules: Option<String>,
     #[serde(default)]
     pgn: Option<String>,
     #[serde(default)]
@@ -562,6 +565,9 @@ fn convert_game(game: &ArchiveGameJson, identity: &AccountIdentity) -> Option<On
         .filter(|seconds| *seconds > 0)
         .or_else(|| pgn::played_at(pgn));
 
+    let variant = game.rules.clone().or_else(|| {
+        pgn::header(pgn, "Variant").or_else(|| pgn::header(pgn, "Rules"))
+    });
     Some(OnlineGameInput {
         external_game_id,
         pgn: pgn.to_string(),
@@ -569,6 +575,7 @@ fn convert_game(game: &ArchiveGameJson, identity: &AccountIdentity) -> Option<On
         black_name,
         owner_side,
         played_at,
+        variant,
     })
 }
 
@@ -927,6 +934,22 @@ mod tests {
             http.requests()[0].url,
             "https://chess.test/pub/player/Erik/games/2007/07"
         );
+    }
+
+    #[test]
+    fn the_archive_rules_label_is_captured_as_a_variant_hint() {
+        let pgn = "[White \"erik\"]\n[Black \"opponent\"]\n[Result \"1-0\"]\n\n1. e4 1-0";
+        let body = format!(
+            r#"{{"games":[{{"uuid":"u960","url":"https://www.chess.com/game/live/960","rules":"chess960","end_time":1788000000,"white":{{"username":"erik"}},"black":{{"username":"opponent"}},"pgn":{}}}]}}"#,
+            esc(pgn)
+        );
+        let http = FakeHttp::with_responses(vec![json_response(&body)]);
+        let client = ChessComClient::with_base_url(&http, "https://chess.test");
+        let fetched = client
+            .fetch_archive(&identity(), ArchiveMonth::new(2026, 9).unwrap(), None)
+            .unwrap();
+        assert_eq!(fetched.games.len(), 1);
+        assert_eq!(fetched.games[0].variant.as_deref(), Some("chess960"));
     }
 
     #[test]

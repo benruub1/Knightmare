@@ -230,7 +230,17 @@ struct GameJson {
     #[serde(default)]
     players: PlayersJson,
     #[serde(default)]
+    variant: Option<VariantJson>,
+    #[serde(default)]
     pgn: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct VariantJson {
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 /// Lichess usernames are ASCII letters, digits, `_` and `-`. Rejecting other
@@ -361,6 +371,10 @@ pub fn parse_game_json(
     )
     .or_else(|| owner_side_from_names(identity, white_name.as_deref(), black_name.as_deref()));
 
+    let variant = game
+        .variant
+        .as_ref()
+        .and_then(|variant| variant.key.clone().or_else(|| variant.name.clone()));
     Ok(Some(OnlineGameInput {
         external_game_id: external_game_id.to_string(),
         pgn,
@@ -368,6 +382,7 @@ pub fn parse_game_json(
         black_name,
         owner_side,
         played_at: game.created_at.map(|millis| millis.div_euclid(1000)),
+        variant,
     }))
 }
 
@@ -456,6 +471,8 @@ pub fn parse_pgn_game(
     let white_name = pgn::header(document, "White");
     let black_name = pgn::header(document, "Black");
     let owner_side = owner_side_from_names(identity, white_name.as_deref(), black_name.as_deref());
+    let variant = pgn::header(document, "Variant")
+        .or_else(|| pgn::header(document, "Rules"));
     Ok(OnlineGameInput {
         external_game_id,
         pgn: document.to_string(),
@@ -463,6 +480,7 @@ pub fn parse_pgn_game(
         black_name,
         owner_side,
         played_at: pgn::played_at(document),
+        variant,
     })
 }
 
@@ -766,6 +784,14 @@ mod tests {
             .fetch_games(&identity(), GameWindow::new(None, None, None).unwrap())
             .unwrap();
         assert!(games.is_empty());
+    }
+
+    #[test]
+    fn the_ndjson_variant_key_is_captured_as_a_hint() {
+        let body = r#"{"id":"var1234","status":"mate","createdAt":1788000000000,"variant":{"key":"crazyhouse","name":"Crazyhouse"},"pgn":"[Event \"x\"]\n\n1. e4 *","players":{"white":{"user":{"id":"john123","name":"John123"}},"black":{"name":"Anonymous"}}}"#;
+        let games = parse_export(body, &identity()).expect("games");
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].variant.as_deref(), Some("crazyhouse"));
     }
 
     #[test]

@@ -946,6 +946,77 @@ test('playersView: OTB names and aliases are managed from the player form', asyn
   h.root.remove();
 });
 
+test('playersView: merge search reaches players beyond the first page', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [
+    ...Array.from({ length: 600 }, (_, index) => player(`p${index}`, `Player ${index}`)),
+    player('p-zoe', 'Zoe Zebra'),
+  ];
+  const h = await harness(backend);
+  // The source is on the first rendered page; the target is not.
+  click(
+    [...openPlayerContextMenu(h, 'p0').querySelectorAll<HTMLElement>('.cm-context-menu__item')].find(
+      item => item.textContent?.includes('Merge'),
+    )!,
+  );
+  await settle();
+  const dialog = win.document.querySelector<HTMLElement>('.player-merge-dialog')!;
+  const input = dialog.querySelector<HTMLInputElement>('[data-field="merge-target"]')!;
+  input.value = 'player 500';
+  input.dispatchEvent(new win.Event('input'));
+  assert.deepEqual(
+    [...dialog.querySelectorAll<HTMLElement>('.player-merge-dialog__suggestion')].map(item => item.textContent),
+    ['Player 500'],
+    'a player on the second page is found',
+  );
+  [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent === 'Cancel')!
+    .click();
+  h.root.remove();
+});
+
+test('playersView: merge suggestions are a dropdown attached to the input', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [player('p1', 'Source'), player('p2', 'Alpha'), player('p3', 'Beta')];
+  backend.statistics.set('p1', stats());
+  const h = await harness(backend);
+  click(
+    [...openPlayerContextMenu(h, 'p1').querySelectorAll<HTMLElement>('.cm-context-menu__item')].find(
+      item => item.textContent?.includes('Merge'),
+    )!,
+  );
+  await settle();
+  const dialog = win.document.querySelector<HTMLElement>('.player-merge-dialog')!;
+  const input = dialog.querySelector<HTMLInputElement>('[data-field="merge-target"]')!;
+  const list = dialog.querySelector<HTMLUListElement>('.player-merge-dialog__suggestions')!;
+  const names = () =>
+    [...list.querySelectorAll<HTMLElement>('.player-merge-dialog__suggestion')].map(
+      item => item.textContent,
+    );
+
+  assert.equal(input.getAttribute('aria-expanded'), 'true');
+  assert.equal(list.hidden, false, 'the dropdown opens with the input');
+  assert.deepEqual(names(), ['Alpha', 'Beta'], 'every player except the source');
+
+  input.value = 'bet';
+  input.dispatchEvent(new win.Event('input'));
+  assert.deepEqual(names(), ['Beta'], 'the dropdown follows the typed search');
+
+  names()[0] && list.querySelector<HTMLElement>('.player-merge-dialog__suggestion')!.click();
+  assert.equal(input.value, 'Beta', 'a suggestion fills the field');
+  assert.equal(list.hidden, true, 'selecting closes the dropdown');
+
+  input.value = '';
+  input.dispatchEvent(new win.Event('input'));
+  assert.equal(list.hidden, false);
+  input.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(list.hidden, true, 'Escape closes the dropdown');
+  [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent === 'Cancel')!
+    .click();
+  h.root.remove();
+});
+
 test('playersView: no duplicate banner when there are no duplicate groups', async () => {
   const backend = new PlayersBackend();
   backend.players = [player('p1', 'Alice')];
@@ -971,15 +1042,18 @@ test('playersView: merging two players calls the transactional merge', async () 
   await settle();
   const dialog = win.document.querySelector<HTMLElement>('.player-merge-dialog')!;
   const input = dialog.querySelector<HTMLInputElement>('[data-field="merge-target"]')!;
-  const list = dialog.querySelector<HTMLDataListElement>('datalist')!;
-  assert.deepEqual(
-    [...list.options].map(option => option.value),
-    ['Bob'],
-    'only the other players are suggested',
-  );
+  const suggestions = () =>
+    [...dialog.querySelectorAll<HTMLElement>('.player-merge-dialog__suggestion')].map(
+      item => item.textContent,
+    );
+
+  input.value = 'bo';
+  input.dispatchEvent(new win.Event('input'));
+  assert.deepEqual(suggestions(), ['Bob'], 'only the other players are suggested');
 
   // A name that does not exist is refused: the target must be a real player.
   input.value = 'Nobody';
+  input.dispatchEvent(new win.Event('input'));
   [...dialog.querySelectorAll<HTMLButtonElement>('button')]
     .find(button => button.textContent === 'Merge')!
     .click();
@@ -988,11 +1062,56 @@ test('playersView: merging two players calls the transactional merge', async () 
   assert.deepEqual(backend.called('db_player_merge'), []);
 
   input.value = 'bob';
+  input.dispatchEvent(new win.Event('input'));
+  dialog.querySelector<HTMLElement>('.player-merge-dialog__suggestion')!.click();
+  assert.equal(input.value, 'Bob', 'clicking a suggestion fills the field');
   [...dialog.querySelectorAll<HTMLButtonElement>('button')]
     .find(button => button.textContent === 'Merge')!
     .click();
   await settle();
   assert.deepEqual(backend.called('db_player_merge'), [{ sourceId: 'p1', targetId: 'p2' }]);
+  h.root.remove();
+});
+
+test('playersView: merge suggestions use exact normalized substring matching', async () => {
+  const backend = new PlayersBackend();
+  backend.players = [
+    player('p1', 'Source Player'),
+    player('p2', 'Jan Dijke'),
+    player('p3', 'Jan van Dijk'),
+    player('p4', 'Jan van Dijke'),
+    player('p5', 'Jan van Dijkman'),
+  ];
+  backend.statistics.set('p1', stats());
+  const h = await harness(backend);
+  click(
+    [...openPlayerContextMenu(h, 'p1').querySelectorAll<HTMLElement>('.cm-context-menu__item')].find(
+      item => item.textContent?.includes('Merge'),
+    )!,
+  );
+  await settle();
+  const dialog = win.document.querySelector<HTMLElement>('.player-merge-dialog')!;
+  const input = dialog.querySelector<HTMLInputElement>('[data-field="merge-target"]')!;
+  const names = () =>
+    [...dialog.querySelectorAll<HTMLElement>('.player-merge-dialog__suggestion')].map(
+      item => item.textContent,
+    );
+
+  for (const query of ['Dijke', 'dijke', 'D I J K E']) {
+    input.value = query;
+    input.dispatchEvent(new win.Event('input'));
+    assert.deepEqual(names(), ['Jan Dijke', 'Jan van Dijke'], `query ${JSON.stringify(query)}`);
+  }
+  input.value = 'JanDijke';
+  input.dispatchEvent(new win.Event('input'));
+  assert.deepEqual(names(), ['Jan Dijke'], 'no whitespace in the query: contiguous only');
+  input.value = 'Dijk';
+  input.dispatchEvent(new win.Event('input'));
+  // Substring matching: every name that literally contains 'dijk'.
+  assert.deepEqual(names(), ['Jan Dijke', 'Jan van Dijk', 'Jan van Dijke', 'Jan van Dijkman']);
+  input.value = 'van Dijk';
+  input.dispatchEvent(new win.Event('input'));
+  assert.deepEqual(names(), ['Jan van Dijk', 'Jan van Dijke', 'Jan van Dijkman']);
   h.root.remove();
 });
 

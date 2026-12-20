@@ -888,9 +888,47 @@ UPDATE players SET has_been_in_game = 1
  WHERE id IN (SELECT player_id FROM game_participants WHERE player_id IS NOT NULL);
 "#;
 
+/// Stage 2 (game length): mainline ply count plus extraction tracking.
+/// `ply_count` is NULL until extracted (NULL = unknown, 0 = a game with no
+/// moves). `metadata_extracted_version` is the backfill completion marker:
+/// 0 = legacy row never processed by the shared extractor; it is stamped
+/// with `game_metadata::METADATA_EXTRACTED_VERSION` when extraction runs,
+/// even when individual fields end up NULL (see `metadata_extraction_error`
+/// for why). Additive only; existing rows keep NULL ply counts.
+const V21: &str = r#"
+ALTER TABLE games ADD COLUMN ply_count INTEGER;
+ALTER TABLE games ADD COLUMN metadata_extracted_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE games ADD COLUMN metadata_extraction_error TEXT;
+CREATE INDEX games_ply_count_idx ON games(ply_count);
+CREATE INDEX games_metadata_version_idx ON games(metadata_extracted_version, id);
+"#;
+
+/// Stage 4 (time controls): structured metadata extracted from the PGN
+/// `TimeControl` header. `time_control_raw` preserves the trimmed original;
+/// `time_control_json` is the staged parse (`[]` for `-`/`?`, NULL when
+/// missing or malformed); base/increment summarize the first stage.
+/// Additive only; existing rows keep NULLs until backfill (Stage 7).
+const V22: &str = r#"
+ALTER TABLE games ADD COLUMN time_control_raw TEXT;
+ALTER TABLE games ADD COLUMN time_control_json TEXT;
+ALTER TABLE games ADD COLUMN time_control_base_seconds INTEGER;
+ALTER TABLE games ADD COLUMN time_control_increment_seconds INTEGER;
+"#;
+
+/// Stage 5 (time categories): the canonical category derived from the
+/// Stage 4 structured time control by `game_metadata::classify_time_control`.
+/// NULL means "not yet classified" (legacy rows); processed rows always
+/// carry a value, including `unknown`/`untimed`. Additive only.
+const V23: &str = r#"
+ALTER TABLE games ADD COLUMN time_control_category TEXT
+  CHECK (time_control_category IS NULL OR time_control_category IN
+    ('bullet', 'blitz', 'rapid', 'classical', 'correspondence', 'untimed', 'unknown'));
+CREATE INDEX games_time_category_idx ON games(time_control_category);
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

@@ -7,12 +7,13 @@
 // ImportReport. This module only orchestrates: pick a file (native picker —
 // no extra deps), hand its text to importPgnFile, render the outcome, and
 // drive the browse table — the view only ever holds one page of rows.
-import { confirmDialog, promptDialog } from './dialogs';
+import { confirmDialog, dialogShell, promptDialog } from './dialogs';
 import { createCollectionDialog } from './collectionDialog';
 import { pgnImportDialog } from './pgnImportDialog';
 import { textExportDialog } from './transferDialogs';
 import { gameFormDialog } from './saveTree';
 import { bulkDestinationDialog } from './bulkDestinationDialog';
+import { advancedFilterDialog, type AdvancedCondition } from './advancedFilterDialog';
 import { folderDeleteDialog, formatGameCount } from './folderDeleteDialog';
 import { providerIdOf } from './providerPicker';
 import { participantLabels } from './gameDisplay';
@@ -22,10 +23,18 @@ import {
   renderCollectionFilterDropdown,
   type CollectionFilterDropdownController,
 } from './collectionFilterDropdown';
-import { filterFromTree, leavesOf } from './hierarchyPicker';
+import {
+  filterableLeaves,
+  filterFromTree,
+  flattenLeaves,
+  hasOwnFilter,
+  leavesOf,
+  type HierarchyFilter,
+} from './hierarchyPicker';
 import {
   importPgnFile,
   library,
+  loadAllPlayers,
   type GameQuery,
   type GameQueryRow,
   type ImportReport,
@@ -52,6 +61,229 @@ export interface GamesView {
 /** Server-side page size (db_game_query clamps to 1..=500). */
 const PAGE_LIMIT = 50;
 const SEARCH_DEBOUNCE_MS = 200;
+
+/** Library table columns in default layout order. The first eight are the
+ *  historical layout; the rest are opt-in via the Columns chooser. */
+const COLUMN_DEFS = [
+  { id: 'date', label: 'Date' },
+  { id: 'white', label: 'White' },
+  { id: 'black', label: 'Black' },
+  { id: 'result', label: 'Result' },
+  { id: 'event', label: 'Event' },
+  { id: 'eco', label: 'ECO' },
+  { id: 'opening', label: 'Opening' },
+  { id: 'folder', label: 'Folder' },
+  { id: 'sourceType', label: 'Source' },
+  { id: 'sourceDetail', label: 'Source detail' },
+  { id: 'moves', label: 'Moves' },
+  { id: 'whiteElo', label: 'White rating' },
+  { id: 'blackElo', label: 'Black rating' },
+  { id: 'timeControl', label: 'Time control' },
+  { id: 'category', label: 'Time category' },
+] as const;
+type ColumnId = (typeof COLUMN_DEFS)[number]['id'];
+const COLUMN_IDS = COLUMN_DEFS.map(def => def.id);
+const COLUMN_STORAGE_KEY = 'games.table-columns.v1';
+
+interface ColumnConfig {
+  /** Shown columns, in display order. */
+  visible: ColumnId[];
+  /** Hidden columns, in dialog order (never interleaved with visible). */
+  hidden: ColumnId[];
+  /** Per-column width overrides (px from drags, or % from older configs). */
+  widths: Partial<Record<ColumnId, string>>;
+}
+
+const SORT_STORAGE_KEY = 'games.table-sort.v1';
+const SORT_KEYS = [
+  'date',
+  'white',
+  'black',
+  'result',
+  'event',
+  'eco',
+  'opening',
+  'source',
+  'sourcetype',
+  'ply',
+  'whiteelo',
+  'blackelo',
+  'timecontrol',
+  'category',
+] as const;
+type SortKey = (typeof SORT_KEYS)[number];
+const SORT_KEY_FOR_COLUMN: Record<ColumnId, SortKey> = {
+  date: 'date',
+  white: 'white',
+  black: 'black',
+  result: 'result',
+  event: 'event',
+  eco: 'eco',
+  opening: 'opening',
+  folder: 'source',
+  sourceType: 'sourcetype',
+  sourceDetail: 'source',
+  moves: 'ply',
+  whiteElo: 'whiteelo',
+  blackElo: 'blackelo',
+  timeControl: 'timecontrol',
+  category: 'category',
+};
+
+function parseSort(value: string): { field: SortKey; direction: 'asc' | 'desc' } {
+  const [field, direction] = value.split(':');
+  return {
+    field: (SORT_KEYS as readonly string[]).includes(field ?? '')
+      ? (field as SortKey)
+      : 'date',
+    direction: direction === 'asc' ? 'asc' : 'desc',
+  };
+}
+
+function columnStorage(view?: Window | null): Storage | null {
+  try {
+    return view?.localStorage ?? localStorage;
+  } catch {
+    return null;
+  }
+}
+
+const FOLDER_FILTER_STORAGE_KEY = 'games.folder-filter.v1';
+
+/** Last folder-filter selection, or null when nothing was saved yet. */
+function readFolderFilter(view?: Window | null): string[] | null {
+  try {
+    const raw = columnStorage(view)?.getItem(FOLDER_FILTER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((key): key is string => typeof key === 'string')
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistFolderFilter(keys: string[], view?: Window | null): void {
+  try {
+    columnStorage(view)?.setItem(FOLDER_FILTER_STORAGE_KEY, JSON.stringify(keys));
+  } catch {
+    // Storage unavailable: the choice still applies in-session.
+  }
+}
+
+function loadSortPref(view?: Window | null): string {
+  try {
+    const raw = columnStorage(view)?.getItem(SORT_STORAGE_KEY);
+    if (!raw) return 'date:desc';
+    const parsed = JSON.parse(raw) as { field?: string; direction?: string };
+    if (
+      (SORT_KEYS as readonly string[]).includes(parsed.field ?? '') &&
+      (parsed.direction === 'asc' || parsed.direction === 'desc')
+    ) {
+      return `${parsed.field}:${parsed.direction}`;
+    }
+  } catch {
+    // fall through to the default
+  }
+  return 'date:desc';
+}
+
+function saveSortPref(sort: string, view?: Window | null): void {
+  try {
+    const { field, direction } = parseSort(sort);
+    columnStorage(view)?.setItem(
+      SORT_STORAGE_KEY,
+      JSON.stringify({ field, direction }),
+    );
+  } catch {
+    // Storage unavailable: sorting still works in-session.
+  }
+}
+
+function loadColumnConfig(view?: Window | null): ColumnConfig {
+  const defaultVisible: ColumnId[] = [
+    'date',
+    'white',
+    'black',
+    'result',
+    'event',
+    'eco',
+    'opening',
+    'folder',
+    'sourceType',
+    'sourceDetail',
+  ];
+  try {
+    const raw = columnStorage(view)?.getItem(COLUMN_STORAGE_KEY);
+    if (!raw) {
+      return {
+        visible: defaultVisible,
+        hidden: COLUMN_IDS.filter(id => !defaultVisible.includes(id)),
+        widths: {},
+      };
+    }
+    const parsed = JSON.parse(raw) as {
+      visible?: unknown;
+      hidden?: unknown;
+      order?: unknown;
+      widths?: unknown;
+    };
+    const known = (ids: unknown): ColumnId[] =>
+      Array.isArray(ids)
+        ? (ids.filter(id =>
+            (COLUMN_IDS as string[]).includes(id as string),
+          ) as ColumnId[])
+        : [];
+    const visible = [...new Set(known(parsed.visible))];
+    // Current format stores an explicit hidden list; the first format
+    // stored a single order list — hidden is whatever it did not show.
+    let hidden = known(parsed.hidden);
+    if (!Array.isArray(parsed.hidden)) {
+      hidden = known(parsed.order).filter(id => !visible.includes(id));
+    }
+    // Columns added after the config was saved start hidden at the bottom
+    // of the hidden list, except the source columns, which join the
+    // default layout after Folder.
+    for (const id of COLUMN_IDS) {
+      if (!visible.includes(id) && !hidden.includes(id)) {
+        if (id === 'sourceType' || id === 'sourceDetail') visible.push(id);
+        else hidden.push(id);
+      }
+    }
+    const widths: Partial<Record<ColumnId, string>> = {};
+    if (parsed.widths && typeof parsed.widths === 'object') {
+      for (const [id, value] of Object.entries(parsed.widths as Record<string, unknown>)) {
+        if (
+          (COLUMN_IDS as string[]).includes(id) &&
+          typeof value === 'string' &&
+          /^\d+(px|%)$/.test(value)
+        ) {
+          widths[id as ColumnId] = value;
+        }
+      }
+    }
+    return {
+      visible: visible.length ? visible : [...defaultVisible],
+      hidden,
+      widths,
+    };
+  } catch {
+    return {
+      visible: defaultVisible,
+      hidden: COLUMN_IDS.filter(id => !defaultVisible.includes(id)),
+      widths: {},
+    };
+  }
+}
+
+function saveColumnConfig(config: ColumnConfig, view?: Window | null): void {
+  try {
+    columnStorage(view)?.setItem(COLUMN_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Storage unavailable (private mode/tests): columns still work in-session.
+  }
+}
 /** The root whose filter is empty; selecting it means "all games". */
 const ALL_NODE_KEY = 'all';
 
@@ -66,6 +298,7 @@ type BrowseState = {
   includeUndated: boolean;
   location: string;
   sort: string; // "field:direction"
+  columnFilters: Partial<Record<ColumnId, string>>;
 };
 
 const freshBrowse = (): BrowseState => ({
@@ -79,6 +312,7 @@ const freshBrowse = (): BrowseState => ({
   includeUndated: true,
   location: ALL_NODE_KEY,
   sort: 'date:desc',
+  columnFilters: {},
 });
 
 const PERSPECTIVE_RESULTS = ['win', 'loss', 'draw', 'unknown'];
@@ -99,7 +333,6 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   const bulkDeleteBtn = root.querySelector<HTMLButtonElement>('.games__bulk-delete')!;
   const bulkEditBtn = root.querySelector<HTMLButtonElement>('.games__bulk-edit')!;
   const bulkExportBtn = root.querySelector<HTMLButtonElement>('.games__bulk-export')!;
-  const exportFilteredBtn = root.querySelector<HTMLButtonElement>('.games__browse-export')!;
 
   // browse shell
   const searchEl = root.querySelector<HTMLInputElement>('.games__browse-search')!;
@@ -112,8 +345,15 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   const toEl = root.querySelector<HTMLInputElement>('.games__browse-to')!;
   const undatedEl = root.querySelector<HTMLInputElement>('.games__browse-include-undated')!;
   const locationEl = root.querySelector<HTMLElement>('.games__browse-location')!;
-  const sortEl = root.querySelector<HTMLSelectElement>('.games__browse-sort')!;
+  const columnsBtn = root.querySelector<HTMLButtonElement>('.games__columns-button')!;
+  const filterBtn = root.querySelector<HTMLButtonElement>('.games__filter-button')!;
+  const filterDoneBtn = root.querySelector<HTMLButtonElement>('.games__filter-done')!;
+  const clearColumnFiltersBtn = root.querySelector<HTMLButtonElement>('.games__clear-column-filters')!;
+  const filterBadgeEl = filterBtn.querySelector<HTMLElement>('.games__filter-badge')!;
+  const colgroupEl = root.querySelector<HTMLElement>('#games-colgroup')!;
+  const headRowEl = root.querySelector<HTMLElement>('#games-head-row')!;
   const clearBtn = root.querySelector<HTMLButtonElement>('.games__browse-clear')!;
+  const advancedBtn = root.querySelector<HTMLButtonElement>('.games__advanced-button')!;
   const browseErrorEl = root.querySelector<HTMLElement>('.games__browse-error')!;
   const browseLoadingEl = root.querySelector<HTMLElement>('.games__browse-loading')!;
   const statusEl = root.querySelector<HTMLElement>('.games__browse-status')!;
@@ -146,7 +386,31 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   let filterDropdown: CollectionFilterDropdownController | null = null;
   let rows: GameQueryRow[] = [];
   let total = 0;
-  let browse = freshBrowse();
+  let browse: BrowseState = { ...freshBrowse(), sort: loadSortPref(root.ownerDocument.defaultView) };
+  let advancedConditions: AdvancedCondition[] = [];
+  let filterRowOpen = false;
+  // The folder filter starts with every folder selected; the choice is
+  // remembered across restarts once the tree is available.
+  let folderFilterReady = false;
+  let filterDebounce: ReturnType<typeof setTimeout> | undefined;
+  const activeColumnFilterCount = (): number =>
+    Object.values(browse.columnFilters).filter(v => v?.trim()).length;
+  const updateAdvancedButton = (): void => {
+    advancedBtn.textContent = advancedConditions.length
+      ? `Advanced filters (${advancedConditions.length})`
+      : 'Advanced filters';
+    advancedBtn.classList.toggle('is-active', advancedConditions.length > 0);
+  };
+
+  const updateFilterButtons = (): void => {
+    const count = activeColumnFilterCount();
+    filterBadgeEl.hidden = count === 0;
+    filterBadgeEl.textContent = String(count);
+    filterBtn.classList.toggle('is-active', count > 0);
+    filterBtn.setAttribute('aria-expanded', String(filterRowOpen));
+    filterDoneBtn.hidden = !filterRowOpen;
+    clearColumnFiltersBtn.hidden = count === 0;
+  };
   let importing = false;
   // A fresh change event for the same file must re-import; the input value
   // is cleared after each attempt so re-picking works.
@@ -208,6 +472,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     if (!node) return;
     activeTreeNodeKey = key;
     selectedFilterKeys = leavesOf(node);
+    persistFolderFilter(selectedFilterKeys, root.ownerDocument.defaultView);
     filterDropdown?.setKeys(selectedFilterKeys);
     browse.location = ALL_NODE_KEY;
     renderTree();
@@ -565,6 +830,14 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
 
   // ------------------------------------------------------------- browse
 
+  /** The folder selection counts as a filter only when it differs from
+   *  "all folders" (the default). */
+  const hasLocationFilter = (): boolean => {
+    if (selectedFilterKeys.length === 0) return false;
+    const leaves = flattenLeaves(tree.roots);
+    return !(leaves.length > 0 && leaves.every(key => selectedFilterKeys.includes(key)));
+  };
+
   const activeFilters = (): boolean =>
     browse.search.trim() !== '' ||
     browse.playerId !== '' ||
@@ -573,7 +846,41 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     browse.result !== '' ||
     browse.dateFrom.trim() !== '' ||
     browse.dateTo.trim() !== '' ||
-    selectedFilterKeys.length > 0;
+    hasLocationFilter() ||
+    activeColumnFilterCount() > 0 ||
+    advancedConditions.length > 0;
+
+  /** Location filter for the current folder selection. When every folder is
+   *  selected the filter is empty (all games). Otherwise only selected nodes
+   *  whose whole subtree is selected contribute their own filter, so
+   *  deselecting one folder really excludes it instead of being re-included
+   *  by a selected ancestor. */
+  const filterForSelection = (keys: string[]): HierarchyFilter => {
+    const empty: HierarchyFilter = {
+      classifications: [],
+      providers: [],
+      providerIds: [],
+      collectionIds: [],
+      onlineAccountIds: [],
+      onlineAccountKeys: [],
+      custom: false,
+    };
+    const leaves = flattenLeaves(tree.roots);
+    const selected = new Set(keys);
+    if (leaves.length > 0 && leaves.every(key => selected.has(key))) return empty;
+    const included: string[] = [];
+    const walk = (node: LibraryTreeNode): void => {
+      const nodeLeaves = filterableLeaves([node]);
+      if (!nodeLeaves.some(key => selected.has(key))) return;
+      const allSelected = nodeLeaves.every(key => selected.has(key));
+      if (selected.has(node.key) && hasOwnFilter(node) && allSelected) {
+        included.push(node.key);
+      }
+      for (const child of node.children) walk(child);
+    };
+    for (const node of tree.roots) walk(node);
+    return filterFromTree(tree, included);
+  };
 
   const buildQuery = (offset: number): GameQuery => {
     const [sort, direction] = browse.sort.split(':');
@@ -583,15 +890,21 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       color: browse.playerId && browse.color ? browse.color : null,
       opponentPlayerId: browse.opponentId || null,
       result: browse.result || null,
-      dateFrom: browse.dateFrom.trim() || null,
-      dateTo: browse.dateTo.trim() || null,
+      advanced: advancedConditions.length
+        ? { logic: 'and', conditions: advancedConditions }
+        : null,
+      columnFilters: (Object.entries(browse.columnFilters) as [ColumnId, string][])
+        .filter(([, value]) => value.trim())
+        .map(([column, value]) => ({ column, value: value.trim() })),
+      dateFrom: browse.dateFrom.trim().replaceAll('-', '.') || null,
+      dateTo: browse.dateTo.trim().replaceAll('-', '.') || null,
       includeUndated: browse.includeUndated,
       sort: sort as GameQuery['sort'],
       direction: direction as GameQuery['direction'],
       limit: PAGE_LIMIT,
       offset,
     };
-    const filter = filterFromTree(tree, selectedFilterKeys);
+    const filter = filterForSelection(selectedFilterKeys);
     query.classifications = filter.classifications.length ? filter.classifications : null;
     query.providers = filter.providers.length ? filter.providers : null;
     query.providerIds = filter.providerIds.length ? filter.providerIds : null;
@@ -607,6 +920,488 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     // loaded into Analysis or pinned as a collection.
     if (opts.onOpenGames) opts.onOpenGames([gameId]);
     else opts.onOpen?.(gameId);
+  };
+
+  let columnConfig: ColumnConfig = loadColumnConfig(root.ownerDocument.defaultView);
+
+  // -- Column-width editing mode -------------------------------------------
+  // Entered from the columns dialog. Greys out the page (overlay below the
+  // navigation bar, which stays usable and cancels unsaved work via the
+  // hidden-root observer), with an undo/redo/reset/cancel/save header bar
+  // under the navigation, mirroring the analysis layout editor.
+  type WidthsMap = Partial<Record<ColumnId, string>>;
+  let widthMode: {
+    entryWidths: WidthsMap;
+    undoStack: WidthsMap[];
+    redoStack: WidthsMap[];
+    overlay: HTMLElement;
+    bar: HTMLElement;
+    undoBtn: HTMLButtonElement;
+    redoBtn: HTMLButtonElement;
+    nav: HTMLElement | null;
+    prevNavPosition: string;
+    prevNavZIndex: string;
+    observer: MutationObserver | null;
+    onKey: (event: KeyboardEvent) => void;
+  } | null = null;
+
+  const startColumnDrag = (event: PointerEvent, id: ColumnId, handle: HTMLElement): void => {
+    if (!widthMode) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    // Freeze every visible column to its measured pixel width first: with
+    // mixed percentage/px widths the fixed layout would redistribute space
+    // and the dragged border would jump on the first move.
+    const tableEl = root.querySelector<HTMLTableElement>('.games__browse-table');
+    const frozen: WidthsMap = {};
+    let total = 0;
+    const headerCells = [...headRowEl.querySelectorAll('th')];
+    headerCells.forEach((th, index) => {
+      const columnId = columnConfig.visible[index];
+      if (!columnId) return;
+      const width = Math.round(th.getBoundingClientRect().width);
+      frozen[columnId] = `${width}px`;
+      total += width;
+    });
+    columnConfig = { ...columnConfig, widths: frozen };
+    [...colgroupEl.children].forEach((col, index) => {
+      const width = frozen[columnConfig.visible[index] ?? 'date'];
+      if (width) (col as HTMLElement).style.width = width;
+    });
+    if (tableEl) tableEl.style.width = `${total}px`;
+    const before: WidthsMap = { ...frozen };
+    const cell = handle.closest('th, td');
+    const startWidth = Number.parseInt(frozen[id] ?? '', 10) || 0;
+    const tableRect = tableEl?.getBoundingClientRect();
+    const guide = document.createElement('div');
+    guide.className = 'games-widths-guide';
+    guide.setAttribute('aria-hidden', 'true');
+    if (tableRect && cell) {
+      guide.style.top = `${tableRect.top}px`;
+      guide.style.height = `${tableRect.height}px`;
+      guide.style.left = `${cell.getBoundingClientRect().right}px`;
+    }
+    document.body.append(guide);
+    let moved = false;
+    const onMove = (moveEvent: PointerEvent): void => {
+      const width = Math.max(40, Math.round(startWidth + (moveEvent.clientX - startX)));
+      columnConfig = {
+        ...columnConfig,
+        widths: { ...columnConfig.widths, [id]: `${width}px` },
+      };
+      const col = colgroupEl.children[columnConfig.visible.indexOf(id)] as
+        | HTMLElement
+        | undefined;
+      if (col) col.style.width = `${width}px`;
+      if (tableEl) tableEl.style.width = `${total - startWidth + width}px`;
+      if (cell) guide.style.left = `${cell.getBoundingClientRect().left + width}px`;
+      moved = true;
+    };
+    const onUp = (): void => {
+      guide.remove();
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (moved && widthMode) {
+        widthMode.undoStack.push(before);
+        widthMode.redoStack = [];
+        updateWidthButtons();
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const updateWidthButtons = (): void => {
+    if (!widthMode) return;
+    widthMode.undoBtn.disabled = widthMode.undoStack.length === 0;
+    widthMode.redoBtn.disabled = widthMode.redoStack.length === 0;
+  };
+
+  const applyWidths = (widths: WidthsMap): void => {
+    columnConfig = { ...columnConfig, widths: { ...widths } };
+    renderTableChrome();
+  };
+
+  const exitWidthMode = (save: boolean): void => {
+    if (!widthMode) return;
+    const mode = widthMode;
+    widthMode = null;
+    document.removeEventListener('keydown', mode.onKey, true);
+    mode.observer?.disconnect();
+    mode.overlay.remove();
+    mode.bar.remove();
+    root.classList.remove('is-width-editing');
+    if (mode.nav) {
+      mode.nav.style.position = mode.prevNavPosition;
+      mode.nav.style.zIndex = mode.prevNavZIndex;
+    }
+    if (save) {
+      saveColumnConfig(columnConfig, root.ownerDocument.defaultView);
+    } else {
+      columnConfig = { ...columnConfig, widths: { ...mode.entryWidths } };
+    }
+    renderTableChrome();
+    renderRows();
+  };
+
+  const enterWidthMode = (): void => {
+    if (widthMode) return;
+    const nav = document.querySelector<HTMLElement>('.topnav');
+    const headerEl = nav?.closest('header') ?? nav;
+    const top = headerEl?.getBoundingClientRect().bottom ?? 0;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'games-widths-overlay';
+    overlay.style.top = `${top}px`;
+    const bar = document.createElement('div');
+    bar.className = 'games-widths-bar';
+    bar.style.top = `${top}px`;
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', 'Column width editing');
+    const title = document.createElement('span');
+    title.className = 'games-widths-title';
+    title.textContent = 'Column widths';
+    const makeButton = (text: string, label: string, primary = false) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = primary ? 'cm-btn cm-btn--primary' : 'cm-btn';
+      button.textContent = text;
+      button.setAttribute('aria-label', label);
+      return button;
+    };
+    const undoBtn = makeButton('Undo', 'Undo column width change');
+    const redoBtn = makeButton('Redo', 'Redo column width change');
+    const resetBtn = makeButton('Reset', 'Reset column widths to when editing started');
+    const cancelBtn = makeButton('Cancel', 'Cancel column width changes');
+    const saveBtn = makeButton('Save changes', 'Save column widths', true);
+    saveBtn.classList.add('games-widths-save');
+    bar.append(title, undoBtn, redoBtn, resetBtn, cancelBtn, saveBtn);
+
+    const onKey = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === 'z' && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        undoWidths();
+      } else if (key === 'y' || (key === 'z' && event.shiftKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        redoWidths();
+      }
+    };
+    const undoWidths = (): void => {
+      if (!widthMode || widthMode.undoStack.length === 0) return;
+      widthMode.redoStack.push({ ...columnConfig.widths });
+      applyWidths(widthMode.undoStack.pop()!);
+      updateWidthButtons();
+    };
+    const redoWidths = (): void => {
+      if (!widthMode || widthMode.redoStack.length === 0) return;
+      widthMode.undoStack.push({ ...columnConfig.widths });
+      applyWidths(widthMode.redoStack.pop()!);
+      updateWidthButtons();
+    };
+    resetBtn.addEventListener('click', () => {
+      if (!widthMode) return;
+      widthMode.undoStack.push({ ...columnConfig.widths });
+      widthMode.redoStack = [];
+      applyWidths(widthMode.entryWidths);
+      updateWidthButtons();
+    });
+    undoBtn.addEventListener('click', undoWidths);
+    redoBtn.addEventListener('click', redoWidths);
+    cancelBtn.addEventListener('click', () => exitWidthMode(false));
+    saveBtn.addEventListener('click', () => exitWidthMode(true));
+
+    // Navigating away (the view root becomes hidden) discards unsaved
+    // width changes, exactly like Cancel.
+    const ObserverCtor =
+      root.ownerDocument.defaultView?.MutationObserver ??
+      (globalThis as { MutationObserver?: typeof MutationObserver }).MutationObserver;
+    const observer = ObserverCtor
+      ? new ObserverCtor(() => {
+          if (root.hidden) exitWidthMode(false);
+        })
+      : null;
+    observer?.observe(root, { attributes: true, attributeFilter: ['hidden'] });
+
+    const prevNavPosition = nav?.style.position ?? '';
+    const prevNavZIndex = nav?.style.zIndex ?? '';
+    if (nav) {
+      nav.style.position = 'relative';
+      nav.style.zIndex = '80';
+    }
+    widthMode = {
+      entryWidths: { ...columnConfig.widths },
+      undoStack: [],
+      redoStack: [],
+      overlay,
+      bar,
+      undoBtn,
+      redoBtn,
+      nav,
+      prevNavPosition,
+      prevNavZIndex,
+      observer,
+      onKey,
+    };
+    root.classList.add('is-width-editing');
+    document.body.append(overlay, bar);
+    document.addEventListener('keydown', onKey, true);
+    updateWidthButtons();
+    renderTableChrome();
+    renderRows();
+  };
+
+  const visibleColumns = (): ColumnId[] =>
+    columnConfig.visible;
+
+  /** Add the drag strip on a column's right border while width editing. */
+  const appendResizeHandle = (cell: HTMLElement, id: ColumnId): void => {
+    if (!widthMode) return;
+    const handle = document.createElement('span');
+    handle.className = 'games__col-resize-handle';
+    handle.setAttribute('aria-hidden', 'true');
+    handle.title = 'Drag to resize column';
+    handle.addEventListener('pointerdown', event =>
+      startColumnDrag(event, id, handle),
+    );
+    handle.addEventListener('click', event => event.stopPropagation());
+    cell.append(handle);
+  };
+
+  const renderTableChrome = (): void => {
+    const visible = visibleColumns();
+    const active = parseSort(browse.sort);
+    colgroupEl.replaceChildren(
+      ...visible.map(id => {
+        const col = document.createElement('col');
+        col.className = `games__col-${id}`;
+        const width = columnConfig.widths[id];
+        if (width) col.style.width = width;
+        return col;
+      }),
+    );
+    const tableEl = root.querySelector<HTMLTableElement>('.games__browse-table');
+    if (tableEl) {
+      const widths = visible.map(id => columnConfig.widths[id]);
+      tableEl.style.width = widths.every(width => width?.endsWith('px'))
+        ? `${widths.reduce((sum, width) => sum + (Number.parseInt(width!, 10) || 0), 0)}px`
+        : '';
+    }
+    headRowEl.replaceChildren(
+      ...visible.map(id => {
+        const th = document.createElement('th');
+        th.scope = 'col';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'games__col-sort';
+        button.setAttribute(
+          'aria-label',
+          `Sort by ${COLUMN_DEFS.find(def => def.id === id)!.label}`,
+        );
+        const label = document.createElement('span');
+        label.textContent = COLUMN_DEFS.find(def => def.id === id)!.label;
+        const arrow = document.createElement('span');
+        const key = SORT_KEY_FOR_COLUMN[id];
+        const isActive = active.field === key;
+        arrow.textContent = isActive && active.direction === 'asc' ? '▲' : '▼';
+        arrow.className = isActive
+          ? 'games__col-arrow is-active'
+          : 'games__col-arrow';
+        button.append(label, arrow);
+        button.addEventListener('click', () => applySort(key));
+        th.append(button);
+        appendResizeHandle(th, id);
+        return th;
+      }),
+    );
+    renderFilterRow(visible);
+  };
+
+  /** Second header row with a text input per visible column. Suggestions
+   *  come from the backend's distinct displayed values; typing applies the
+   *  exact-match filter immediately (debounced like text search). */
+  const renderFilterRow = (visible: ColumnId[]): void => {
+    root.querySelector('.games__filter-row')?.remove();
+    if (!filterRowOpen) return;
+    const rowEl = document.createElement('tr');
+    rowEl.className = 'games__filter-row';
+    // The filter row is a sibling of the header row, inside <thead>.
+    (headRowEl.parentElement ?? headRowEl).append(rowEl);
+    for (const id of visible) {
+      const td = document.createElement('td');
+      td.className = 'games__filter-cell';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'games__filter-input cm-input';
+      input.dataset.column = id;
+      input.value = browse.columnFilters[id] ?? '';
+      input.setAttribute(
+        'aria-label',
+        `Filter ${COLUMN_DEFS.find(def => def.id === id)!.label}`,
+      );
+      input.placeholder = COLUMN_DEFS.find(def => def.id === id)!.label;
+      input.autocomplete = 'off';
+      const list = document.createElement('ul');
+      list.className = 'games__filter-suggestions';
+      list.setAttribute('role', 'listbox');
+      list.hidden = true;
+      td.append(input, list);
+      appendResizeHandle(td, id);
+      rowEl.append(td);
+
+      let requestSeq = 0;
+      let inputFocused = false;
+      const hideList = (): void => {
+        list.hidden = true;
+        list.replaceChildren();
+      };
+      const loadSuggestions = async (): Promise<void> => {
+        const mySeq = ++requestSeq;
+        let values: string[] = [];
+        try {
+          values = await api.columnValues({
+            column: id,
+            search: input.value.trim() || null,
+            query: buildQuery(0),
+          });
+        } catch {
+          return;
+        }
+        if (mySeq !== requestSeq || !inputFocused) return;
+        list.replaceChildren();
+        for (const value of values) {
+          const item = document.createElement('li');
+          item.className = 'games__filter-suggestion';
+          item.setAttribute('role', 'option');
+          item.textContent = value;
+          item.addEventListener('mousedown', event => event.preventDefault());
+          item.addEventListener('click', () => {
+            input.value = value;
+            applyColumnFilter(id, value);
+            hideList();
+            input.focus();
+          });
+          list.append(item);
+        }
+        list.hidden = values.length === 0;
+      };
+      let suggestionTimer: ReturnType<typeof setTimeout> | undefined;
+      const scheduleSuggestions = (): void => {
+        clearTimeout(suggestionTimer);
+        suggestionTimer = setTimeout(() => void loadSuggestions(), 150);
+      };
+      input.addEventListener('focus', () => {
+        inputFocused = true;
+        scheduleSuggestions();
+      });
+      input.addEventListener('input', () => {
+        scheduleSuggestions();
+        clearTimeout(filterDebounce);
+        filterDebounce = setTimeout(() => applyColumnFilter(id, input.value), 200);
+      });
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Escape') hideList();
+        if (event.key === 'Enter' && !list.hidden) {
+          event.preventDefault();
+          list.querySelector<HTMLElement>('.games__filter-suggestion')?.click();
+        }
+      });
+      input.addEventListener('blur', () => {
+        inputFocused = false;
+        window.setTimeout(hideList, 120);
+      });
+    }
+  };
+
+  const applyColumnFilter = (id: ColumnId, value: string): void => {
+    browse.columnFilters = { ...browse.columnFilters, [id]: value };
+    updateFilterButtons();
+    void loadBrowse(false);
+  };
+
+  const applySort = (key: SortKey): void => {
+    const current = parseSort(browse.sort);
+    const direction =
+      current.field === key
+        ? current.direction === 'asc'
+          ? 'desc'
+          : 'asc'
+        : 'asc';
+    browse.sort = `${key}:${direction}`;
+    saveSortPref(browse.sort, root.ownerDocument.defaultView);
+    renderTableChrome();
+    void loadBrowse(false);
+  };
+
+  const cellTextFor = (
+    row: GameQueryRow,
+    id: ColumnId,
+    labels: { white: string; black: string },
+  ): { text: string | null; title?: string } => {
+    switch (id) {
+      case 'date':
+        return { text: row.date };
+      case 'white':
+        return { text: labels.white };
+      case 'black':
+        return { text: labels.black };
+      case 'result':
+        return { text: row.result };
+      case 'event':
+        return { text: row.event };
+      case 'eco':
+        return { text: row.eco };
+      case 'opening':
+        return { text: row.opening };
+      case 'folder':
+        return { text: row.source ?? row.collectionName };
+      case 'moves':
+        return {
+          text: row.moveCount != null ? String(row.moveCount) : null,
+          title:
+            row.plyCount != null ? `${row.plyCount} plies` : 'Ply count not extracted',
+        };
+      case 'whiteElo':
+        return { text: row.whiteElo != null ? String(row.whiteElo) : null };
+      case 'blackElo':
+        return { text: row.blackElo != null ? String(row.blackElo) : null };
+      case 'timeControl':
+        return { text: row.timeControlRaw ?? null };
+      case 'category':
+        // No time control recorded at all reads as '-', not 'unknown'
+        // (unknown is reserved for '?' / malformed controls).
+        return { text: row.timeControlRaw?.trim() ? (row.timeControlCategory ?? '—') : '—' };
+      case 'sourceType':
+        return {
+          text:
+            row.sourceKind === 'online'
+              ? 'Online'
+              : row.sourceKind === 'pgn'
+                ? 'PGN'
+                : row.sourceKind === 'internal'
+                  ? 'Manual'
+                  : row.sourcePlatform
+                    ? 'Online'
+                    : row.source
+                      ? 'PGN'
+                      : 'Manual',
+        };
+      case 'sourceDetail':
+        return {
+          text:
+            row.sourceLabel ??
+            row.source ??
+            (row.sourceKind === 'online' && row.sourcePlatform
+              ? row.sourcePlatform
+              : 'manual'),
+        };
+    }
   };
 
   const renderRows = (): void => {
@@ -643,24 +1438,21 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         'aria-label',
         `${whiteLabel} vs ${blackLabel}, ${row.result}, ${row.date ?? 'no date'}`,
       );
-      const cell = (className: string, text: string | null): HTMLTableCellElement => {
+      for (const columnId of visibleColumns()) {
         const td = document.createElement('td');
-        td.className = className;
-        td.textContent = text ?? '—';
-        return td;
-      };
-      item.append(
-        cell('games__browse-date', row.date),
-        cell('games__browse-white', whiteLabel),
-        cell('games__browse-black', blackLabel),
-        cell('games__browse-result', row.result),
-        cell('games__browse-event', row.event),
-        cell('games__browse-eco', row.eco),
-        cell('games__browse-opening', row.opening),
-        cell('games__browse-collection', row.source ?? row.collectionName),
-      );
+        td.className = `games__browse-${columnId === 'folder' ? 'collection' : columnId === 'category' ? 'time-category' : columnId}`;
+        const { text, title } = cellTextFor(row, columnId, {
+          white: whiteLabel,
+          black: blackLabel,
+        });
+        td.textContent = text?.trim() ? text : '—';
+        if (title) td.title = title;
+        appendResizeHandle(td, columnId);
+        item.append(td);
+      }
       // Clicking a row selects it; opening is an explicit action in the toolbar.
       const toggle = (): void => {
+        if (widthMode) return;
         if (selectedGames.has(row.id)) selectedGames.delete(row.id);
         else selectedGames.add(row.id);
         item.dataset.selected = String(selectedGames.has(row.id));
@@ -671,9 +1463,11 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       // A fast double-click opens the game. The two native clicks still ran
       // toggle() and cancel each other out, so a slower pair of clicks keeps
       // selecting/deselecting instead of opening anything.
-      item.addEventListener('dblclick', () => openRow(row.id));
+      item.addEventListener('dblclick', () => {
+        if (!widthMode) openRow(row.id);
+      });
       item.addEventListener('keydown', e => {
-        if (e.key === 'Enter' || e.key === ' ') {
+        if (!widthMode && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
           toggle();
         }
@@ -846,6 +1640,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     renderBulk();
     filterDropdown = renderCollectionFilterDropdown(locationEl, tree, selectedFilterKeys, keys => {
       selectedFilterKeys = keys;
+      persistFolderFilter(selectedFilterKeys, root.ownerDocument.defaultView);
       activeTreeNodeKey = null;
       renderTree();
       void loadBrowse(false);
@@ -881,9 +1676,9 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   const loadMeta = async (): Promise<void> => {
     const mine = ++metaSeq;
     try {
-      const nextPlayers = await api.queryPlayers({ limit: 500 });
+      const nextPlayers = await loadAllPlayers(api);
       if (mine !== metaSeq) return;
-      players = nextPlayers.items;
+      players = nextPlayers;
       syncPlayerFilters();
       renderLocationOptions();
     } catch (e) {
@@ -898,6 +1693,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   const clearFilters = (): void => {
     clearTimeout(searchDebounce);
     browse = { ...freshBrowse(), sort: browse.sort, includeUndated: browse.includeUndated };
+    updateFilterButtons();
     searchEl.value = '';
     playerCombo.hide();
     opponentCombo.hide();
@@ -909,8 +1705,9 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     undatedEl.checked = browse.includeUndated;
     browse.location = ALL_NODE_KEY;
     activeTreeNodeKey = null;
-    selectedFilterKeys = [];
-    filterDropdown?.setKeys([]);
+    selectedFilterKeys = [...flattenLeaves(tree.roots)];
+    persistFolderFilter(selectedFilterKeys, root.ownerDocument.defaultView);
+    filterDropdown?.setKeys(selectedFilterKeys);
     syncPlayerFilters();
     renderTree();
     renderLocationOptions();
@@ -927,6 +1724,16 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       const nextTree = await api.libraryTree();
       if (mySeq !== seq) return;
       tree = nextTree;
+      const folderLeaves = flattenLeaves(tree.roots);
+      if (!folderFilterReady) {
+        const saved = readFolderFilter(root.ownerDocument.defaultView);
+        selectedFilterKeys = saved
+          ? saved.filter(key => folderLeaves.includes(key))
+          : [...folderLeaves];
+        folderFilterReady = true;
+      } else {
+        selectedFilterKeys = selectedFilterKeys.filter(key => folderLeaves.includes(key));
+      }
       if (!expandedSeeded) {
         seedExpanded(tree.roots);
         expandedSeeded = true;
@@ -991,17 +1798,247 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     browse.includeUndated = undatedEl.checked;
     applyFilterChange();
   });
-  sortEl.addEventListener('change', () => {
-    browse.sort = sortEl.value;
+  // Columns dialog: drag to reorder within Shown / Not shown (the two
+  // sections are a hard boundary), checkboxes move columns across it.
+  // Buttons mirror the drag moves for keyboard/touch use.
+  const openColumnsDialog = (): void => {
+    const { overlay, panel } = dialogShell();
+    panel.classList.add('games-columns-dialog');
+    panel.setAttribute('aria-label', 'Table columns');
+    const heading = document.createElement('h3');
+    heading.className = 'cm-dialog-title';
+    heading.textContent = 'Table columns';
+    const note = document.createElement('p');
+    note.className = 'cm-dialog-note';
+    note.textContent =
+      'Drag rows to reorder within a section. Uncheck a shown column to move it to Not shown; check a hidden column to show it again.';
+    const shownHeading = document.createElement('h4');
+    shownHeading.textContent = 'Shown';
+    const shownList = document.createElement('div');
+    shownList.className = 'games-columns-list';
+    const hiddenHeading = document.createElement('h4');
+    hiddenHeading.textContent = 'Not shown';
+    const hiddenList = document.createElement('div');
+    hiddenList.className = 'games-columns-list';
+    const actions = document.createElement('div');
+    actions.className = 'cm-actions';
+    const widthsBtn = document.createElement('button');
+    widthsBtn.type = 'button';
+    widthsBtn.className = 'cm-btn games-columns-widths-btn';
+    widthsBtn.textContent = 'Column widths…';
+    widthsBtn.addEventListener('click', () => {
+      close();
+      enterWidthMode();
+    });
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.className = 'cm-btn cm-btn--primary';
+    done.textContent = 'Done';
+    actions.append(widthsBtn, done);
+    panel.append(heading, note, shownHeading, shownList, hiddenHeading, hiddenList, actions);
+
+    let drag: { id: ColumnId; section: 'visible' | 'hidden' } | null = null;
+    const close = (): void => {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') close();
+    };
+    document.addEventListener('keydown', onKey, true);
+    done.addEventListener('click', close);
+
+    const persistAndRender = (): void => {
+      saveColumnConfig(columnConfig, root.ownerDocument.defaultView);
+      renderTableChrome();
+      renderRows();
+      renderSections();
+    };
+    const toggleColumn = (id: ColumnId): void => {
+      if (columnConfig.visible.includes(id)) {
+        columnConfig = {
+          visible: columnConfig.visible.filter(v => v !== id),
+          hidden: [...columnConfig.hidden, id],
+          widths: columnConfig.widths,
+        };
+      } else {
+        columnConfig = {
+          visible: [...columnConfig.visible, id],
+          hidden: columnConfig.hidden.filter(v => v !== id),
+          widths: columnConfig.widths,
+        };
+      }
+      persistAndRender();
+    };
+    const reorderInSection = (
+      section: 'visible' | 'hidden',
+      id: ColumnId,
+      target: number,
+    ): void => {
+      const list = [...columnConfig[section]];
+      const from = list.indexOf(id);
+      if (from < 0) return;
+      list.splice(from, 1);
+      list.splice(Math.max(0, Math.min(target, list.length)), 0, id);
+      columnConfig = { ...columnConfig, [section]: list };
+      persistAndRender();
+    };
+
+    const renderSections = (): void => {
+      const buildRow = (section: 'visible' | 'hidden', id: ColumnId, index: number) => {
+        const def = COLUMN_DEFS.find(d => d.id === id)!;
+        const rowEl = document.createElement('div');
+        rowEl.className = 'games-columns-row';
+        rowEl.draggable = true;
+        rowEl.dataset.columnId = id;
+        const grip = document.createElement('span');
+        grip.className = 'games-columns-grip';
+        grip.setAttribute('aria-hidden', 'true');
+        grip.textContent = '⠿';
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = section === 'visible';
+        checkbox.setAttribute('aria-label', `Show ${def.label}`);
+        checkbox.addEventListener('change', () => toggleColumn(id));
+        label.append(checkbox, document.createTextNode(def.label));
+        const moveButton = (text: string, aria: string, delta: number) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'games-columns-move';
+          button.textContent = text;
+          button.setAttribute('aria-label', aria);
+          button.addEventListener('click', () => reorderInSection(section, id, index + delta));
+          return button;
+        };
+        rowEl.append(
+          grip,
+          label,
+          moveButton('↑', `Move ${def.label} earlier`, -1),
+          moveButton('↓', `Move ${def.label} later`, 1),
+        );
+        rowEl.addEventListener('dragstart', event => {
+          drag = { id, section };
+          rowEl.classList.add('is-dragging');
+          event.dataTransfer?.setData('text/plain', id);
+        });
+        rowEl.addEventListener('dragend', () => {
+          drag = null;
+          shownList
+            .querySelectorAll('.is-drop-target')
+            .forEach(el => el.classList.remove('is-drop-target'));
+          rowEl.classList.remove('is-dragging');
+        });
+        rowEl.addEventListener('dragover', event => {
+          // Boundary rule: a drag only ever lands inside its own section.
+          if (!drag || drag.section !== section) return;
+          event.preventDefault();
+          rowEl.classList.add('is-drop-target');
+        });
+        rowEl.addEventListener('dragleave', () => {
+          rowEl.classList.remove('is-drop-target');
+        });
+        rowEl.addEventListener('drop', event => {
+          if (!drag || drag.section !== section) return;
+          event.preventDefault();
+          reorderInSection(section, drag.id, index);
+          drag = null;
+        });
+        return rowEl;
+      };
+      shownList.replaceChildren(
+        ...columnConfig.visible.map((id, index) => buildRow('visible', id, index)),
+      );
+      hiddenList.replaceChildren(
+        ...columnConfig.hidden.map((id, index) => buildRow('hidden', id, index)),
+      );
+    };
+    renderSections();
+    done.focus();
+  };
+  columnsBtn.addEventListener('click', openColumnsDialog);
+  const setFilterRowOpen = (open: boolean): void => {
+    filterRowOpen = open;
+    renderTableChrome();
+    updateFilterButtons();
+    if (open) {
+      headRowEl.querySelector<HTMLInputElement>('.games__filter-input')?.focus();
+    }
+  };
+  filterBtn.addEventListener('click', () => setFilterRowOpen(!filterRowOpen));
+
+  // Compact, read-only descriptions of the active basic filters, shown in
+  // the advanced dialog's "Also applied" section. Advanced conditions are
+  // deliberately not included (and not counted as advanced either way).
+  const basicFilterDescriptions = (): string[] => {
+    const out: string[] = [];
+    if (browse.search.trim()) out.push(`Search: ${browse.search.trim()}`);
+    if (browse.playerId) {
+      const name = players.find(player => player.id === browse.playerId)?.name ?? browse.playerId;
+      out.push(`Player: ${name}${browse.color ? ` (${browse.color})` : ''}`);
+    }
+    if (browse.opponentId) {
+      const name = players.find(player => player.id === browse.opponentId)?.name ?? browse.opponentId;
+      out.push(`Opponent: ${name}`);
+    }
+    if (browse.result) out.push(`Result: ${browse.result}`);
+    if (browse.dateFrom.trim()) out.push(`Date from: ${browse.dateFrom.trim()}`);
+    if (browse.dateTo.trim()) out.push(`Date to: ${browse.dateTo.trim()}`);
+    if (!browse.includeUndated) out.push('Undated games hidden');
+    if (hasLocationFilter()) out.push(`Folders: ${selectedFilterKeys.length} selected`);
+    for (const [column, value] of Object.entries(browse.columnFilters) as [ColumnId, string][]) {
+      if (!value?.trim()) continue;
+      const label = COLUMN_DEFS.find(def => def.id === column)?.label ?? column;
+      out.push(`${label}: ${value.trim()}`);
+    }
+    return out;
+  };
+
+  const openAdvancedFilters = async (): Promise<void> => {
+    try {
+      if (players.length === 0) players = await loadAllPlayers(api);
+      const fields = await api.filterSchema();
+      const applied = await advancedFilterDialog(fields, {
+        initial: advancedConditions,
+        basicFilters: basicFilterDescriptions(),
+        players,
+        api,
+        query: buildQuery(0),
+        previewCount: async conditions => {
+          const response = await api.queryGames({
+            ...buildQuery(0),
+            advanced: { logic: 'and', conditions },
+            limit: 1,
+            offset: 0,
+          });
+          return response.total;
+        },
+      });
+      if (applied === null) return;
+      advancedConditions = applied;
+      updateAdvancedButton();
+      void loadBrowse(false);
+    } catch (error) {
+      showError(error instanceof Error ? error.message : String(error));
+    }
+  };
+  advancedBtn.addEventListener('click', () => void openAdvancedFilters());
+  filterDoneBtn.addEventListener('click', () => setFilterRowOpen(false));
+  clearColumnFiltersBtn.addEventListener('click', () => {
+    browse.columnFilters = {};
+    updateFilterButtons();
+    renderTableChrome();
     void loadBrowse(false);
   });
+  updateFilterButtons();
+
+  renderTableChrome();
   clearBtn.addEventListener('click', () => clearFilters());
   moreBtn.addEventListener('click', () => {
     if (rows.length < total) void loadBrowse(true);
   });
 
   newCollectionBtn.addEventListener('click', () => void createCollectionFromPrompt());
-  exportFilteredBtn.addEventListener('click', () => void exportGames(false));
   bulkExportBtn.addEventListener('click', () => void exportGames(true));
   bulkOpenBtn.addEventListener('click', () => openSelected());
   bulkDeleteBtn.addEventListener('click', () => void deleteSelected());
@@ -1099,7 +2136,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       const [game, allCollections, knownPlayers, knownEvents] = await Promise.all([
         api.getGame(id),
         api.libraryTree(),
-        api.queryPlayers({ limit: 500 }),
+        loadAllPlayers(api),
         api.listGameEvents(),
       ]);
       const values = await gameFormDialog(
@@ -1116,7 +2153,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
           collectionIds: game.collectionIds,
         },
         allCollections,
-        knownPlayers.items.map(player => ({ id: player.id, name: player.name })),
+        knownPlayers.map(player => ({ id: player.id, name: player.name })),
         knownEvents,
       );
       if (!values) return;

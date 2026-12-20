@@ -7,8 +7,10 @@
 // Games browse (read-only: the PGN loads, nothing is written back).
 import { dialogShell } from './dialogs';
 import { participantLabels } from './gameDisplay';
+import { matchesPlayerSearch, normalizePlayerSearch } from './playerSearch';
 import {
   library,
+  loadAllPlayers,
   type GameQueryRow,
   type LibraryApi,
   type DuplicatePlayerName,
@@ -553,8 +555,10 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     const field = document.createElement('label');
     field.className = 'cm-field';
     field.textContent = 'Merge into';
-    // Typeable, with the existing players as suggestions: the target must be
-    // a real player in the list, never a new name.
+    // Typeable dropdown, following the Games player selectors: the input
+    // stays a plain text field and the suggestions open right under it.
+    const fieldWrap = document.createElement('div');
+    fieldWrap.className = 'player-merge-dialog__field';
     const input = document.createElement('input');
     input.className = 'cm-input';
     input.type = 'text';
@@ -562,9 +566,15 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     input.spellcheck = false;
     input.placeholder = 'Player name';
     input.dataset.field = 'merge-target';
-    const list = document.createElement('datalist');
-    list.id = `player-merge-targets-${Date.now()}`;
-    input.setAttribute('list', list.id);
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-expanded', 'false');
+    const matchesEl = document.createElement('ul');
+    matchesEl.className = 'player-merge-dialog__suggestions';
+    matchesEl.setAttribute('role', 'listbox');
+    matchesEl.setAttribute('aria-label', 'Player suggestions');
+    matchesEl.hidden = true;
+    fieldWrap.append(input, matchesEl);
     const errorEl = document.createElement('p');
     errorEl.className = 'cm-error player-merge-dialog__error';
     errorEl.hidden = true;
@@ -579,8 +589,8 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     confirm.className = 'cm-btn cm-btn--primary';
     confirm.textContent = 'Merge';
     actions.append(cancel, confirm);
-    field.append(input);
-    panel.append(title, text, field, list, errorEl, actions);
+    field.append(fieldWrap);
+    panel.append(title, text, field, errorEl, actions);
 
     const done = (): void => {
       document.removeEventListener('keydown', onKey, true);
@@ -589,33 +599,83 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (!matchesEl.hidden) {
+          hideMatches();
+          return;
+        }
         done();
       }
     };
     document.addEventListener('keydown', onKey, true);
     cancel.addEventListener('click', done);
 
-    const normalize = (value: string): string =>
-      value.trim().replace(/\s+/g, ' ').toLowerCase();
-
+    let allPlayers: PlayerWithStats[] = [];
     try {
-      const all = await api.queryPlayers({ limit: 500 });
-      for (const candidate of all.items) {
-        if (candidate.id === player.id) continue;
-        const option = document.createElement('option');
-        option.value = candidate.name;
-        list.append(option);
-      }
+      allPlayers = await loadAllPlayers(api);
     } catch (e) {
       errorEl.textContent = e instanceof Error ? e.message : String(e);
       errorEl.hidden = false;
     }
 
+    // Suggestions follow the same exact normalized substring rule as the
+    // resolution below: lowercase, whitespace removed, contiguous match only.
+    const suggestions = (): PlayerWithStats[] =>
+      allPlayers
+        .filter(candidate => candidate.id !== player.id)
+        .filter(candidate => matchesPlayerSearch(candidate.name, input.value))
+        .slice(0, 100);
+    const hideMatches = (): void => {
+      matchesEl.hidden = true;
+      matchesEl.replaceChildren();
+      input.setAttribute('aria-expanded', 'false');
+    };
+    const renderMatches = (): void => {
+      matchesEl.replaceChildren();
+      for (const candidate of suggestions()) {
+        const option = document.createElement('li');
+        option.className = 'player-merge-dialog__suggestion';
+        option.setAttribute('role', 'option');
+        option.dataset.playerId = candidate.id;
+        option.textContent = candidate.name;
+        option.addEventListener('mousedown', event => event.preventDefault());
+        option.addEventListener('click', () => {
+          input.value = candidate.name;
+          hideMatches();
+          input.focus();
+        });
+        matchesEl.append(option);
+      }
+      const show = allPlayers.length > 0 && matchesEl.children.length > 0;
+      matchesEl.hidden = !show;
+      input.setAttribute('aria-expanded', String(show));
+    };
+    input.addEventListener('focus', renderMatches);
+    input.addEventListener('input', renderMatches);
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        hideMatches();
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        const first = matchesEl.querySelector<HTMLElement>('.player-merge-dialog__suggestion');
+        if (first && !matchesEl.hidden) first.click();
+        else submit();
+      }
+    });
+    input.addEventListener('blur', () => window.setTimeout(hideMatches, 120));
+
     const resolveTarget = async (typed: string): Promise<string> => {
-      const wanted = normalize(typed);
-      if (!wanted) throw new Error('Enter the name of the player to merge into.');
-      const found = await api.queryPlayers({ search: typed.trim(), limit: 50 });
-      const exact = found.items.filter(candidate => normalize(candidate.name) === wanted);
+      if (!normalizePlayerSearch(typed)) {
+        throw new Error('Enter the name of the player to merge into.');
+      }
+      // The same matcher decides what is listed; the exact normalized name
+      // then picks the single target.
+      const found = allPlayers.filter(candidate =>
+        matchesPlayerSearch(candidate.name, typed),
+      );
+      const exact = found.filter(
+        candidate =>
+          normalizePlayerSearch(candidate.name) === normalizePlayerSearch(typed),
+      );
       if (exact.length === 0) {
         throw new Error(`No player named '${typed.trim()}' exists. Merge into an existing player.`);
       }
@@ -647,12 +707,6 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
         });
     };
     confirm.addEventListener('click', submit);
-    input.addEventListener('keydown', event => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        submit();
-      }
-    });
     input.focus();
   };
 

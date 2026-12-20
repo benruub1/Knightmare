@@ -7,26 +7,10 @@
 use super::time;
 
 /// The value of a PGN header (`[White "…"]`), including headers whose value
-/// contains a quote. Returns `None` for a malformed line.
+/// contains a quote. Returns `None` for a malformed line. Delegates to the
+/// shared metadata extraction in the library database module.
 pub fn header(pgn: &str, key: &str) -> Option<String> {
-    let prefix = format!("[{key}");
-    for line in pgn.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix(&prefix) else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        if !rest.starts_with([' ', '\t', '"']) {
-            continue;
-        }
-        let Some(rest) = rest.trim_start().strip_prefix('"') else {
-            continue;
-        };
-        if let Some(end) = rest.rfind('"') {
-            return Some(rest[..end].to_string());
-        }
-    }
-    None
+    crate::db::game_metadata::extract_header(pgn, key)
 }
 
 /// The game's UTC start time from `UTCDate`/`UTCTime`, falling back to

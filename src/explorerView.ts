@@ -13,6 +13,7 @@
 // include games the library would not show for the same filters.
 import {
   library,
+  loadAllPlayers,
   type ExplorerMove,
   type ExplorerQuery,
   type ExplorerResponse,
@@ -1009,10 +1010,10 @@ export function initExplorerView(
     try {
       const [nextTree, playerList] = await Promise.all([
         api.libraryTree(),
-        api.queryPlayers({ limit: 500 }),
+        loadAllPlayers(api),
       ]);
       tree = nextTree;
-      players = playerList.items;
+      players = playerList;
       renderFilters();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);

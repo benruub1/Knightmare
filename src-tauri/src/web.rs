@@ -622,6 +622,12 @@ fn dispatch_command(
         "db_game_export" => call!(args, db::db_game_export, (db.clone(),), {
             input: db::GameQueryInput,
         }),
+        "db_metadata_backfill_dry_run" => to_value(db::db_metadata_backfill_dry_run(db.clone())),
+        "db_metadata_backfill_run" => to_value(db::db_metadata_backfill_run(db.clone())),
+        "db_game_column_values" => call!(args, db::db_game_column_values, (db.clone(),), {
+            input: db::GameColumnValuesInput,
+        }),
+        "db_filter_schema" => to_value(db::db_filter_schema()),
         "db_game_sources" => to_value(db::db_game_sources(db.clone())),
         "db_game_source_counts" => to_value(db::db_game_source_counts(db.clone())),
         "db_game_events" => to_value(db::db_game_events(db.clone())),

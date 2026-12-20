@@ -72,13 +72,6 @@ test('nav: header exposes brand, three section groups, and a settings link', () 
   assert.ok(analysisMenu, 'Analysis hover menu missing');
   assert.equal(analysisMenu.getAttribute('aria-label'), 'Analysis pages');
 
-  const tabs = doc.querySelector<HTMLElement>('.library-tabs')!;
-  assert.equal(tabs.hidden, true, 'library tabs are hidden until Library is active');
-  assert.deepEqual(
-    [...tabs.querySelectorAll('a')].map(a => a.textContent?.trim()),
-    ['Games', 'Studies', 'Positions'],
-  );
-
   const settings = header!.querySelector<HTMLAnchorElement>('.site-buttons a.icon-btn[data-view="settings"]');
   assert.ok(settings, 'settings link missing');
   assert.equal(settings!.getAttribute('aria-label'), 'Settings');
@@ -96,9 +89,11 @@ test('nav: implemented sections are enabled; Statistics stays an honest placehol
     'top-level sections are analysis + library (opening Games) + players',
   );
   assert.deepEqual(
-    [...doc.querySelectorAll('.library-tabs [data-view]')].map(el => el.getAttribute('data-view')),
+    [...doc.querySelectorAll('[aria-label="Library sections"] [data-view]')].map(el =>
+      el.getAttribute('data-view'),
+    ),
     ['games', 'study', 'library'],
-    'games, studies, and positions live under Library',
+    'games, studies, and positions live under the Library menu',
   );
 
   const soon = [...topnav.querySelectorAll<HTMLElement>('a:not([data-view])')];
@@ -134,13 +129,13 @@ test('nav: brand click selects the Analysis view', () => {
 test('nav: library sub-sections keep the Library group active', () => {
   selected = [];
   const library = doc.querySelector<HTMLElement>('.topnav__group > a[data-nav-group="library"]')!;
-  const games = doc.querySelector<HTMLElement>('.library-tabs [data-view="games"]')!;
+  const games = doc.querySelector<HTMLElement>('[aria-label="Library sections"] [data-view="games"]')!;
   click(games);
   assert.deepEqual(selected, ['games']);
   assert.ok(library.classList.contains('active'));
   assert.ok(games.classList.contains('active'));
   assert.equal(games.getAttribute('aria-current'), 'page');
-  const positions = doc.querySelector<HTMLElement>('.library-tabs [data-view="library"]')!;
+  const positions = doc.querySelector<HTMLElement>('[aria-label="Library sections"] [data-view="library"]')!;
   click(positions);
   assert.deepEqual(selected, ['games', 'library']);
   assert.ok(positions.classList.contains('active'));

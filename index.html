@@ -111,11 +111,6 @@
         </button>
       </div>
     </header>
-    <nav class="library-tabs" aria-label="Library sections" hidden>
-      <a data-view="games" href="#">Games</a>
-      <a data-view="study" href="#">Studies</a>
-      <a data-view="library" href="#">Positions</a>
-    </nav>
     <main class="analyse">
       <div class="analyse__pages">
         <aside class="analyse__left" data-layout-column="left" aria-label="Library filters and moves">
@@ -489,7 +484,7 @@
     </main>
     <main class="games" hidden aria-label="Games">
       <section class="games__import">
-        <h2>Game library</h2>
+        <h2>PGN import</h2>
         <button type="button" class="games__import-button">Import PGN</button>
         <div class="games__progress" role="status" hidden>Importing…</div>
         <div class="games__error" role="alert" hidden></div>
@@ -530,26 +525,16 @@
               <option value="1/2-1/2">½–½</option>
               <option value="*">*</option>
             </select>
-            <input class="games__browse-from" type="text" placeholder="From YYYY-MM-DD" aria-label="Date from" />
-            <input class="games__browse-to" type="text" placeholder="To YYYY-MM-DD" aria-label="Date to" />
+            <input class="games__browse-from" type="text" placeholder="From YYYY.MM.DD" aria-label="Date from" />
+            <input class="games__browse-to" type="text" placeholder="To YYYY.MM.DD" aria-label="Date to" />
             <label class="games__browse-undated">
               <input class="games__browse-include-undated" type="checkbox" checked />
               Include undated
             </label>
             <div class="games__browse-break" aria-hidden="true"></div>
             <div class="games__browse-location filter-dropdown" aria-label="Filter by folder"></div>
-            <select class="games__browse-sort" aria-label="Sort games">
-              <option value="date:desc">Newest first</option>
-              <option value="date:asc">Oldest first</option>
-              <option value="white:asc">White A–Z</option>
-              <option value="white:desc">White Z–A</option>
-              <option value="black:asc">Black A–Z</option>
-              <option value="black:desc">Black Z–A</option>
-              <option value="result:asc">Result ascending</option>
-              <option value="result:desc">Result descending</option>
-            </select>
+            <button type="button" class="games__advanced-button" aria-haspopup="dialog">Advanced filters</button>
             <button type="button" class="games__browse-clear">Clear filters</button>
-            <button type="button" class="games__browse-export">Export filtered PGN</button>
           </div>
         </div>
         <div class="games__browse-error" role="status"></div>
@@ -565,9 +550,18 @@
             <button type="button" class="games__bulk-edit">Edit</button>
             <button type="button" class="games__bulk-export">Export</button>
           </div>
+          <button type="button" class="games__filter-button" title="Column filters" aria-label="Column filters" aria-expanded="false">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h12L9.5 8.5v4l-3 1.5v-5.5L2 3z"/></svg>
+            <span class="games__filter-badge" hidden>0</span>
+          </button>
+          <button type="button" class="games__filter-done cm-btn" hidden>Done</button>
+          <button type="button" class="games__clear-column-filters cm-btn" hidden>Clear filters</button>
+          <button type="button" class="games__columns-button" title="Table columns" aria-label="Table columns">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.1l1.7 1.7L5.9 10.8l-2.3.6.6-2.3L11.2 2.1z"/><path d="M10.2 3.1l1.7 1.7"/></svg>
+          </button>
         </div>
         <table class="games__browse-table">
-          <colgroup>
+          <colgroup id="games-colgroup">
             <col class="games__col-date" />
             <col class="games__col-player" />
             <col class="games__col-player" />
@@ -578,7 +572,7 @@
             <col class="games__col-collection" />
           </colgroup>
           <thead>
-            <tr>
+            <tr id="games-head-row">
               <th scope="col">Date</th>
               <th scope="col">White</th>
               <th scope="col">Black</th>

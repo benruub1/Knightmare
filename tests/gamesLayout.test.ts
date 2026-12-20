@@ -33,3 +33,24 @@ test('the players toolbar has no standalone Online accounts button', () => {
   assert.match(html, /class="players__add"/, 'Add player stays');
   assert.match(html, /class="players__accounts"/, 'per-profile account panel stays');
 });
+
+
+test('the games table width editor keeps resize handles above the page overlay', () => {
+  const handleRule = css.match(/\.games__col-resize-handle\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(handleRule, /position:\s*absolute/);
+  assert.match(handleRule, /cursor:\s*col-resize/);
+  assert.match(handleRule, /right:\s*0/);
+  assert.match(css, /\.is-width-editing \.games__browse-table\s*\{[^}]*z-index:\s*65/s);
+});
+
+test('the games filter toolbar controls share one box model', () => {
+  const toolbarButtons =
+    css.match(
+      /\.games__browse-toolbar \.filter-dropdown__button,\s*\.games__advanced-button,\s*\.games__browse-clear\s*\{([^}]*)\}/,
+    )?.[1] ?? '';
+  assert.match(toolbarButtons, /min-height:\s*1\.9rem/);
+  assert.match(toolbarButtons, /background:/);
+  assert.match(toolbarButtons, /border:/);
+  assert.match(toolbarButtons, /font-size:\s*0\.85rem/);
+  assert.match(css, /\.games__advanced-button\.is-active\s*\{/);
+});

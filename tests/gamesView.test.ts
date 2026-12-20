@@ -11,6 +11,7 @@ import { JSDOM } from 'jsdom';
 
 import {
   createLibraryApi,
+  type FilterFieldDef,
   type GameQueryRow,
   type GameSourceSummary,
   type Invoke,
@@ -125,6 +126,46 @@ const libraryTree = (): LibraryTree => ({
     ], null, null, { kind: 'collection', id: 'c1', classification: null, system: false, platform: null }),
   ],
 });
+
+const filterSchemaFixture = (): FilterFieldDef[] => [
+  {
+    id: 'whitePlayer', label: 'White player', dataType: 'entity',
+    operators: ['is', 'isNot', 'contains', 'notContains', 'startsWith', 'endsWith', 'isEmpty', 'isNotEmpty'],
+    options: [], autocomplete: 'player',
+  },
+  {
+    id: 'whiteRating', label: 'White rating', dataType: 'number',
+    operators: ['equals', 'greaterThan', 'between', 'isEven', 'isEmpty'],
+    options: [], autocomplete: null,
+  },
+  {
+    id: 'opening', label: 'Opening', dataType: 'text',
+    operators: ['is', 'contains', 'startsWith', 'isEmpty'],
+    options: [], autocomplete: 'opening',
+  },
+  {
+    id: 'moves', label: 'Moves', dataType: 'number',
+    operators: ['equals', 'greaterThan', 'lessThan', 'between', 'divisibleBy'],
+    options: [], autocomplete: null,
+  },
+  {
+    id: 'date', label: 'Date', dataType: 'date',
+    operators: ['on', 'before', 'after', 'between'],
+    options: [], autocomplete: null,
+  },
+  {
+    id: 'timeCategory', label: 'Time category', dataType: 'select',
+    operators: ['is', 'isNot', 'isOneOf', 'isEmpty'],
+    options: ['bullet', 'blitz', 'rapid', 'classical', 'correspondence', 'untimed', 'unknown'],
+    autocomplete: null,
+  },
+  {
+    id: 'result', label: 'Result', dataType: 'select',
+    operators: ['is', 'isOneOf', 'isEmpty'],
+    options: ['1-0', '0-1', '1/2-1/2', '*'],
+    autocomplete: null,
+  },
+];
 
 // --- fake backend ----------------------------------------------------------
 
@@ -244,9 +285,13 @@ class GamesBackend {
         const input = (args.input as Record<string, unknown> | undefined) ?? {};
         const limit = (input.limit as number | undefined) ?? 100;
         const offset = (input.offset as number | undefined) ?? 0;
+        const search = String(input.search ?? '').trim().toLowerCase();
+        const matched = search
+          ? this.players.filter(p => p.name.toLowerCase().includes(search))
+          : this.players;
         return {
-          items: this.players.slice(offset, offset + limit).map(p => ({ ...p })),
-          total: this.players.length,
+          items: matched.slice(offset, offset + limit).map(p => ({ ...p })),
+          total: matched.length,
           limit,
           offset,
         };
@@ -262,6 +307,27 @@ class GamesBackend {
           limit,
           offset,
         };
+      }
+      case 'db_filter_schema':
+        return filterSchemaFixture();
+      case 'db_game_column_values': {
+        const input = (args.input as Record<string, unknown> | undefined) ?? {};
+        const column = String(input.column ?? '');
+        const search = String(input.search ?? '').trim().toLowerCase();
+        const values = this.games.map(g => {
+          switch (column) {
+            case 'event': return g.event ?? '-';
+            case 'result': return g.result;
+            case 'opening': return g.opening;
+            case 'eco': return g.eco;
+            case 'timeControl': return g.timeControlRaw;
+            case 'sourceDetail': return g.sourceLabel;
+            default: return '';
+          }
+        });
+        return [...new Set(values)]
+          .filter(v => v && (!search || v.toLowerCase().includes(search)))
+          .sort();
       }
       case 'db_game_import': {
         if (this.importError) throw new Error(this.importError);
@@ -285,7 +351,6 @@ interface Harness {
   view: GamesView;
   shell: HTMLElement;
   importButtonEl: HTMLButtonElement;
-  exportFilteredBtn: HTMLButtonElement;
   progressEl: HTMLElement;
   errorEl: HTMLElement;
   summaryEl: HTMLElement;
@@ -297,7 +362,6 @@ interface Harness {
   opponentSuggestionsEl: HTMLElement;
   resultEl: HTMLSelectElement;
   locationEl: HTMLElement;
-  sortEl: HTMLSelectElement;
   clearBtn: HTMLButtonElement;
   statusEl: HTMLElement;
   rowsEl: HTMLElement;
@@ -335,7 +399,6 @@ const harness = (backend = new GamesBackend()): Harness => {
     view,
     shell: root,
     importButtonEl: root.querySelector<HTMLButtonElement>('.games__import-button')!,
-    exportFilteredBtn: root.querySelector<HTMLButtonElement>('.games__browse-export')!,
     progressEl: root.querySelector<HTMLElement>('.games__progress')!,
     errorEl: root.querySelector<HTMLElement>('.games__error')!,
     summaryEl: root.querySelector<HTMLElement>('.games__summary')!,
@@ -347,7 +410,6 @@ const harness = (backend = new GamesBackend()): Harness => {
     opponentSuggestionsEl: root.querySelector<HTMLElement>('.games__opponent-suggestions')!,
     resultEl: root.querySelector<HTMLSelectElement>('.games__browse-result')!,
     locationEl: root.querySelector<HTMLElement>('.games__browse-location')!,
-    sortEl: root.querySelector<HTMLSelectElement>('.games__browse-sort')!,
     clearBtn: root.querySelector<HTMLButtonElement>('.games__browse-clear')!,
     statusEl: root.querySelector<HTMLElement>('.games__browse-status')!,
     rowsEl: root.querySelector<HTMLElement>('.games__browse-rows')!,
@@ -755,15 +817,6 @@ test('gamesView: move games modal restricts destinations and sends the command',
   h.shell.remove();
 });
 
-test('gamesView: filtered PGN export asks the backend', async () => {
-  const h = harness();
-  await h.view.refresh();
-  h.exportFilteredBtn.click();
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(h.backend.called('db_game_export').length, 1);
-  h.shell.remove();
-});
-
 test('gamesView: rows select on click; opening is an explicit action', async () => {
   const h = harness();
   h.backend.games = [row('g1'), row('g2', { whiteName: 'Gamma', blackName: 'Delta' })];
@@ -817,6 +870,383 @@ test('gamesView: online games show the account, OTB games the person', async () 
   assert.equal(cells(0)[1], 'chess_master (Klaas de Vries)', 'account first, person second');
   assert.equal(cells(1)[1], 'Klaas de Vries', 'OTB display unchanged');
   assert.match(rows[0]!.getAttribute('aria-label') ?? '', /^chess_master \(Klaas de Vries\) vs/);
+  h.shell.remove();
+});
+
+test('gamesView: player filters find players beyond the first page', async () => {
+  const h = harness();
+  h.backend.players = Array.from({ length: 600 }, (_, index) =>
+    statsPlayer(`p${index}`, `Player ${String(index).padStart(3, '0')}`),
+  );
+  h.backend.players.push(statsPlayer('p-zoe', 'Zoe Zebra'));
+  await h.view.refresh();
+  assert.equal(
+    h.searchEl.closest('.games__browse-player-field')?.querySelectorAll('input').length,
+    1,
+    'the filter is the single player field',
+  );
+  h.searchEl.value = 'zoe';
+  h.searchEl.dispatchEvent(new win.Event('input'));
+  const suggestions = [
+    ...h.suggestionsEl.querySelectorAll<HTMLElement>('.games__player-suggestion'),
+  ].map(item => item.textContent);
+  assert.deepEqual(suggestions, ['Zoe Zebra'], 'the last page of players is searchable');
+  h.shell.remove();
+});
+
+const headersFrom = (h: Harness): string[] =>
+  [...h.shell.querySelectorAll('#games-head-row th')].map(th =>
+    th.querySelector('.games__col-sort span')?.textContent?.trim() ?? '',
+  );
+
+test('gamesView: columns dialog, header sort arrows and persistence', async () => {
+  win.localStorage.removeItem('games.table-columns.v1');
+  win.localStorage.removeItem('games.table-sort.v1');
+  const h = harness();
+  h.backend.games = [row('g1', { event: null, timeControlRaw: null })];
+  await h.view.refresh();
+  const arrow = (label: string) =>
+    [...h.shell.querySelectorAll('#games-head-row th')].find(th =>
+      th.textContent?.includes(label),
+    )?.querySelector('.games__col-arrow');
+
+  // Current layout is the default, now including the source columns.
+  assert.deepEqual(headersFrom(h), [
+    'Date',
+    'White',
+    'Black',
+    'Result',
+    'Event',
+    'ECO',
+    'Opening',
+    'Folder',
+    'Source',
+    'Source detail',
+  ]);
+  // Default ordering: date descending, its arrow active-blue, others grey.
+  assert.equal(arrow('Date')?.textContent, '▼');
+  assert.ok(arrow('Date')?.classList.contains('is-active'));
+  assert.equal(arrow('White')?.textContent, '▼');
+  assert.equal(arrow('White')?.classList.contains('is-active'), false);
+  // Source + empty-cell rendering.
+  const cells = [...h.shell.querySelectorAll('.games__browse-row td')].map(td => td.textContent);
+  assert.equal(cells.at(-2), 'PGN');
+  assert.equal(cells.at(-1), 'club.pgn');
+  assert.ok(cells.includes('—'), 'empty event renders as —');
+
+  // Header click sorts ascending and persists; clicking again reverses.
+  const whiteTh = [...h.shell.querySelectorAll('#games-head-row th')].find(th =>
+    th.textContent?.includes('White'),
+  )!;
+  whiteTh.querySelector<HTMLButtonElement>('.games__col-sort')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(lastQuery(h).sort, 'white');
+  assert.equal(lastQuery(h).direction, 'asc');
+  assert.equal(arrow('White')?.textContent, '▲');
+  assert.ok(arrow('White')?.classList.contains('is-active'));
+  assert.equal(arrow('Date')?.classList.contains('is-active'), false);
+  whiteTh.querySelector<HTMLButtonElement>('.games__col-sort')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(lastQuery(h).direction, 'desc');
+  assert.equal(arrow('White')?.textContent, '▼');
+
+  // Pencil button in the selection bar opens the columns dialog.
+  const pencil = h.shell.querySelector<HTMLButtonElement>('.games__columns-button')!;
+  assert.ok(h.shell.querySelector('.games__selection-bar')!.contains(pencil));
+  pencil.click();
+  const dialog = win.document.querySelector<HTMLElement>('.games-columns-dialog')!;
+  assert.ok(dialog, 'dialog opened');
+  const dialogRow = (label: string) =>
+    [...dialog.querySelectorAll('.games-columns-row')].find(r => r.textContent?.includes(label))!;
+  // Enable Moves + Category, and drag within Shown must not cross sections.
+  dialogRow('Moves').querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+  dialogRow('Time category').querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+  assert.deepEqual(headersFrom(h).slice(-2), ['Moves', 'Time category']);
+  const shownRows = [...dialog.querySelectorAll('.games-columns-list')][0]!.querySelectorAll(
+    '.games-columns-row',
+  );
+  const firstShown = shownRows[0]!;
+  const thirdShown = shownRows[2]!;
+  firstShown.dispatchEvent(new win.Event('dragstart', { bubbles: true }));
+  thirdShown.dispatchEvent(new win.Event('dragover', { bubbles: true, cancelable: true }));
+  thirdShown.dispatchEvent(new win.Event('drop', { bubbles: true, cancelable: true }));
+  const shownAfterDrag = [
+    ...[...dialog.querySelectorAll('.games-columns-list')][0]!.querySelectorAll(
+      '.games-columns-row',
+    ),
+  ].map(r => r.textContent);
+  assert.ok(shownAfterDrag[0]?.includes('White'), 'drag reordered within Shown');
+  assert.ok(shownAfterDrag[2]?.includes('Date'), 'dragged row landed on the target slot');
+  // Dropping a Shown drag onto Not shown is a no-op (boundary).
+  const hiddenFirst = [...dialog.querySelectorAll('.games-columns-list')][1]!
+    .querySelectorAll('.games-columns-row')[0]!;
+  firstShown.dispatchEvent(new win.Event('dragstart', { bubbles: true }));
+  hiddenFirst.dispatchEvent(new win.Event('drop', { bubbles: true, cancelable: true }));
+  assert.ok(headersFrom(h).includes('Date'), 'cross-section drop changed nothing');
+  dialog.querySelector<HTMLButtonElement>('.cm-btn--primary')!.click();
+
+  // Missing time control renders category as '—', not 'unknown'.
+  const categoryCell = h.shell.querySelector<HTMLElement>('.games__browse-time-category');
+  assert.equal(categoryCell?.textContent, '—');
+
+  // Persistence: sort + columns survive a fresh view.
+  assert.ok(win.localStorage.getItem('games.table-columns.v1')!.includes('"moves"'));
+  assert.ok(win.localStorage.getItem('games.table-sort.v1')!.includes('"white"'));
+  h.shell.remove();
+  const h2 = harness();
+  h2.backend.games = [row('g1')];
+  await h2.view.refresh();
+  assert.deepEqual(headersFrom(h2).slice(-2), ['Moves', 'Time category']);
+  assert.equal(lastQuery(h2).sort, 'white');
+  assert.equal(lastQuery(h2).direction, 'desc');
+  win.localStorage.removeItem('games.table-columns.v1');
+  win.localStorage.removeItem('games.table-sort.v1');
+  h2.shell.remove();
+});
+
+
+
+test('gamesView: funnel filter row applies exact column filters with suggestions', async () => {
+  win.localStorage.removeItem('games.table-columns.v1');
+  win.localStorage.removeItem('games.table-sort.v1');
+  const h = harness();
+  h.backend.games = [row('g1', { event: 'Test' }), row('g2', { event: 'Other' })];
+  await h.view.refresh();
+  const funnel = h.shell.querySelector<HTMLButtonElement>('.games__filter-button')!;
+  const badge = funnel.querySelector<HTMLElement>('.games__filter-badge')!;
+  const doneBtn = h.shell.querySelector<HTMLButtonElement>('.games__filter-done')!;
+  const clearBtn = h.shell.querySelector<HTMLButtonElement>('.games__clear-column-filters')!;
+  assert.equal(badge.hidden, true);
+  assert.equal(doneBtn.hidden, true);
+  assert.equal(clearBtn.hidden, true);
+  assert.equal(h.shell.querySelector('.games__filter-row'), null);
+
+  funnel.click();
+  const inputs = h.shell.querySelectorAll<HTMLInputElement>('.games__filter-input');
+  assert.ok(inputs.length >= 8, 'one input per visible column');
+  assert.equal(doneBtn.hidden, false, 'Done appears while the row is open');
+
+  const eventInput = [...inputs].find(i => i.dataset.column === 'event')!;
+  eventInput.focus();
+  eventInput.dispatchEvent(new win.Event('focus'));
+  eventInput.value = 'te';
+  eventInput.dispatchEvent(new win.Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 250));
+  // Suggestions from the backend, then picking one applies it exactly.
+  const suggestion = eventInput.parentElement!.querySelector<HTMLElement>(
+    '.games__filter-suggestion',
+  );
+  assert.equal(suggestion?.textContent, 'Test');
+  suggestion!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(eventInput.value, 'Test');
+  assert.deepEqual((lastQuery(h).columnFilters as unknown[]), [
+    { column: 'event', value: 'Test' },
+  ]);
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.textContent, '1');
+  assert.ok(funnel.classList.contains('is-active'), 'funnel is blue with an active filter');
+  assert.equal(clearBtn.hidden, false);
+
+  // Done hides the row but keeps the filter (and the badge).
+  doneBtn.click();
+  assert.equal(h.shell.querySelector('.games__filter-row'), null);
+  assert.equal(doneBtn.hidden, true);
+  assert.equal(badge.textContent, '1');
+
+  // Clear filters removes them all.
+  clearBtn.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(lastQuery(h).columnFilters, []);
+  assert.equal(badge.hidden, true);
+  assert.equal(funnel.classList.contains('is-active'), false);
+  h.shell.remove();
+});
+
+test('gamesView: advanced dialog builds, validates and applies conditions', async () => {
+  const h = harness();
+  h.backend.games = [row('g1')];
+  await h.view.refresh();
+  const button = h.shell.querySelector<HTMLButtonElement>('.games__advanced-button')!;
+  assert.equal(button.textContent, 'Advanced filters');
+  const dialog = () => win.document.querySelector<HTMLElement>('.advanced-filter-dialog');
+  button.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(dialog(), 'dialog opened');
+  assert.equal(
+    dialog()!.querySelector('.advanced-filter__empty p')?.textContent,
+    'No advanced filters added.',
+  );
+  // Nothing is added automatically.
+  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 0);
+
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-empty-add"]')!.click();
+  let rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
+  const field = rowEl.querySelector<HTMLSelectElement>('.advanced-filter__field')!;
+  assert.deepEqual(
+    [...field.options].map(option => option.textContent),
+    filterSchemaFixture().map(def => def.label),
+    'fields come from the backend schema',
+  );
+  field.value = 'whiteRating';
+  field.dispatchEvent(new win.Event('change'));
+  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
+  const operator = rowEl.querySelector<HTMLSelectElement>('.advanced-filter__operator')!;
+  assert.deepEqual(
+    [...operator.options].map(option => option.value),
+    ['equals', 'greaterThan', 'between', 'isEven', 'isEmpty'],
+    'operators follow the field type',
+  );
+  operator.value = 'greaterThan';
+  operator.dispatchEvent(new win.Event('change'));
+  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
+  const value = rowEl.querySelector<HTMLInputElement>('.advanced-filter__single')!;
+  value.value = '1800';
+  value.dispatchEvent(new win.Event('input'));
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-apply"]')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(dialog(), null, 'apply closes the dialog');
+  assert.deepEqual(lastQuery(h).advanced, {
+    logic: 'and',
+    conditions: [{ field: 'whiteRating', operator: 'greaterThan', value: 1800 }],
+  });
+  assert.equal(button.textContent, 'Advanced filters (1)');
+  assert.ok(button.classList.contains('is-active'));
+
+  // Between requires ordered values; an invalid draft does not apply.
+  button.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-add"]')!.click();
+  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
+  const field2 = rowEl.querySelector<HTMLSelectElement>('.advanced-filter__field')!;
+  field2.value = 'moves';
+  field2.dispatchEvent(new win.Event('change'));
+  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
+  const op2 = rowEl.querySelector<HTMLSelectElement>('.advanced-filter__operator')!;
+  op2.value = 'between';
+  op2.dispatchEvent(new win.Event('change'));
+  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
+  const [from, to] = [...rowEl.querySelectorAll<HTMLInputElement>('.advanced-filter__value input')];
+  from!.value = '60';
+  from!.dispatchEvent(new win.Event('input'));
+  to!.value = '30';
+  to!.dispatchEvent(new win.Event('input'));
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-apply"]')!.click();
+  assert.ok(dialog(), 'invalid conditions keep the dialog open');
+  const error = dialog()!.querySelector<HTMLElement>('.advanced-filter__error')!;
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent ?? '', /minimum exceeds/);
+  // Cancel discards the draft; the applied filter is unchanged.
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-cancel"]')!.click();
+  assert.equal(button.textContent, 'Advanced filters (1)');
+  h.shell.remove();
+});
+
+test('gamesView: advanced entity selection stores ids and clear all stays separate', async () => {
+  const h = harness();
+  h.backend.players = [statsPlayer('p1', 'Klaas de Vries'), statsPlayer('p2', 'Other')];
+  h.backend.games = [row('g1')];
+  await h.view.refresh();
+  const button = h.shell.querySelector<HTMLButtonElement>('.games__advanced-button')!;
+  const dialog = () => win.document.querySelector<HTMLElement>('.advanced-filter-dialog');
+  button.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-add"]')!.click();
+  const entity = dialog()!.querySelector<HTMLInputElement>('.advanced-filter__entity')!;
+  entity.dispatchEvent(new win.Event('focus'));
+  entity.value = 'kla';
+  entity.dispatchEvent(new win.Event('input'));
+  const suggestion = dialog()!.querySelector<HTMLElement>('.advanced-filter__suggestion')!;
+  assert.equal(suggestion.textContent, 'Klaas de Vries');
+  suggestion.click();
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-apply"]')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(
+    (lastQuery(h).advanced as { conditions: unknown[] }).conditions,
+    [{ field: 'whitePlayer', operator: 'is', value: { playerId: 'p1', name: 'Klaas de Vries' } }],
+  );
+
+  // Reopen, clear all, cancel: the applied condition survives.
+  button.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-clear"]')!.click();
+  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 0);
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-cancel"]')!.click();
+  assert.equal(button.textContent, 'Advanced filters (1)');
+
+  // Reopen, clear all, apply: advanced filters clear but basic filters stay.
+  h.searchEl.value = 'kept';
+  h.searchEl.dispatchEvent(new win.Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 230));
+  button.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-clear"]')!.click();
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-apply"]')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(lastQuery(h).advanced, null);
+  assert.equal(lastQuery(h).search, 'kept', 'clearing advanced never clears basic filters');
+  assert.equal(button.textContent, 'Advanced filters');
+  h.shell.remove();
+});
+
+test('gamesView: column width editing supports drag, undo/redo, reset and save', async () => {
+  win.localStorage.removeItem('games.table-columns.v1');
+  win.localStorage.removeItem('games.table-sort.v1');
+  const h = harness();
+  h.backend.games = [row('g1')];
+  await h.view.refresh();
+  h.shell.querySelector<HTMLButtonElement>('.games__filter-button')!.click();
+  h.shell.querySelector<HTMLButtonElement>('.games__columns-button')!.click();
+  const dialog = win.document.querySelector<HTMLElement>('.games-columns-dialog')!;
+  dialog.querySelector<HTMLButtonElement>('.games-columns-widths-btn')!.click();
+  const bar = win.document.querySelector<HTMLElement>('.games-widths-bar')!;
+  assert.ok(bar, 'width header bar opened under the navigation');
+  assert.ok(win.document.querySelector('.games-widths-overlay'), 'page greyed out');
+  assert.ok(h.shell.classList.contains('is-width-editing'));
+  const colWidth = () =>
+    (h.shell.querySelector('#games-colgroup')!.children[0] as HTMLElement).style.width;
+  const handle = h.shell.querySelector<HTMLElement>('.games__col-resize-handle')!;
+  assert.ok(handle, 'resize handle on the first column');
+  const drag = (from: number, to: number) => {
+    handle.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, clientX: from }));
+    win.dispatchEvent(new win.MouseEvent('pointermove', { bubbles: true, clientX: to }));
+    win.dispatchEvent(new win.MouseEvent('pointerup', { bubbles: true, clientX: to }));
+  };
+  assert.ok(
+    h.shell.querySelector('.games__browse-row .games__col-resize-handle'),
+    'resize handles exist in body cells, not only the header',
+  );
+  assert.ok(
+    h.shell.querySelector('.games__filter-row .games__col-resize-handle'),
+    'resize handles also exist in the open filter row',
+  );
+  const cellHandle = h.shell.querySelector<HTMLElement>(
+    '.games__browse-row .games__col-resize-handle',
+  )!;
+  cellHandle.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, clientX: 100 }));
+  win.dispatchEvent(new win.MouseEvent('pointermove', { bubbles: true, clientX: 190 }));
+  assert.ok(win.document.querySelector('.games-widths-guide'), 'guide line during drag');
+  win.dispatchEvent(new win.MouseEvent('pointerup', { bubbles: true, clientX: 190 }));
+  assert.equal(colWidth(), '90px');
+  // Ctrl+Z undoes, Ctrl+Y redoes.
+  win.document.dispatchEvent(
+    new win.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }),
+  );
+  assert.equal(colWidth(), '0px', 'undo restores the frozen pre-drag widths');
+  win.document.dispatchEvent(
+    new win.KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true }),
+  );
+  assert.equal(colWidth(), '90px');
+  // Reset returns to the widths at entry, then a fresh drag + Save persists.
+  bar.querySelectorAll('button')[2]!.click(); // Reset
+  assert.equal(colWidth(), '');
+  drag(100, 150);
+  assert.equal(colWidth(), '50px');
+  bar.querySelector('.games-widths-save')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+  assert.equal(win.document.querySelector('.games-widths-bar'), null);
+  assert.ok(win.localStorage.getItem('games.table-columns.v1')!.includes('"date":"50px"'));
+  win.localStorage.removeItem('games.table-columns.v1');
+  win.localStorage.removeItem('games.table-sort.v1');
   h.shell.remove();
 });
 
@@ -1060,6 +1490,16 @@ const row = (id: string, overrides: Partial<GameQueryRow> = {}): GameQueryRow =>
   source: null,
   classification: 'otb',
   provider: null,
+  plyCount: 2,
+  moveCount: 1,
+  whiteElo: 2450,
+  blackElo: null,
+  timeControlRaw: '300+3',
+  timeControlBaseSeconds: 300,
+  timeControlIncrementSeconds: 3,
+  timeControlCategory: 'blitz',
+  sourceKind: 'pgn',
+  sourceLabel: 'club.pgn',
   ...overrides,
 });
 
@@ -1316,8 +1756,11 @@ test('gamesView: browse filters reach the backend with camelCase args', async ()
   h.colorEl.dispatchEvent(new win.Event('change'));
   assert.equal(lastQuery(h).color, 'white');
 
-  h.sortEl.value = 'white:asc';
-  h.sortEl.dispatchEvent(new win.Event('change'));
+  [...h.shell.querySelectorAll('#games-head-row th')]
+    .find(th => th.querySelector('.games__col-sort span')?.textContent?.trim() === 'White')!
+    .querySelector<HTMLButtonElement>('.games__col-sort')!
+    .click();
+  await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(lastQuery(h).sort, 'white');
   assert.equal(lastQuery(h).direction, 'asc');
 
@@ -1416,35 +1859,53 @@ test('gamesView: an opponent field matches names and commits the picked player',
   h.shell.remove();
 });
 
-test('gamesView: collection picker and hierarchy share backend collections', async () => {
+test('gamesView: folder filter starts with all folders and remembers changes', async () => {
+  win.localStorage.removeItem('games.folder-filter.v1');
   const h = harness();
   h.backend.games = [row('g1')];
   await h.view.refresh();
-
-  const before = { ...lastQuery(h) };
-  h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
+  const toggle = () =>
+    h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!;
+  toggle().click();
   const all = h.locationEl.querySelector<HTMLButtonElement>('[data-action="hierarchy-all"]')!;
   assert.equal(all.textContent?.trim(), 'All folders');
-  assert.equal(all.querySelector('.hierarchy-picker__bullet')?.getAttribute('data-state'), 'empty');
-  const option = h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!;
-  assert.equal(option.dataset.state, 'empty');
+  assert.equal(
+    all.querySelector('.hierarchy-picker__bullet')?.getAttribute('data-state'),
+    'full',
+    'default: all folders selected',
+  );
+  const c1 = () => h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!;
+  assert.equal(c1().dataset.state, 'full');
 
-  option.click();
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(lastQuery(h), before, 'pending selection does not query');
+  // Clicking a filled circle removes it (and its subtree); cancel restores.
+  c1().click();
+  assert.equal(c1().dataset.state, 'empty');
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-cancel"]')!.click();
-  assert.deepEqual(lastQuery(h), before, 'cancel discards pending selection');
+  toggle().click();
+  assert.equal(c1().dataset.state, 'full', 'cancel discards pending changes');
 
-  h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
-  h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!.click();
+  // Removing a folder really excludes it from the query.
+  c1().click();
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-apply"]')!.click();
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(lastQuery(h).collectionIds, ['c1', 'c4']);
-  assert.ok(
-    h.locationEl.querySelector<HTMLElement>('[data-action="filter-dropdown-toggle"]')?.textContent?.includes('2'),
-    'applied filter count is shown',
-  );
+  const ids = lastQuery(h).collectionIds as string[];
+  assert.ok(!ids.includes('c1') && !ids.includes('c4'), 'removed folders excluded');
+  assert.ok(ids.includes('c2') && ids.includes('c3'), 'other folders remain included');
+  assert.ok(toggle().textContent?.includes(String(win.localStorage.getItem('games.folder-filter.v1') ? JSON.parse(win.localStorage.getItem('games.folder-filter.v1')!).length : '')), 'applied filter count shown');
+
+  // The choice is remembered for the next start.
+  assert.ok(win.localStorage.getItem('games.folder-filter.v1'));
   h.shell.remove();
+  const h2 = harness();
+  await h2.view.refresh();
+  h2.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
+  assert.equal(
+    h2.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!.dataset.state,
+    'empty',
+    'last selection restored on start',
+  );
+  win.localStorage.removeItem('games.folder-filter.v1');
+  h2.shell.remove();
 });
 
 test('gamesView: Load more appends the next page and hides at the end', async () => {
@@ -1466,6 +1927,7 @@ test('gamesView: Load more appends the next page and hides at the end', async ()
 });
 
 test('gamesView: browse empty state offers Clear filters only when filters are set', async () => {
+  win.localStorage.removeItem('games.folder-filter.v1');
   const h = harness();
   h.backend.games = [];
   await h.view.refresh();
