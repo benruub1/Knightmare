@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import {
   expectedKeyIds,
@@ -107,6 +108,21 @@ check(
   windows.bundle?.windows?.nsis?.installMode === 'currentUser',
   'NSIS must install for the current user without administrator rights',
 );
+const installerHooksPath = windows.bundle?.windows?.nsis?.installerHooks;
+check(
+  typeof installerHooksPath === 'string' &&
+    installerHooksPath.endsWith('installer-hooks.nsh'),
+  'NSIS must configure the installer hooks that preserve shortcuts during updates',
+);
+if (typeof installerHooksPath === 'string') {
+  const hooks = await readFile(join('src-tauri', installerHooksPath), 'utf8');
+  check(
+    hooks.includes('NSIS_HOOK_PREINSTALL') &&
+      hooks.includes('$UpdateMode = 1') &&
+      hooks.includes('MainBinaryName'),
+    'NSIS preinstall hook must skip shortcut migration on in-place updates',
+  );
+}
 check(
   mainRs.includes('db::open_app_database'),
   'startup must open the database through db::open_app_database',

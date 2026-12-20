@@ -75,6 +75,13 @@ are not required.
 - Installers and application updates replace only the program files. The
   database, webview storage and preferences live under
   `%LOCALAPPDATA%\<identifier>` and are never overwritten by an update.
+- Passive NSIS updates also leave existing Start Menu and desktop shortcuts
+  untouched: the `bundle.windows.nsis.installerHooks` preinstall hook
+  (`src-tauri/windows/installer-hooks.nsh`) prevents Tauri's shortcut
+  migration helper from re-saving a shortcut whose binary name is unchanged,
+  so a pinned or positioned desktop shortcut is not moved or recreated. A
+  shortcut created by an older binary-name or MSI installation is still
+  migrated/rebuilt because its target path actually changes.
 - Uninstalling removes program files and shortcuts. It does not delete the
   database, user files or preferences.
 
