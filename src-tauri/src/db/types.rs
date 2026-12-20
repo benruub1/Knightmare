@@ -148,6 +148,9 @@ pub struct Game {
     pub provider_id: String,
     /// Denormalized mirror of the provider classification.
     pub classification: String,
+    /// Board orientation the game was played/saved in (`white`/`black`);
+    /// NULL for imported games, shown as White at the bottom.
+    pub orientation: Option<String>,
     /// User collection memberships (many-to-many).
     pub collection_ids: Vec<String>,
 }
@@ -2045,6 +2048,10 @@ pub struct GameAnalysisSaveInput {
     #[serde(default)]
     pub game_id: Option<String>,
     pub game: GameInput,
+    /// Board orientation of the manual save (`white`/`black`). Absent leaves
+    /// a stored orientation untouched; imports never set it.
+    #[serde(default)]
+    pub orientation: Option<String>,
     #[serde(default)]
     pub provider_id: Option<String>,
     #[serde(default)]

@@ -161,6 +161,17 @@ before(async () => {
   assert.ok(boardEl, 'chessground should have created the board element');
 });
 
+test('setOrientation records the side and turns the board', () => {
+  assert.equal(app.orientation, 'white');
+  app.setOrientation('black');
+  assert.equal(app.orientation, 'black');
+  assert.equal(app.cg.state.orientation, 'black');
+  // Flip goes back through the same method.
+  app.flip();
+  assert.equal(app.orientation, 'white');
+  assert.equal(app.cg.state.orientation, 'white');
+});
+
 after(() => {
   win.close();
 });

@@ -3309,6 +3309,40 @@ mod tests {
     }
 
     #[test]
+    fn v23_database_migrates_to_v24_with_orientation() {
+        let path = temp_path("v23-to-v24");
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, &migrate::MIGRATIONS[..23]).expect("v23");
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification, created_at, modified_at)
+                 VALUES ('g-legacy', '1. e4 1-0', 'provider-system-otb', 'otb', 1, 1)",
+                [],
+            )
+            .expect("legacy game");
+        }
+        {
+            let conn = Connection::open(&path).expect("reopen");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, migrate::MIGRATIONS).expect("v24");
+            let orientation: Option<String> = conn
+                .query_row("SELECT orientation FROM games WHERE id = 'g-legacy'", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(orientation, None, "legacy/imported games default to White in the UI");
+            conn.execute("UPDATE games SET orientation = 'black' WHERE id = 'g-legacy'", [])
+                .unwrap();
+            assert!(conn
+                .execute("UPDATE games SET orientation = 'sideways' WHERE id = 'g-legacy'", [])
+                .is_err());
+        }
+        cleanup(&path);
+    }
+
+    #[test]
     fn v22_database_migrates_to_v23_with_time_categories() {
         let path = temp_path("v22-to-v23");
         cleanup(&path);
@@ -3491,7 +3525,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                23
+                24
             );
         }
         cleanup(&path);
@@ -3521,7 +3555,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                23
+                24
             );
             // v17 adds the opening half-move; legacy games simply have none.
             let opening_ply: Option<i64> = conn
@@ -3596,7 +3630,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                23
+                24
             );
 
             // Every game has exactly its two sides, with the legacy names and ids.

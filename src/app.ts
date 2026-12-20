@@ -193,9 +193,16 @@ export class App {
     if (child) this.jump(this.path + child.id);
   }
 
+  /** Show one side at the bottom. The single place that keeps the stored
+   *  orientation and the board in step (used by Flip and by opening a saved
+   *  game with its recorded orientation). */
+  setOrientation(orientation: Color): void {
+    this.orientation = orientation;
+    this.cg.set({ orientation });
+  }
+
   flip(): void {
-    this.orientation = this.orientation === 'white' ? 'black' : 'white';
-    this.cg.set({ orientation: this.orientation });
+    this.setOrientation(this.orientation === 'white' ? 'black' : 'white');
   }
 
   /** Apply Settings → Gameplay live: animation, legal-move dots and the

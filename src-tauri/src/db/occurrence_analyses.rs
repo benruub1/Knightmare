@@ -777,6 +777,25 @@ fn save_within_transaction(
         }
     };
 
+    // Board orientation is a view preference, not PGN metadata: it is
+    // applied here, in the same transaction, and only when the save
+    // supplies one (a metadata-only update never clears it).
+    if let Some(orientation) = input.orientation.as_deref() {
+        if orientation != "white" && orientation != "black" {
+            return Err(format!(
+                "invalid orientation '{orientation}' (expected white or black)"
+            ));
+        }
+        conn.execute(
+            "UPDATE games SET orientation = ?1 WHERE id = ?2",
+            rusqlite::params![orientation, game.id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    // The write above is outside the game DTO built so far: re-read it so
+    // the save result reflects the stored orientation.
+    let game = collections::get_game(conn, &game.id)?;
+
     let (revision, revision_created) = find_or_create_revision(conn, &game.id, &input.revision)?;
     let total_positions = revision.moves.len() + 1;
     let mut analyses = Vec::with_capacity(input.analyses.len());
@@ -1011,6 +1030,7 @@ mod tests {
             &GameAnalysisSaveInput {
                 game_id: game_id.map(str::to_string),
                 game: game_input(pgn),
+                orientation: None,
                 provider_id: None,
                 classification: Some("otb".into()),
                 provider: None,
@@ -1036,6 +1056,7 @@ mod tests {
             &GameAnalysisSaveInput {
                 game_id: game_id.map(str::to_string),
                 game,
+                orientation: None,
                 provider_id: None,
                 classification: Some("otb".into()),
                 provider: None,
@@ -1346,6 +1367,7 @@ mod tests {
             &GameAnalysisSaveInput {
                 game_id: Some(first.game.id.clone()),
                 game: edit,
+                orientation: None,
                 provider_id: None,
                 classification: Some("otb".into()),
                 provider: None,
@@ -1399,6 +1421,72 @@ mod tests {
         let stored = collections::get_game(&conn, &saved.game.id).unwrap();
         assert_eq!(stored.white_id.as_deref(), Some(kees.id.as_str()));
         assert!(stored.black_id.is_some(), "the header name becomes a person");
+    }
+
+    #[test]
+    fn saved_orientation_is_stored_restored_and_never_cleared_implicitly() {
+        let conn = open_test_db();
+        let save_with = |game_id: Option<&str>, orientation: Option<&str>| {
+            save_game_with_analyses(
+                &conn,
+                &GameAnalysisSaveInput {
+                    game_id: game_id.map(str::to_string),
+                    game: game_input("[Event \"oriented\"]\n\n1. e4 e5 *"),
+                    orientation: orientation.map(str::to_string),
+                    provider_id: None,
+                    classification: Some("otb".into()),
+                    provider: None,
+                    collection_ids: None,
+                    revision: GameRevisionInput {
+                        start_fen: START_FEN.into(),
+                        moves: vec!["e2e4".into(), "e7e5".into()],
+                    },
+                    analyses: Vec::new(),
+                },
+            )
+            .unwrap()
+        };
+        // A manual save records the side the user played on.
+        let saved = save_with(None, Some("black"));
+        assert_eq!(saved.game.orientation.as_deref(), Some("black"));
+        let id = saved.game.id.clone();
+        assert_eq!(
+            collections::get_game(&conn, &id).unwrap().orientation.as_deref(),
+            Some("black")
+        );
+
+        // A later save without an orientation (metadata-only) preserves it.
+        let saved = save_with(Some(&id), None);
+        assert_eq!(saved.game.orientation.as_deref(), Some("black"));
+
+        // An explicit orientation replaces it.
+        let saved = save_with(Some(&id), Some("white"));
+        assert_eq!(saved.game.orientation.as_deref(), Some("white"));
+
+        // Invalid values are rejected and leave the stored one untouched.
+        let error = save_game_with_analyses(
+            &conn,
+            &GameAnalysisSaveInput {
+                game_id: Some(id.clone()),
+                game: game_input("1. e4 *"),
+                orientation: Some("sideways".into()),
+                provider_id: None,
+                classification: Some("otb".into()),
+                provider: None,
+                collection_ids: None,
+                revision: GameRevisionInput {
+                    start_fen: START_FEN.into(),
+                    moves: vec!["e2e4".into()],
+                },
+                analyses: Vec::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("orientation"), "{error}");
+        assert_eq!(
+            collections::get_game(&conn, &id).unwrap().orientation.as_deref(),
+            Some("white")
+        );
     }
 
     #[test]
@@ -1609,6 +1697,7 @@ mod tests {
             &GameAnalysisSaveInput {
                 game_id: Some(saved.game.id.clone()),
                 game: renamed,
+                orientation: None,
                 provider_id: None,
                 classification: Some("otb".into()),
                 provider: None,
@@ -1752,6 +1841,7 @@ mod tests {
             &GameAnalysisSaveInput {
                 game_id: Some(first.game.id.clone()),
                 game: game_input("[Event \"start\"]\n\n1. e4 *"),
+                orientation: None,
                 provider_id: None,
                 classification: Some("otb".into()),
                 provider: None,
@@ -1898,6 +1988,7 @@ mod tests {
             &GameAnalysisSaveInput {
                 game_id: Some(first.game.id.clone()),
                 game: game_input("[Event \"should roll back\"]\n\n1. e4 e5 *"),
+                orientation: None,
                 provider_id: None,
                 classification: Some("otb".into()),
                 provider: None,

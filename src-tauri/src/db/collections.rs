@@ -26,7 +26,7 @@ const GAME_COLS: &str = "id, collection_id, white_id, black_id, white_name, blac
   classification, provider_id, opening_ply, ply_count,
   metadata_extracted_version, metadata_extraction_error,
   time_control_raw, time_control_json, time_control_base_seconds,
-  time_control_increment_seconds, time_control_category";
+  time_control_increment_seconds, time_control_category, orientation";
 
 fn row_to_collection(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameCollection> {
     Ok(GameCollection {
@@ -86,6 +86,7 @@ fn row_to_game(row: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
         time_control_base_seconds: row.get(33)?,
         time_control_increment_seconds: row.get(34)?,
         time_control_category: row.get(35)?,
+        orientation: row.get(36)?,
         collection_ids: Vec::new(),
     })
 }
@@ -1251,7 +1252,12 @@ pub fn query(conn: &Connection, input: &GameQueryInput) -> Result<GameQueryResul
     let (prefix, where_sql, count_params) = query_where(conn, input)?;
     let total: i64 = conn
         .query_row(
-            &format!("{prefix}SELECT COUNT(*) FROM games g WHERE {where_sql}"),
+            &format!(
+                "{prefix}SELECT COUNT(*) FROM games g
+         LEFT JOIN game_collections c ON c.id = g.collection_id
+         LEFT JOIN folders f ON f.id = c.folder_id
+        WHERE {where_sql}"
+            ),
             params_from_iter(
                 count_params
                     .iter()
@@ -1368,7 +1374,10 @@ pub(crate) fn pgns_matching(
 ) -> Result<Vec<(String, String, String)>, String> {
     let (prefix, where_sql, params) = query_where(conn, input)?;
     let sql = format!(
-        "{prefix}SELECT g.id, g.pgn, g.result FROM games g WHERE {where_sql} ORDER BY g.id"
+        "{prefix}SELECT g.id, g.pgn, g.result FROM games g
+         LEFT JOIN game_collections c ON c.id = g.collection_id
+         LEFT JOIN folders f ON f.id = c.folder_id
+        WHERE {where_sql} ORDER BY g.id"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
@@ -1391,7 +1400,10 @@ pub fn export_pgns(conn: &Connection, input: &GameQueryInput) -> Result<String, 
     let (prefix, where_sql, params) = query_where(conn, input)?;
     let sql = format!(
         "{prefix}SELECT g.id, g.pgn, g.result, g.white_elo, g.black_elo, g.comments
-         FROM games g WHERE {where_sql} ORDER BY g.id"
+         FROM games g
+         LEFT JOIN game_collections c ON c.id = g.collection_id
+         LEFT JOIN folders f ON f.id = c.folder_id
+        WHERE {where_sql} ORDER BY g.id"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let games = stmt
@@ -3119,6 +3131,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(categories, vec!["blitz".to_string(), "untimed".to_string()]);
+    }
+
+    #[test]
+    fn folder_column_filter_resolves_collection_name_across_query_paths() {
+        let conn = open_test_db();
+        let folder = crate::db::folders::create(&conn, "Online", None, None).expect("folder");
+        let collection =
+            create_collection(&conn, "Lichess", Some(&folder.id), None).expect("collection");
+        let filed = create_game(
+            &conn,
+            Some(&collection.id),
+            &input("[White \"A\"]\n[Black \"B\"]\n\n1. e4 *"),
+        )
+        .expect("filed game");
+        create_game(
+            &conn,
+            None,
+            &input("[White \"C\"]\n[Black \"D\"]\n\n1. d4 *"),
+        )
+        .expect("unfiled game");
+
+        // A folder-scoped search using the Folder column filter references
+        // collection/folder names even though the game row has no source.
+        let input = GameQueryInput {
+            folder_id: Some(folder.id.clone()),
+            column_filters: vec![ColumnFilter {
+                column: "folder".into(),
+                value: "lichess".into(),
+            }],
+            ..GameQueryInput::default()
+        };
+        let result = query(&conn, &input).expect("folder column filter query");
+        assert_eq!(result.total, 1);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].id, filed.id);
+        assert_eq!(
+            super::query_ids(&conn, &input).expect("matching ids"),
+            vec![filed.id.clone()]
+        );
+        let matching = pgns_matching(&conn, &input).expect("matching pgns");
+        assert_eq!(matching.len(), 1);
+        assert_eq!(matching[0].0, filed.id);
+        let exported = export_pgns(&conn, &input).expect("export folder filter");
+        assert!(exported.contains("1. e4"));
+        assert!(!exported.contains("1. d4"));
+
+        let values = column_values(
+            &conn,
+            &GameColumnValuesInput {
+                column: "folder".into(),
+                search: None,
+                query: Some(input),
+            },
+        )
+        .expect("folder suggestions");
+        assert_eq!(values, vec!["Lichess".to_string()]);
     }
 
     #[test]

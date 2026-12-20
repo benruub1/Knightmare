@@ -54,6 +54,8 @@ export interface NewGameAnalysisInput {
 export interface GameAnalysisSaveInput {
   gameId?: string | null;
   game: GameInput;
+  /** Board orientation of the manual save; absent preserves the stored one. */
+  orientation?: 'white' | 'black' | null;
   providerId?: string | null;
   classification?: string | null;
   provider?: string | null;

@@ -926,9 +926,18 @@ ALTER TABLE games ADD COLUMN time_control_category TEXT
 CREATE INDEX games_time_category_idx ON games(time_control_category);
 "#;
 
+/// Stage 8 follow-up (game orientation): the board orientation the user
+/// played the game in, persisted with a manual save. NULL for imported
+/// games (and legacy rows); the UI then shows White at the bottom.
+/// Additive only.
+const V24: &str = r#"
+ALTER TABLE games ADD COLUMN orientation TEXT
+  CHECK (orientation IS NULL OR orientation IN ('white', 'black'));
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

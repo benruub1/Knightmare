@@ -661,6 +661,8 @@ export const analysesForRevision = (
 export interface OccurrenceSaveBuildOptions {
   game: GameInput;
   gameId?: string | null;
+  /** Board orientation at save time (`white`/`black`). */
+  orientation?: 'white' | 'black' | null;
   providerId?: string | null;
   classification?: 'otb' | 'online' | null;
   provider?: 'lichess' | 'chesscom' | null;
@@ -699,6 +701,7 @@ export const buildOccurrenceSaveInput = (
   return {
     gameId: options.gameId ?? null,
     game: options.game,
+    orientation: options.orientation ?? null,
     providerId: options.providerId ?? null,
     classification: options.classification ?? null,
     provider: options.provider ?? null,

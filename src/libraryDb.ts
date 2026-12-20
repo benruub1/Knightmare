@@ -202,6 +202,8 @@ export interface Game {
   modifiedAt: number;
   providerId: string;
   classification: 'otb' | 'online';
+  /** Board orientation recorded for a manual save; null for imports. */
+  orientation?: 'white' | 'black' | null;
   collectionIds: string[];
 }
 

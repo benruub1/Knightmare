@@ -1906,7 +1906,13 @@ mod tests {
         assert_eq!(report.updated, 2);
         assert_eq!(report.unsupported_variant_games, 1);
         assert_eq!(report.failed, 0);
-        assert!(report.backup_path.ends_with(".backup-v23"), "{}", report.backup_path);
+        assert!(
+            report
+                .backup_path
+                .ends_with(&format!(".backup-v{}", crate::db::migrate::MIGRATIONS.len())),
+            "{}",
+            report.backup_path
+        );
         assert!(std::path::Path::new(&report.backup_path).exists());
 
         let row = |id: &str| -> (Option<i64>, Option<String>, Option<i64>, Option<String>, i64, Option<String>) {

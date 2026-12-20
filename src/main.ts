@@ -2307,6 +2307,8 @@ const openImportedGame = async (gameId: string): Promise<void> => {
     const previousGameId = currentGameId;
     currentGameId = gameId;
     if (app.setPgn(game.pgn)) {
+      // Imported games have no recorded orientation: White is the default.
+      app.setOrientation(game.orientation === 'black' ? 'black' : 'white');
       redraw();
       syncGameHeaderOnLoad();
       void refreshCurrentParticipants();
@@ -2738,6 +2740,9 @@ const saveGameFromTree = async (): Promise<void> => {
     },
     providerId: values.providerId,
     collectionIds: values.collectionIds,
+    // The board side the user played on is remembered with the game, so
+    // reopening it restores the same view.
+    orientation: app.orientation,
     mainline,
     overlay: workingAnalysis,
     defaultPolicy: currentPolicy,
