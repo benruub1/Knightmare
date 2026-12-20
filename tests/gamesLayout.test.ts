@@ -43,6 +43,20 @@ test('the games table width editor keeps resize handles above the page overlay',
   assert.match(css, /\.is-width-editing \.games__browse-table\s*\{[^}]*z-index:\s*65/s);
 });
 
+test('the column-filter extras sit to the left of the anchored filter icon', () => {
+  const actions = html.match(/<div class="games__filter-actions">([\s\S]*?)<\/div>/)?.[1] ?? '';
+  const doneIndex = actions.indexOf('games__filter-done');
+  const clearIndex = actions.indexOf('games__clear-column-filters');
+  const funnelIndex = actions.indexOf('games__filter-button');
+  assert.ok(doneIndex >= 0 && clearIndex >= 0 && funnelIndex >= 0);
+  assert.ok(doneIndex < funnelIndex, 'Done sits left of the funnel icon');
+  assert.ok(clearIndex < funnelIndex, 'Clear filters sits left of the funnel icon');
+  const actionsRule = css.match(/\.games__filter-actions\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(actionsRule, /margin-left:\s*auto/);
+  const funnelRule = css.match(/\.games__filter-button\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.doesNotMatch(funnelRule, /margin-left:\s*auto/, 'the icon is anchored by its actions wrapper');
+});
+
 test('the games filter toolbar controls share one box model', () => {
   const toolbarButtons =
     css.match(

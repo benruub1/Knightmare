@@ -1073,14 +1073,17 @@ test('gamesView: advanced dialog builds, validates and applies conditions', asyn
   button.click();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.ok(dialog(), 'dialog opened');
+  // Opening starts with one ready-to-edit row instead of an empty state.
+  assert.equal(dialog()!.querySelector('.advanced-filter__empty'), null);
+  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 1);
+  const addButton = dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-add"]')!;
+  assert.equal(addButton.textContent, '+');
   assert.equal(
-    dialog()!.querySelector('.advanced-filter__empty p')?.textContent,
-    'No advanced filters added.',
+    dialog()!.querySelector<HTMLElement>('.advanced-filter__rows')!.nextElementSibling,
+    addButton,
+    'the + button sits directly under the rows',
   );
-  // Nothing is added automatically.
-  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 0);
 
-  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-empty-add"]')!.click();
   let rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
   const field = rowEl.querySelector<HTMLSelectElement>('.advanced-filter__field')!;
   assert.deepEqual(
@@ -1116,16 +1119,18 @@ test('gamesView: advanced dialog builds, validates and applies conditions', asyn
   // Between requires ordered values; an invalid draft does not apply.
   button.click();
   await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 1, 'applied row is seeded');
   dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-add"]')!.click();
-  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
+  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 2, '+ adds another row');
+  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row[data-index="1"]')!;
   const field2 = rowEl.querySelector<HTMLSelectElement>('.advanced-filter__field')!;
   field2.value = 'moves';
   field2.dispatchEvent(new win.Event('change'));
-  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
+  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row[data-index="1"]')!;
   const op2 = rowEl.querySelector<HTMLSelectElement>('.advanced-filter__operator')!;
   op2.value = 'between';
   op2.dispatchEvent(new win.Event('change'));
-  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row')!;
+  rowEl = dialog()!.querySelector<HTMLElement>('.advanced-filter__row[data-index="1"]')!;
   const [from, to] = [...rowEl.querySelectorAll<HTMLInputElement>('.advanced-filter__value input')];
   from!.value = '60';
   from!.dispatchEvent(new win.Event('input'));
@@ -1133,7 +1138,9 @@ test('gamesView: advanced dialog builds, validates and applies conditions', asyn
   to!.dispatchEvent(new win.Event('input'));
   dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-apply"]')!.click();
   assert.ok(dialog(), 'invalid conditions keep the dialog open');
-  const error = dialog()!.querySelector<HTMLElement>('.advanced-filter__error')!;
+  const error = dialog()!.querySelector<HTMLElement>(
+    '.advanced-filter__row[data-index="1"] .advanced-filter__error',
+  )!;
   assert.equal(error.hidden, false);
   assert.match(error.textContent ?? '', /minimum exceeds/);
   // Cancel discards the draft; the applied filter is unchanged.
@@ -1151,7 +1158,7 @@ test('gamesView: advanced entity selection stores ids and clear all stays separa
   const dialog = () => win.document.querySelector<HTMLElement>('.advanced-filter-dialog');
   button.click();
   await new Promise(resolve => setTimeout(resolve, 0));
-  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-add"]')!.click();
+  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 1, 'first row is ready');
   const entity = dialog()!.querySelector<HTMLInputElement>('.advanced-filter__entity')!;
   entity.dispatchEvent(new win.Event('focus'));
   entity.value = 'kla';
@@ -1169,6 +1176,10 @@ test('gamesView: advanced entity selection stores ids and clear all stays separa
   // Reopen, clear all, cancel: the applied condition survives.
   button.click();
   await new Promise(resolve => setTimeout(resolve, 0));
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-clear"]')!.click();
+  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 0);
+  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-add"]')!.click();
+  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 1, '+ remains under the rows');
   dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-clear"]')!.click();
   assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 0);
   dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-cancel"]')!.click();
@@ -1207,6 +1218,23 @@ test('gamesView: column width editing supports drag, undo/redo, reset and save',
     (h.shell.querySelector('#games-colgroup')!.children[0] as HTMLElement).style.width;
   const handle = h.shell.querySelector<HTMLElement>('.games__col-resize-handle')!;
   assert.ok(handle, 'resize handle on the first column');
+  const columnId = handle.dataset.column!;
+  const columnHandles = [
+    ...h.shell.querySelectorAll<HTMLElement>(
+      `.games__col-resize-handle[data-column="${columnId}"]`,
+    ),
+  ];
+  assert.ok(columnHandles.length > 1, 'the column has handles in header, rows and filter row');
+  columnHandles[0]!.dispatchEvent(new win.MouseEvent('pointerenter'));
+  assert.ok(
+    columnHandles.every(peer => peer.classList.contains('is-hovered')),
+    'hovering one handle highlights the whole column separator',
+  );
+  columnHandles[0]!.dispatchEvent(new win.MouseEvent('pointerleave'));
+  assert.ok(
+    columnHandles.every(peer => !peer.classList.contains('is-hovered')),
+    'leaving clears every handle on the column',
+  );
   const drag = (from: number, to: number) => {
     handle.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, clientX: from }));
     win.dispatchEvent(new win.MouseEvent('pointermove', { bubbles: true, clientX: to }));

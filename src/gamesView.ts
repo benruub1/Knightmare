@@ -1160,13 +1160,24 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   const visibleColumns = (): ColumnId[] =>
     columnConfig.visible;
 
+  const setColumnHandleHover = (id: ColumnId, hovered: boolean): void => {
+    root
+      .querySelectorAll<HTMLElement>(
+        `.games__col-resize-handle[data-column="${id}"]`,
+      )
+      .forEach(handle => handle.classList.toggle('is-hovered', hovered));
+  };
+
   /** Add the drag strip on a column's right border while width editing. */
   const appendResizeHandle = (cell: HTMLElement, id: ColumnId): void => {
     if (!widthMode) return;
     const handle = document.createElement('span');
     handle.className = 'games__col-resize-handle';
+    handle.dataset.column = id;
     handle.setAttribute('aria-hidden', 'true');
     handle.title = 'Drag to resize column';
+    handle.addEventListener('pointerenter', () => setColumnHandleHover(id, true));
+    handle.addEventListener('pointerleave', () => setColumnHandleHover(id, false));
     handle.addEventListener('pointerdown', event =>
       startColumnDrag(event, id, handle),
     );

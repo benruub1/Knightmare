@@ -3441,11 +3441,19 @@ index {
   display: none;
 }
 
+.games__filter-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-left: auto;
+}
+
 .games__select-all,
 .games__bulk button,
 .games__filter-button,
 .games__columns-button,
-.games__selection-bar > .cm-btn {
+.games__selection-bar > .cm-btn,
+.games__filter-actions > .cm-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3470,7 +3478,8 @@ index {
 .games__bulk button:hover,
 .games__filter-button:hover,
 .games__columns-button:hover,
-.games__selection-bar > .cm-btn:hover {
+.games__selection-bar > .cm-btn:hover,
+.games__filter-actions > .cm-btn:hover {
   background: #4d4a45;
 }
 
@@ -4132,7 +4141,6 @@ index {
 
 .games__filter-button {
   gap: 0.25rem;
-  margin-left: auto;
   position: relative;
 }
 
@@ -4235,7 +4243,8 @@ index {
   touch-action: none;
 }
 
-.games__col-resize-handle:hover {
+.games__col-resize-handle:hover,
+.games__col-resize-handle.is-hovered {
   border-right-color: #4da3ff;
   background: rgb(77 163 255 / 0.2);
 }
@@ -4417,14 +4426,12 @@ index {
   cursor: pointer;
 }
 
-.advanced-filter__empty {
-  padding: 1rem 0;
-  color: var(--c-font-dim);
-  text-align: center;
-}
-
-.advanced-filter__empty p {
-  margin: 0 0 0.5rem;
+.advanced-filter__add {
+  display: block;
+  margin-top: 0.45rem;
+  padding: 0.25rem 0.7rem;
+  font-weight: 600;
+  line-height: 1.2;
 }
 
 .advanced-filter__preview {

@@ -204,24 +204,27 @@ export function advancedFilterDialog(
 
     const rowsHost = document.createElement('div');
     rowsHost.className = 'advanced-filter__rows';
-    const empty = document.createElement('div');
-    empty.className = 'advanced-filter__empty';
-    const emptyText = document.createElement('p');
-    emptyText.textContent = 'No advanced filters added.';
-    const emptyAdd = document.createElement('button');
-    emptyAdd.type = 'button';
-    emptyAdd.className = 'cm-btn';
-    emptyAdd.dataset.action = 'advanced-empty-add';
-    emptyAdd.textContent = 'Add condition';
-    empty.append(emptyText, emptyAdd);
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'advanced-filter__add cm-btn';
+    addBtn.dataset.action = 'advanced-add';
+    addBtn.textContent = '+';
+    addBtn.title = 'Add condition';
+    addBtn.setAttribute('aria-label', 'Add condition');
 
     const preview = document.createElement('p');
     preview.className = 'advanced-filter__preview';
     preview.setAttribute('aria-live', 'polite');
 
+    const blankDraft = (): Draft => {
+      const field = fields[0]!;
+      return { field: field.id, operator: field.operators[0]!, value: undefined };
+    };
     let previewSeq = 0;
     let previewTimer: ReturnType<typeof setTimeout> | undefined;
-    let drafts: Draft[] = options.initial.map(condition => ({ ...condition }));
+    let drafts: Draft[] = options.initial.length
+      ? options.initial.map(condition => ({ ...condition }))
+      : [blankDraft()];
 
     const schedulePreview = (): void => {
       if (!options.previewCount) return;
@@ -247,13 +250,10 @@ export function advancedFilterDialog(
 
     const render = (): void => {
       rowsHost.replaceChildren();
-      empty.hidden = drafts.length > 0;
       tableHead.hidden = drafts.length === 0;
-      if (drafts.length === 0) rowsHost.append(empty);
       drafts.forEach((draft, index) => {
         rowsHost.append(renderRow(draft, index));
       });
-      addBtn.hidden = drafts.length === 0;
       schedulePreview();
     };
 
@@ -516,11 +516,6 @@ export function advancedFilterDialog(
 
     const actions = document.createElement('div');
     actions.className = 'cm-actions advanced-filter__actions';
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'cm-btn';
-    addBtn.dataset.action = 'advanced-add';
-    addBtn.textContent = 'Add condition';
     const clearAll = document.createElement('button');
     clearAll.type = 'button';
     clearAll.className = 'cm-btn';
@@ -536,17 +531,15 @@ export function advancedFilterDialog(
     apply.className = 'cm-btn cm-btn--primary';
     apply.dataset.action = 'advanced-apply';
     apply.textContent = 'Apply filters';
-    actions.append(addBtn, clearAll, cancel, apply);
+    actions.append(clearAll, cancel, apply);
 
-    panel.append(heading, subtitle, basic, tableHead, rowsHost, preview, actions);
+    panel.append(heading, subtitle, basic, tableHead, rowsHost, addBtn, preview, actions);
 
     const addDraft = (): void => {
-      const field = fields[0]!;
-      drafts.push({ field: field.id, operator: field.operators[0]!, value: undefined });
+      drafts.push(blankDraft());
       render();
     };
     addBtn.addEventListener('click', addDraft);
-    emptyAdd.addEventListener('click', addDraft);
     clearAll.addEventListener('click', () => {
       drafts = [];
       render();
