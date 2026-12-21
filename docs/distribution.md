@@ -78,10 +78,12 @@ are not required.
 - Passive NSIS updates also leave existing Start Menu and desktop shortcuts
   untouched: the `bundle.windows.nsis.installerHooks` preinstall hook
   (`src-tauri/windows/installer-hooks.nsh`) prevents Tauri's shortcut
-  migration helper from re-saving a shortcut whose binary name is unchanged,
-  so a pinned or positioned desktop shortcut is not moved or recreated. A
-  shortcut created by an older binary-name or MSI installation is still
-  migrated/rebuilt because its target path actually changes.
+  migration helper from re-saving shortcuts when the desktop and Start Menu
+  links already point at the binary being installed (or the saved binary name
+  is unchanged), so a pinned or positioned desktop shortcut is not moved or
+  recreated. A shortcut created by an older binary-name or MSI installation is
+  still migrated/rebuilt because its target path actually changes; after a
+  WiX→NSIS migration the shortcut may be recreated once.
 - Uninstalling removes program files and shortcuts. It does not delete the
   database, user files or preferences.
 
