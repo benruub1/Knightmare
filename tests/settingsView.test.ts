@@ -253,7 +253,7 @@ test('the full-screen switch, preview and reset buttons are wired', () => {
   const rows = [...root.querySelectorAll<HTMLElement>('[data-sound-event]')];
   assert.deepEqual(
     rows.map(row => row.dataset.soundEvent),
-    ['move', 'capture', 'castling', 'enPassant', 'promotion', 'check', 'checkmate'],
+    ['move', 'capture', 'castling', 'enPassant', 'promotion'],
     'every configurable event has a row',
   );
   for (const row of rows) {
@@ -278,7 +278,7 @@ test('update() mirrors preferences back into every control', () => {
     clickSingleLegalMove: true,
     fullscreen: true,
     soundVolume: 0.25,
-    soundVolumes: { ...DEFAULT_PREFERENCES.soundVolumes, check: 0.3 },
+    soundVolumes: { ...DEFAULT_PREFERENCES.soundVolumes, promotion: 0.3 },
     soundCustom: {
       ...DEFAULT_PREFERENCES.soundCustom,
       move: 'data:audio/ogg;base64,AAAA',
@@ -302,8 +302,8 @@ test('update() mirrors preferences back into every control', () => {
   assert.equal(root.querySelector<HTMLInputElement>('[data-fullscreen]')!.checked, true);
   assert.equal(root.querySelector<HTMLInputElement>('[data-pref="soundVolume"]')!.value, '25');
   assert.equal(root.querySelector('[data-sound-volume-label]')!.textContent, '25%');
-  assert.equal(root.querySelector<HTMLInputElement>('[data-sound-volume="check"]')!.value, '30');
-  assert.equal(root.querySelector('[data-sound-volume-value="check"]')!.textContent, '30%');
+  assert.equal(root.querySelector<HTMLInputElement>('[data-sound-volume="promotion"]')!.value, '30');
+  assert.equal(root.querySelector('[data-sound-volume-value="promotion"]')!.textContent, '30%');
   assert.equal(root.querySelector('[data-sound-file-label="move"]')!.textContent, 'Custom');
   assert.equal(root.querySelector<HTMLButtonElement>('[data-sound-clear="move"]')!.hidden, false);
   assert.equal(root.querySelector('[data-sound-file-label="capture"]')!.textContent, 'Default');

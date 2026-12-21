@@ -2922,6 +2922,13 @@ window.addEventListener('keydown', e => {
     void startNewGame();
     return;
   }
+  // Ctrl/Cmd+S opens the same save window as the Save button (game, study or
+  // position chooser depending on the session).
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    saveBtn.click();
+    return;
+  }
   switch (e.key) {
     case 'ArrowLeft':
       app.prev();

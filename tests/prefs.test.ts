@@ -165,25 +165,25 @@ test('per-event volumes and custom cues load validated from JSON maps', () => {
       [LS_KEYS.soundVolumes]: JSON.stringify({
         move: 0.2,
         capture: '0.55',
-        check: 4,
+        promotion: 4,
         castling: 'loud',
         bogus: 0.5,
       }),
       [LS_KEYS.soundCustom]: JSON.stringify({
         move: 'data:audio/ogg;base64,AAAA',
         capture: 'https://example.com/sound.ogg',
-        check: 42,
+        promotion: 42,
       }),
     }),
   );
   assert.equal(prefs.soundVolumes.move, 0.2);
   assert.equal(prefs.soundVolumes.capture, 0.55);
-  assert.equal(prefs.soundVolumes.check, 1, 'out-of-range volume falls back');
+  assert.equal(prefs.soundVolumes.promotion, 1, 'out-of-range volume falls back');
   assert.equal(prefs.soundVolumes.castling, 1, 'malformed volume falls back');
   assert.equal(prefs.soundVolumes.enPassant, 1, 'missing event keeps the default');
   assert.equal(prefs.soundCustom.move, 'data:audio/ogg;base64,AAAA');
   assert.equal(prefs.soundCustom.capture, '', 'non-data URLs are rejected');
-  assert.equal(prefs.soundCustom.check, '', 'non-string entries are rejected');
+  assert.equal(prefs.soundCustom.promotion, '', 'non-string entries are rejected');
 });
 
 test('malformed sound maps fall back to their defaults', () => {
@@ -232,7 +232,7 @@ test('per-event sound maps persist as JSON and round-trip', () => {
     soundVolumes: { ...DEFAULT_PREFERENCES.soundVolumes, capture: 0.4 },
     soundCustom: {
       ...DEFAULT_PREFERENCES.soundCustom,
-      check: 'data:audio/mpeg;base64,AAAA',
+      promotion: 'data:audio/mpeg;base64,AAAA',
     },
   };
   savePreferences(store, prefs);
@@ -242,7 +242,7 @@ test('per-event sound maps persist as JSON and round-trip', () => {
     'the volume map is stored as JSON, not [object Object]',
   );
   assert.equal(
-    JSON.parse(store.map.get(LS_KEYS.soundCustom)!).check,
+    JSON.parse(store.map.get(LS_KEYS.soundCustom)!).promotion,
     'data:audio/mpeg;base64,AAAA',
   );
   assert.deepEqual(loadPreferences(store), prefs);

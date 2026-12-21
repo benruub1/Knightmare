@@ -16,7 +16,7 @@ import {
 test('every configurable event has a unique name and label', () => {
   assert.deepEqual(
     SOUND_EVENTS.map(event => event.name),
-    ['move', 'capture', 'castling', 'enPassant', 'promotion', 'check', 'checkmate'],
+    ['move', 'capture', 'castling', 'enPassant', 'promotion'],
   );
   assert.equal(new Set(SOUND_EVENTS.map(event => event.name)).size, SOUND_EVENTS.length);
   assert.equal(new Set(SOUND_EVENTS.map(event => event.label)).size, SOUND_EVENTS.length);

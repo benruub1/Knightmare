@@ -1,9 +1,9 @@
 // Move sounds: one primary cue per move (move, capture, castling, en passant
-// or promotion) followed by a check/checkmate accent when the move gives one.
-// The primary events share the bundled `sound/Chess_move.ogg` sample by
-// default; check and checkmate use synth cues. Every event can be replaced by
-// a user file (`.ogg`, `.wav` or `.mp3`) and has its own volume. A synth
-// fallback keeps the board audible when a sample is missing or unplayable.
+// or promotion). Checking and checkmate deliberately add no accent. The
+// primary events share the bundled `sound/Chess_move.ogg` sample by default.
+// Every event can be replaced by a user file (`.ogg`, `.wav` or `.mp3`) and
+// has its own volume. A synth fallback keeps the board audible when a sample
+// is missing or unplayable.
 //
 // The playback engine follows the shape of Lichess lila's UI sound module
 // (ui/site/src/sound.ts): one global 100ms gate with latest-call-wins trailing
@@ -123,14 +123,10 @@ export const moveSoundName = (move: MoveSoundInput): SoundName => {
   return move.san.includes('x') ? 'capture' : 'move';
 };
 
-/** All cues for a move, in playback order: the primary move cue followed by
- *  check or checkmate when the SAN carries that suffix. */
-export const soundsForMove = (move: MoveSoundInput): SoundName[] => {
-  const primary = moveSoundName(move);
-  if (move.san.includes('#')) return [primary, 'checkmate'];
-  if (move.san.includes('+')) return [primary, 'check'];
-  return [primary];
-};
+/** Cues for a move: exactly the primary cue. Check and checkmate have no
+ *  sound of their own (by product decision), so the SAN suffix only affects
+ *  the notation, never playback. */
+export const soundsForMove = (move: MoveSoundInput): SoundName[] => [moveSoundName(move)];
 
 /** SAN-only classification, kept for callers that have no position context
  *  (en passant then reads as an ordinary capture). */
@@ -265,15 +261,6 @@ const synth: Record<SoundName, (c: AudioContext, output: AudioNode) => void> = {
     tone(c, out, { type: 'triangle', from: 392, to: 392, duration: 0.12, gain: 0.24 });
     tone(c, out, { type: 'triangle', from: 523, to: 523, duration: 0.12, gain: 0.24, delay: 0.1 });
     tone(c, out, { type: 'triangle', from: 784, to: 784, duration: 0.2, gain: 0.26, delay: 0.2 });
-  },
-  check: (c, out) => {
-    tone(c, out, { type: 'square', from: 880, to: 880, duration: 0.09, gain: 0.16 });
-    tone(c, out, { type: 'square', from: 1175, to: 1175, duration: 0.12, gain: 0.14, delay: 0.09 });
-  },
-  checkmate: (c, out) => {
-    tone(c, out, { type: 'triangle', from: 392, to: 392, duration: 0.22, gain: 0.24 });
-    tone(c, out, { type: 'triangle', from: 330, to: 330, duration: 0.24, gain: 0.22, delay: 0.16 });
-    tone(c, out, { type: 'triangle', from: 262, to: 262, duration: 0.4, gain: 0.24, delay: 0.32 });
   },
 };
 

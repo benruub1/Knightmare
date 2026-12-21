@@ -19,19 +19,19 @@ test('quiet and capturing moves pick their primary cue', () => {
   assert.equal(moveSoundName({ san: 'Nxf3' }), 'capture');
 });
 
-test('check and checkmate follow the primary cue', () => {
-  assert.deepEqual(soundsForMove({ san: 'Qh5+' }), ['move', 'check']);
-  assert.deepEqual(soundsForMove({ san: 'Bxf7+' }), ['capture', 'check']);
-  assert.deepEqual(soundsForMove({ san: 'Qxf7#' }), ['capture', 'checkmate']);
-  assert.deepEqual(soundsForMove({ san: 'Nf3#' }), ['move', 'checkmate']);
+test('check and checkmate add no sound to the primary cue', () => {
+  assert.deepEqual(soundsForMove({ san: 'Qh5+' }), ['move']);
+  assert.deepEqual(soundsForMove({ san: 'Bxf7+' }), ['capture']);
+  assert.deepEqual(soundsForMove({ san: 'Qxf7#' }), ['capture']);
+  assert.deepEqual(soundsForMove({ san: 'Nf3#' }), ['move']);
 });
 
 test('castling and promotion have their own cue', () => {
   assert.deepEqual(soundsForMove({ san: 'O-O' }), ['castling']);
   assert.deepEqual(soundsForMove({ san: '0-0-0' }), ['castling']);
-  assert.deepEqual(soundsForMove({ san: 'O-O-O+' }), ['castling', 'check']);
+  assert.deepEqual(soundsForMove({ san: 'O-O-O+' }), ['castling']);
   assert.deepEqual(soundsForMove({ san: 'e8=Q' }), ['promotion']);
-  assert.deepEqual(soundsForMove({ san: 'exd8=Q+' }), ['promotion', 'check']);
+  assert.deepEqual(soundsForMove({ san: 'exd8=Q+' }), ['promotion']);
   // A promotion capture is more specific than the capture it contains.
   assert.equal(moveSoundName({ san: 'exd8=Q' }), 'promotion');
   // Some imported SAN omits '='; the five-character UCI still identifies it.

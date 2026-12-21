@@ -2,7 +2,7 @@
 // validation), the playback engine (cue selection) and Settings → Sound (one
 // row per event), so there is exactly one list of names and labels.
 //
-// A move maps to one primary cue, plus an optional check/checkmate accent.
+// A move maps to one primary cue; checking and checkmate add no accent.
 // Custom files are validated by extension and size here; the browser decodes
 // `.ogg`, `.wav` and `.mp3` natively.
 
@@ -12,8 +12,6 @@ export const SOUND_EVENTS = [
   { name: 'castling', label: 'Castling' },
   { name: 'enPassant', label: 'En passant' },
   { name: 'promotion', label: 'Promotion' },
-  { name: 'check', label: 'Check' },
-  { name: 'checkmate', label: 'Checkmate' },
 ] as const;
 
 export type SoundName = (typeof SOUND_EVENTS)[number]['name'];
@@ -34,8 +32,6 @@ export const defaultSoundVolumes = (): SoundVolumes => ({
   castling: DEFAULT_SOUND_VOLUME,
   enPassant: DEFAULT_SOUND_VOLUME,
   promotion: DEFAULT_SOUND_VOLUME,
-  check: DEFAULT_SOUND_VOLUME,
-  checkmate: DEFAULT_SOUND_VOLUME,
 });
 
 export const emptyCustomSounds = (): CustomSounds => ({
@@ -44,8 +40,6 @@ export const emptyCustomSounds = (): CustomSounds => ({
   castling: '',
   enPassant: '',
   promotion: '',
-  check: '',
-  checkmate: '',
 });
 
 /** The file picker accepts exactly the formats the playback engine supports. */
