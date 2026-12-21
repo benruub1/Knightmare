@@ -1701,9 +1701,19 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     await Promise.all([loadMeta(), loadBrowse(false)]);
   };
 
+  // Basic filters (and the advanced conditions): the table's per-column
+  // filters and the filter row state are deliberately left alone.
   const clearFilters = (): void => {
     clearTimeout(searchDebounce);
-    browse = { ...freshBrowse(), sort: browse.sort, includeUndated: browse.includeUndated };
+    const tableFilters = browse.columnFilters;
+    browse = {
+      ...freshBrowse(),
+      sort: browse.sort,
+      includeUndated: browse.includeUndated,
+      columnFilters: tableFilters,
+    };
+    advancedConditions = [];
+    updateAdvancedButton();
     updateFilterButtons();
     searchEl.value = '';
     playerCombo.hide();
@@ -2035,8 +2045,11 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   };
   advancedBtn.addEventListener('click', () => void openAdvancedFilters());
   filterDoneBtn.addEventListener('click', () => setFilterRowOpen(false));
+  // Table filters only: empty inputs and collapse the filter row; basic and
+  // advanced filters are untouched.
   clearColumnFiltersBtn.addEventListener('click', () => {
     browse.columnFilters = {};
+    filterRowOpen = false;
     updateFilterButtons();
     renderTableChrome();
     void loadBrowse(false);

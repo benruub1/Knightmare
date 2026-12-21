@@ -155,6 +155,9 @@ export interface AdvancedFilterDialogOptions {
 
 interface Draft extends AdvancedCondition {
   error?: string;
+  /** The user interacted with this row (or it came from an applied filter),
+   *  so it is validated rather than treated as an empty placeholder. */
+  touched?: boolean;
 }
 
 /** Resolve to the applied conditions ([] = cleared) or null on cancel. */
@@ -223,7 +226,7 @@ export function advancedFilterDialog(
     let previewSeq = 0;
     let previewTimer: ReturnType<typeof setTimeout> | undefined;
     let drafts: Draft[] = options.initial.length
-      ? options.initial.map(condition => ({ ...condition }))
+      ? options.initial.map(condition => ({ ...condition, touched: true }))
       : [blankDraft()];
 
     const schedulePreview = (): void => {
@@ -303,6 +306,7 @@ export function advancedFilterDialog(
       errorEl.hidden = true;
       const valueChanged = (value: unknown): void => {
         draft.value = value;
+        draft.touched = true;
         draft.error = undefined;
         errorEl.hidden = true;
         schedulePreview();
@@ -313,6 +317,7 @@ export function advancedFilterDialog(
         draft.field = next.id;
         draft.operator = next.operators[0]!;
         draft.value = undefined;
+        draft.touched = true;
         draft.error = undefined;
         render();
       });
@@ -320,6 +325,7 @@ export function advancedFilterDialog(
         const before = inputShape(field, draft.operator);
         draft.operator = operatorSelect.value;
         if (inputShape(field, draft.operator) !== before) draft.value = undefined;
+        draft.touched = true;
         draft.error = undefined;
         render();
       });
@@ -520,7 +526,7 @@ export function advancedFilterDialog(
     clearAll.type = 'button';
     clearAll.className = 'cm-btn';
     clearAll.dataset.action = 'advanced-clear';
-    clearAll.textContent = 'Clear all';
+    clearAll.textContent = 'Clear advanced filters';
     const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.className = 'cm-btn';
@@ -541,7 +547,8 @@ export function advancedFilterDialog(
     };
     addBtn.addEventListener('click', addDraft);
     clearAll.addEventListener('click', () => {
-      drafts = [];
+      // Reset to the same state as opening the dialog: one blank input row.
+      drafts = [blankDraft()];
       render();
     });
     const close = (value: AdvancedCondition[] | null): void => {
@@ -552,8 +559,12 @@ export function advancedFilterDialog(
     };
     cancel.addEventListener('click', () => close(null));
     apply.addEventListener('click', () => {
+      // Untouched placeholder rows carry no condition and are ignored.
+      const active = drafts.filter(
+        draft => draft.touched || (draft.value !== undefined && draft.value !== null),
+      );
       let invalid = false;
-      drafts = drafts.map(draft => {
+      drafts = active.map(draft => {
         const error = validateAdvancedCondition(fields, draft) ?? undefined;
         if (error) invalid = true;
         return { ...draft, error };

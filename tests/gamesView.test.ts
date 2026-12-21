@@ -130,7 +130,7 @@ const libraryTree = (): LibraryTree => ({
 const filterSchemaFixture = (): FilterFieldDef[] => [
   {
     id: 'whitePlayer', label: 'White player', dataType: 'entity',
-    operators: ['is', 'isNot', 'contains', 'notContains', 'startsWith', 'endsWith', 'isEmpty', 'isNotEmpty'],
+    operators: ['is', 'isNot', 'isEmpty', 'isNotEmpty'],
     options: [], autocomplete: 'player',
   },
   {
@@ -868,7 +868,7 @@ test('gamesView: online games show the account, OTB games the person', async () 
   const cells = (index: number) =>
     [...rows[index]!.querySelectorAll('td')].map(td => td.textContent);
   assert.equal(cells(0)[1], 'chess_master (Klaas de Vries)', 'account first, person second');
-  assert.equal(cells(1)[1], 'Klaas de Vries', 'OTB display unchanged');
+  assert.equal(cells(1)[1], 'K. de Vries', 'non-online games show the recorded PGN name');
   assert.match(rows[0]!.getAttribute('aria-label') ?? '', /^chess_master \(Klaas de Vries\) vs/);
   h.shell.remove();
 });
@@ -1173,15 +1173,16 @@ test('gamesView: advanced entity selection stores ids and clear all stays separa
     [{ field: 'whitePlayer', operator: 'is', value: { playerId: 'p1', name: 'Klaas de Vries' } }],
   );
 
-  // Reopen, clear all, cancel: the applied condition survives.
+  // Reopen, clear advanced filters: one blank input row remains (the same
+  // state as opening), and Cancel still keeps the applied condition.
   button.click();
   await new Promise(resolve => setTimeout(resolve, 0));
-  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-clear"]')!.click();
-  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 0);
-  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-add"]')!.click();
-  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 1, '+ remains under the rows');
-  dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-clear"]')!.click();
-  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 0);
+  const clearAdvanced = dialog()!.querySelector<HTMLButtonElement>(
+    '[data-action="advanced-clear"]',
+  )!;
+  assert.equal(clearAdvanced.textContent, 'Clear advanced filters');
+  clearAdvanced.click();
+  assert.equal(dialog()!.querySelectorAll('.advanced-filter__row').length, 1);
   dialog()!.querySelector<HTMLButtonElement>('[data-action="advanced-cancel"]')!.click();
   assert.equal(button.textContent, 'Advanced filters (1)');
 
@@ -1197,6 +1198,88 @@ test('gamesView: advanced entity selection stores ids and clear all stays separa
   assert.equal(lastQuery(h).advanced, null);
   assert.equal(lastQuery(h).search, 'kept', 'clearing advanced never clears basic filters');
   assert.equal(button.textContent, 'Advanced filters');
+  h.shell.remove();
+});
+
+test('gamesView: the three clear buttons clear only their own scope', async () => {
+  const h = harness();
+  h.backend.games = [row('g1')];
+  await h.view.refresh();
+  const tableClear = h.shell.querySelector<HTMLButtonElement>(
+    '.games__clear-column-filters',
+  )!;
+  assert.equal(tableClear.textContent, 'Clear table filters');
+  const basicClear = h.shell.querySelector<HTMLButtonElement>('.games__browse-clear')!;
+  assert.equal(basicClear.textContent, 'Clear filters');
+  const advancedButton = h.shell.querySelector<HTMLButtonElement>(
+    '.games__advanced-button',
+  )!;
+
+  const setTableFilter = async (): Promise<void> => {
+    h.shell.querySelector<HTMLButtonElement>('.games__filter-button')!.click();
+    const input = h.shell.querySelector<HTMLInputElement>(
+      '.games__filter-input[data-column="event"]',
+    )!;
+    input.value = 'Test';
+    input.dispatchEvent(new win.Event('input'));
+    await new Promise(resolve => setTimeout(resolve, 250));
+  };
+  const applyAdvanced = async (): Promise<void> => {
+    advancedButton.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const dialog = win.document.querySelector<HTMLElement>('.advanced-filter-dialog')!;
+    const field = dialog.querySelector<HTMLSelectElement>('.advanced-filter__field')!;
+    field.value = 'whiteRating';
+    field.dispatchEvent(new win.Event('change'));
+    const op = dialog.querySelector<HTMLSelectElement>('.advanced-filter__operator')!;
+    op.value = 'greaterThan';
+    op.dispatchEvent(new win.Event('change'));
+    const value = dialog.querySelector<HTMLInputElement>('.advanced-filter__single')!;
+    value.value = '1800';
+    value.dispatchEvent(new win.Event('input'));
+    dialog.querySelector<HTMLButtonElement>('[data-action="advanced-apply"]')!.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(advancedButton.textContent, 'Advanced filters (1)');
+  };
+  const typeBasicSearch = async (): Promise<void> => {
+    h.searchEl.value = 'alpha';
+    h.searchEl.dispatchEvent(new win.Event('input'));
+    await new Promise(resolve => setTimeout(resolve, 230));
+  };
+
+  await setTableFilter();
+  await applyAdvanced();
+  await typeBasicSearch();
+  assert.equal((lastQuery(h).columnFilters as unknown[]).length, 1);
+  assert.ok(lastQuery(h).advanced);
+  assert.equal(lastQuery(h).search, 'alpha');
+
+  // Clear table filters: table inputs empty and collapsed; the rest stays.
+  tableClear.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(lastQuery(h).columnFilters, []);
+  assert.equal(h.shell.querySelector('.games__filter-row'), null, 'filter row collapsed');
+  assert.ok(lastQuery(h).advanced, 'advanced filters kept');
+  assert.equal(advancedButton.textContent, 'Advanced filters (1)');
+  assert.equal(lastQuery(h).search, 'alpha', 'basic filters kept');
+
+  // Clear filters (basic): basic + advanced cleared, table filters kept.
+  await setTableFilter();
+  assert.equal((lastQuery(h).columnFilters as unknown[]).length, 1);
+  basicClear.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(lastQuery(h).search, null);
+  assert.equal(lastQuery(h).advanced, null);
+  assert.equal(advancedButton.textContent, 'Advanced filters');
+  assert.equal(
+    (lastQuery(h).columnFilters as unknown[]).length,
+    1,
+    'table filters survive the basic clear',
+  );
+  assert.ok(
+    h.shell.querySelector('.games__filter-row'),
+    'the table filter row stays open',
+  );
   h.shell.remove();
 });
 
