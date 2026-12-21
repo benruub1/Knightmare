@@ -935,9 +935,75 @@ ALTER TABLE games ADD COLUMN orientation TEXT
   CHECK (orientation IS NULL OR orientation IN ('white', 'black'));
 "#;
 
+/// Remove player aliases/OTB identities. `game_participants` is rebuilt
+/// without `identity_id` (and its CHECK/FK/index), preserving every row and
+/// player link; the triggers are recreated without the identity column.
+/// Non-online display uses each participant's recorded PGN name directly.
+const V25: &str = r#"
+DROP TRIGGER IF EXISTS games_participants_after_insert;
+DROP TRIGGER IF EXISTS games_participants_after_update;
+
+CREATE TABLE game_participants_new (
+  id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  game_id       TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  color         TEXT NOT NULL CHECK (color IN ('white', 'black')),
+  original_name TEXT NOT NULL,
+  player_id     TEXT REFERENCES players(id) ON DELETE SET NULL,
+  created_at    INTEGER NOT NULL,
+  modified_at   INTEGER NOT NULL,
+  UNIQUE (game_id, color)
+);
+INSERT INTO game_participants_new
+  (id, game_id, color, original_name, player_id, created_at, modified_at)
+SELECT id, game_id, color, original_name, player_id, created_at, modified_at
+  FROM game_participants;
+DROP TABLE game_participants;
+ALTER TABLE game_participants_new RENAME TO game_participants;
+CREATE INDEX game_participants_player_idx ON game_participants(player_id);
+CREATE INDEX game_participants_game_idx ON game_participants(game_id);
+
+DROP TABLE player_identities;
+
+CREATE TRIGGER games_participants_after_insert
+AFTER INSERT ON games
+BEGIN
+  INSERT OR IGNORE INTO game_participants
+    (game_id, color, original_name, player_id, created_at, modified_at)
+  VALUES (NEW.id, 'white', IFNULL(NEW.white_name, ''), NEW.white_id,
+          NEW.created_at, NEW.modified_at);
+  INSERT OR IGNORE INTO game_participants
+    (game_id, color, original_name, player_id, created_at, modified_at)
+  VALUES (NEW.id, 'black', IFNULL(NEW.black_name, ''), NEW.black_id,
+          NEW.created_at, NEW.modified_at);
+  UPDATE players SET has_been_in_game = 1
+   WHERE id IN (NEW.white_id, NEW.black_id);
+END;
+
+-- No INSERT in this trigger: SQLite aborts an INSERT OR IGNORE that runs
+-- inside a trigger fired by a foreign-key action. Creation is covered by the
+-- insert trigger above and by the V19 backfill.
+CREATE TRIGGER games_participants_after_update
+AFTER UPDATE OF white_id, black_id, white_name, black_name ON games
+BEGIN
+  UPDATE game_participants
+     SET player_id = NEW.white_id,
+         original_name = IFNULL(NEW.white_name, ''),
+         modified_at = NEW.modified_at
+   WHERE game_id = NEW.id AND color = 'white';
+  UPDATE game_participants
+     SET player_id = NEW.black_id,
+         original_name = IFNULL(NEW.black_name, ''),
+         modified_at = NEW.modified_at
+   WHERE game_id = NEW.id AND color = 'black';
+  UPDATE players SET has_been_in_game = 1
+   WHERE id IN (NEW.white_id, NEW.black_id);
+END;
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24,
+    V25,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

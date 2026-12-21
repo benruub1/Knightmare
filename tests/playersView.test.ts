@@ -12,7 +12,6 @@ import {
   createLibraryApi,
   type GameQueryRow,
   type Invoke,
-  type PlayerIdentity,
   type PlayerStatistics,
   type PlayerWithStats,
 } from '../src/libraryDb';
@@ -125,7 +124,6 @@ class PlayersBackend {
   players: PlayerWithStats[] = [];
   games: GameQueryRow[] = [];
   accounts: OnlineAccountWithState[] = [];
-  identities: PlayerIdentity[] = [];
   statistics = new Map<string, PlayerStatistics>();
   listError: string | null = null;
   statsError: string | null = null;
@@ -219,33 +217,12 @@ class PlayersBackend {
         this.accounts = this.accounts.filter(account => account.id !== input.id);
         return null;
       }
-      case 'db_player_identity_list':
-        return this.identities
-          .filter(identity => identity.playerId === args.playerId)
-          .map(identity => ({ ...identity }));
-      case 'db_player_identity_create': {
-        const input = args.input as { playerId: string; identityType: 'otb' | 'alias'; name: string };
-        const created: PlayerIdentity = {
-          id: `id-${this.identities.length + 1}`,
-          playerId: input.playerId,
-          identityType: input.identityType,
-          name: input.name,
-          nameNorm: input.name.toLowerCase(),
-          createdAt: 1,
-          modifiedAt: 1,
-        };
-        this.identities.push(created);
-        return created;
-      }
-      case 'db_player_identity_delete':
-        this.identities = this.identities.filter(identity => identity.id !== args.id);
-        return null;
       case 'db_player_merge': {
         const sourceId = args.sourceId as string;
         const targetId = args.targetId as string;
         this.players = this.players.filter(player => player.id !== sourceId);
         const target = this.players.find(player => player.id === targetId)!;
-        return { player: { ...target }, participants: 1, identities: 0, accounts: 0 };
+        return { player: { ...target }, participants: 1, accounts: 0 };
       }
       case 'db_player_duplicates':
         return [];
@@ -903,21 +880,10 @@ test('playersView: a failed update surfaces the error and re-enables the button'
   h.root.remove();
 });
 
-test('playersView: OTB names and aliases are managed from the player form', async () => {
+test('playersView: the player form has no alias/OTB name editor', async () => {
   const backend = new PlayersBackend();
   backend.players = [player('p1', 'Alice')];
   backend.statistics.set('p1', stats());
-  backend.identities = [
-    {
-      id: 'i1',
-      playerId: 'p1',
-      identityType: 'otb',
-      name: 'A. van Dijk',
-      nameNorm: 'a. van dijk',
-      createdAt: 1,
-      modifiedAt: 1,
-    },
-  ];
   const h = await harness(backend);
   click(h.listEl.querySelector('.players__item-button')!);
   await settle();
@@ -925,24 +891,11 @@ test('playersView: OTB names and aliases are managed from the player form', asyn
   await settle();
 
   const overlay = win.document.querySelector<HTMLElement>('.cm-overlay')!;
+  assert.equal(overlay.querySelector('.player-dialog__identities'), null);
   assert.equal(
-    overlay.querySelector('.player-dialog__identity-label')?.textContent,
-    'A. van Dijk',
-    'the existing OTB name is listed',
+    [...overlay.querySelectorAll('h4')].some(title => title.textContent === 'Other names'),
+    false,
   );
-  overlay.querySelector<HTMLButtonElement>('.player-dialog__remove-identity')!.click();
-  const type = overlay.querySelector<HTMLSelectElement>('.player-dialog__identity-type')!;
-  const name = overlay.querySelector<HTMLInputElement>('.player-dialog__identity-name')!;
-  type.value = 'alias';
-  name.value = 'Ally';
-  overlay.querySelector<HTMLButtonElement>('.player-dialog__add-identity')!.click();
-  overlay.querySelector<HTMLButtonElement>('.player-dialog__save')!.click();
-  await settle();
-
-  assert.deepEqual(backend.called('db_player_identity_delete'), [{ id: 'i1' }]);
-  assert.deepEqual(backend.called('db_player_identity_create').map(args => args.input), [
-    { playerId: 'p1', identityType: 'alias', name: 'Ally' },
-  ]);
   h.root.remove();
 });
 

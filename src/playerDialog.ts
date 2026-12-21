@@ -1,7 +1,7 @@
 // Add/edit player window.
 //
 // Creating a player and editing one use the same form: a name, optional
-// notes and the player's online identities. The account editor deliberately
+// notes and the player's online accounts. The account editor deliberately
 // mirrors the panel inside an existing player profile — a platform picker and
 // a username, repeatable for as many accounts as the player has — so there is
 // one mental model for "add an online account" everywhere.
@@ -9,7 +9,6 @@
 // The dialog only collects values; the caller owns the database calls and
 // can reject the save (the form stays open and shows the error).
 import { dialogShell } from './dialogs';
-import type { PlayerIdentity } from './libraryDb';
 import type { OnlineAccountWithState, OnlinePlatform } from './onlineDb';
 
 export interface PlayerAccountDraft {
@@ -17,18 +16,9 @@ export interface PlayerAccountDraft {
   username: string;
 }
 
-export interface PlayerIdentityDraft {
-  identityType: 'otb' | 'alias';
-  name: string;
-}
-
 export interface PlayerDialogValues {
   name: string;
   notes: string | null;
-  /** OTB names / aliases that do not exist yet. */
-  addedIdentities: PlayerIdentityDraft[];
-  /** Existing identity ids the user removed from the form. */
-  removedIdentityIds: string[];
   /** Accounts that do not exist yet. */
   addedAccounts: PlayerAccountDraft[];
   /** Existing accounts whose username changed. */
@@ -43,8 +33,6 @@ export interface PlayerDialogOptions {
   notes?: string | null;
   /** Accounts already linked to the player (edit mode). */
   accounts?: OnlineAccountWithState[];
-  /** Additional human identities already linked to the player (edit mode). */
-  identities?: PlayerIdentity[];
   /** Persist the form. Reject to keep the dialog open with an error. */
   onSubmit(values: PlayerDialogValues): Promise<void>;
 }
@@ -100,113 +88,6 @@ export function openPlayerDialog(opts: PlayerDialogOptions): Promise<boolean> {
     notesInput.value = opts.notes ?? '';
     notesField.append(notesInput);
 
-    // Additional human identities: OTB names and aliases. Online usernames
-    // are accounts, never identities.
-    const identitiesSection = document.createElement('section');
-    identitiesSection.className = 'player-dialog__identities';
-    const identitiesTitle = document.createElement('h4');
-    identitiesTitle.className = 'player-dialog__accounts-title';
-    identitiesTitle.textContent = 'Other names';
-    const identitiesHint = document.createElement('p');
-    identitiesHint.className = 'player-dialog__hint';
-    identitiesHint.textContent =
-      'Optional OTB names or aliases of this person. They help match imported games; online usernames are accounts.';
-    const identityList = document.createElement('div');
-    identityList.className = 'player-dialog__identity-list';
-    let identities: PlayerIdentity[] = [...(opts.identities ?? [])];
-    let removedIdentityIds: string[] = [];
-    let addedIdentities: PlayerIdentityDraft[] = [];
-
-    const identityForm = document.createElement('form');
-    identityForm.className = 'player-dialog__add';
-    const identityType = document.createElement('select');
-    identityType.className = 'player-dialog__identity-type';
-    identityType.setAttribute('aria-label', 'Identity kind');
-    for (const [value, label] of [
-      ['otb', 'OTB name'],
-      ['alias', 'Alias'],
-    ] as const) {
-      const option = document.createElement('option');
-      option.value = value;
-      option.textContent = label;
-      identityType.append(option);
-    }
-    const identityName = document.createElement('input');
-    identityName.className = 'player-dialog__identity-name';
-    identityName.type = 'text';
-    identityName.placeholder = 'Name';
-    identityName.setAttribute('aria-label', 'Identity name');
-    identityName.autocomplete = 'off';
-    const addIdentity = document.createElement('button');
-    addIdentity.type = 'submit';
-    addIdentity.className = 'cm-btn player-dialog__add-identity';
-    addIdentity.textContent = 'Add name';
-    identityForm.append(identityType, identityName, addIdentity);
-    identitiesSection.append(identitiesTitle, identitiesHint, identityList, identityForm);
-
-    const renderIdentities = (): void => {
-      identityList.replaceChildren();
-      const rows: Array<{ key: string; type: string; name: string; remove: () => void }> = [
-        ...identities.map(identity => ({
-          key: identity.id,
-          type: identity.identityType,
-          name: identity.name,
-          remove: () => {
-            identities = identities.filter(item => item.id !== identity.id);
-            removedIdentityIds.push(identity.id);
-            renderIdentities();
-          },
-        })),
-        ...addedIdentities.map((identity, index) => ({
-          key: `new-${index}`,
-          type: identity.identityType,
-          name: identity.name,
-          remove: () => {
-            addedIdentities = addedIdentities.filter((_, at) => at !== index);
-            renderIdentities();
-          },
-        })),
-      ];
-      if (rows.length === 0) {
-        const empty = document.createElement('p');
-        empty.className = 'player-dialog__empty';
-        empty.textContent = 'No other names recorded.';
-        identityList.append(empty);
-        return;
-      }
-      for (const row of rows) {
-        const line = document.createElement('div');
-        line.className = 'player-dialog__identity';
-        const kind = document.createElement('span');
-        kind.className = 'player-dialog__identity-kind';
-        kind.textContent = row.type === 'otb' ? 'OTB' : 'Alias';
-        const name = document.createElement('span');
-        name.className = 'player-dialog__identity-label';
-        name.textContent = row.name;
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'cm-btn player-dialog__remove-identity';
-        remove.textContent = 'Remove';
-        remove.addEventListener('click', row.remove);
-        line.append(kind, name, remove);
-        identityList.append(line);
-      }
-    };
-    identityForm.addEventListener('submit', event => {
-      event.preventDefault();
-      const name = identityName.value.trim();
-      if (!name) {
-        showError('Enter a name for the identity.');
-        identityName.focus();
-        return;
-      }
-      showError('');
-      addedIdentities.push({ identityType: identityType.value as 'otb' | 'alias', name });
-      identityName.value = '';
-      renderIdentities();
-      identityName.focus();
-    });
-
     const accountsSection = document.createElement('section');
     accountsSection.className = 'player-dialog__accounts';
     const accountsTitle = document.createElement('h4');
@@ -261,7 +142,7 @@ export function openPlayerDialog(opts: PlayerDialogOptions): Promise<boolean> {
     save.textContent = editing ? 'Save changes' : 'Add player';
     actions.append(cancel, save);
 
-    panel.append(title, nameField, notesField, identitiesSection, accountsSection, errorEl, actions);
+    panel.append(title, nameField, notesField, accountsSection, errorEl, actions);
 
     const showError = (message: string): void => {
       errorEl.textContent = message;
@@ -402,8 +283,6 @@ export function openPlayerDialog(opts: PlayerDialogOptions): Promise<boolean> {
       const values: PlayerDialogValues = {
         name,
         notes: notesInput.value.trim() || null,
-        addedIdentities,
-        removedIdentityIds,
         addedAccounts: cleaned
           .filter(draft => !draft.id)
           .map(draft => ({ platform: draft.platform, username: draft.username })),
@@ -432,7 +311,6 @@ export function openPlayerDialog(opts: PlayerDialogOptions): Promise<boolean> {
         });
     });
 
-    renderIdentities();
     renderAccounts();
     nameInput.focus();
     nameInput.setSelectionRange(nameInput.value.length, nameInput.value.length);

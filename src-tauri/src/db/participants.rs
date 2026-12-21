@@ -1,9 +1,8 @@
 // Game participants: one row per side of a game. The participant keeps the
 // name recorded in the PGN (`original_name`) independently of the optional
-// link to a real player and one of that player's identities. Player
-// statistics, filters and preparation all read `player_id` from here; the
-// legacy `games.white_*` / `games.black_*` columns are kept in sync for older
-// database consumers and never hold canonical player names.
+// link to a real player. Player statistics, filters and preparation all read
+// `player_id` from here; the legacy `games.white_*` / `games.black_*` columns
+// are kept in sync and never hold canonical player names.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -11,7 +10,7 @@ use super::types::GameParticipant;
 use super::{now_ms, players};
 
 const PARTICIPANT_SELECT: &str = "SELECT gp.id, gp.game_id, gp.color,
-  gp.original_name, gp.player_id, p.name, gp.identity_id, pi.name,
+  gp.original_name, gp.player_id, p.name,
   g.source_platform,
   (SELECT oa.username FROM online_accounts oa
     WHERE oa.player_id = gp.player_id AND oa.platform = g.source_platform
@@ -19,8 +18,7 @@ const PARTICIPANT_SELECT: &str = "SELECT gp.id, gp.game_id, gp.color,
   gp.created_at, gp.modified_at
   FROM game_participants gp
   JOIN games g ON g.id = gp.game_id
-  LEFT JOIN players p ON p.id = gp.player_id
-  LEFT JOIN player_identities pi ON pi.id = gp.identity_id";
+  LEFT JOIN players p ON p.id = gp.player_id";
 
 const COLORS: [(&str, &str); 2] = [("white", "White"), ("black", "Black")];
 
@@ -32,12 +30,10 @@ fn row_to_participant(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameParticipa
         original_name: row.get(3)?,
         player_id: row.get(4)?,
         player_name: row.get(5)?,
-        identity_id: row.get(6)?,
-        identity_name: row.get(7)?,
-        platform: row.get(8)?,
-        account_name: row.get(9)?,
-        created_at: row.get(10)?,
-        modified_at: row.get(11)?,
+        platform: row.get(6)?,
+        account_name: row.get(7)?,
+        created_at: row.get(8)?,
+        modified_at: row.get(9)?,
     })
 }
 
@@ -101,8 +97,8 @@ pub fn ensure_for_game(conn: &Connection, game_id: &str) -> Result<(), String> {
     ] {
         conn.execute(
             "INSERT OR IGNORE INTO game_participants
-               (game_id, color, original_name, player_id, identity_id, created_at, modified_at)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6)",
+               (game_id, color, original_name, player_id, created_at, modified_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![game_id, color, name.unwrap_or_default(), player_id, created, modified],
         )
         .map_err(|e| e.to_string())?;
@@ -148,34 +144,14 @@ pub fn set_side(
     color: &str,
     player_id: Option<&str>,
     original_name: Option<&str>,
-    identity_id: Option<&str>,
 ) -> Result<(), String> {
     ensure_for_game(conn, game_id)?;
-    let current = get(conn, game_id, color)?;
-    let Some(current) = current else {
-        return Err(format!("participant {color} not found"));
-    };
-    let identity = if identity_id.is_some() {
-        identity_id
-    } else if current.player_id.as_deref() == player_id {
-        current.identity_id.as_deref()
-    } else {
-        // An identity always belongs to its player.
-        None
-    };
     conn.execute(
         "UPDATE game_participants
-            SET player_id = ?3, identity_id = ?4,
-                original_name = COALESCE(?5, original_name), modified_at = ?6
+            SET player_id = ?3,
+                original_name = COALESCE(?4, original_name), modified_at = ?5
           WHERE game_id = ?1 AND color = ?2",
-        params![
-            game_id,
-            color,
-            player_id,
-            identity,
-            original_name,
-            now_ms()
-        ],
+        params![game_id, color, player_id, original_name, now_ms()],
     )
     .map_err(|e| e.to_string())?;
     if let Some(player_id) = player_id {
@@ -185,44 +161,25 @@ pub fn set_side(
     Ok(())
 }
 
-/// Assign (or clear) the player of one participant. The identity, when given,
-/// must belong to that player. Runs the lifecycle cleanup for the old player.
+/// Assign (or clear) the player of one participant. Runs the lifecycle
+/// cleanup for the old player.
 pub fn set_player(
     conn: &Connection,
     game_id: &str,
     color: &str,
     player_id: Option<&str>,
-    identity_id: Option<&str>,
 ) -> Result<GameParticipant, String> {
     if !COLORS.iter().any(|(value, _)| *value == color) {
         return Err(format!("unknown participant color '{color}'"));
-    }
-    if identity_id.is_some() && player_id.is_none() {
-        return Err("an identity requires its player".into());
-    }
-    if let (Some(identity), Some(player)) = (identity_id, player_id) {
-        let owner: Option<String> = conn
-            .query_row(
-                "SELECT player_id FROM player_identities WHERE id = ?1",
-                params![identity],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        match owner {
-            Some(owner) if owner == player => {}
-            Some(_) => return Err("the identity belongs to another player".into()),
-            None => return Err(format!("player identity not found: {identity}")),
-        }
     }
     ensure_for_game(conn, game_id)?;
     let changed = conn
         .execute(
             "UPDATE game_participants
-                SET player_id = ?3, identity_id = ?4, modified_at = ?5
+                SET player_id = ?3, modified_at = ?4
               WHERE game_id = ?1 AND color = ?2
-                AND (player_id IS NOT ?3 OR identity_id IS NOT ?4)",
-            params![game_id, color, player_id, identity_id, now_ms()],
+                AND player_id IS NOT ?3",
+            params![game_id, color, player_id, now_ms()],
         )
         .map_err(|e| e.to_string())?;
     if let Some(player_id) = player_id {
@@ -234,41 +191,6 @@ pub fn set_player(
         players::prune_players_without_games(conn)?;
     }
     get(conn, game_id, color)?.ok_or_else(|| format!("participant {color} not found"))
-}
-
-/// Attach one of the participant player's identities (or clear it).
-pub fn set_identity(
-    conn: &Connection,
-    game_id: &str,
-    color: &str,
-    identity_id: Option<&str>,
-) -> Result<(), String> {
-    ensure_for_game(conn, game_id)?;
-    let participant = get(conn, game_id, color)?
-        .ok_or_else(|| format!("participant {color} not found"))?;
-    if let Some(identity) = identity_id {
-        let Some(player_id) = participant.player_id.as_deref() else {
-            return Err("an identity requires a player".into());
-        };
-        let owner: Option<String> = conn
-            .query_row(
-                "SELECT player_id FROM player_identities WHERE id = ?1",
-                params![identity],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        if owner.as_deref() != Some(player_id) {
-            return Err("the identity belongs to another player".into());
-        }
-    }
-    conn.execute(
-        "UPDATE game_participants SET identity_id = ?3, modified_at = ?4
-          WHERE game_id = ?1 AND color = ?2",
-        params![game_id, color, identity_id, now_ms()],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 /// Explicitly change the name recorded for one side (never done implicitly by
@@ -334,7 +256,7 @@ mod tests {
         let alice = players::create(&conn, "Alice", None).unwrap();
         game(&conn, "g1", "A. Opponent", "B. Opponent");
 
-        let assigned = set_player(&conn, "g1", "white", Some(&alice.id), None).unwrap();
+        let assigned = set_player(&conn, "g1", "white", Some(&alice.id)).unwrap();
         assert_eq!(assigned.player_id.as_deref(), Some(alice.id.as_str()));
         assert_eq!(assigned.original_name, "A. Opponent");
         let (white_id, white_name): (Option<String>, Option<String>) = conn
@@ -347,7 +269,7 @@ mod tests {
         assert_eq!(white_id.as_deref(), Some(alice.id.as_str()));
         assert_eq!(white_name.as_deref(), Some("A. Opponent"), "never the canonical name");
 
-        let cleared = set_player(&conn, "g1", "white", None, None).unwrap();
+        let cleared = set_player(&conn, "g1", "white", None).unwrap();
         assert!(cleared.player_id.is_none());
         assert_eq!(cleared.original_name, "A. Opponent");
         let white_id: Option<String> = conn
@@ -383,37 +305,13 @@ mod tests {
     }
 
     #[test]
-    fn an_identity_must_belong_to_the_participant_player() {
-        let conn = open_test_db();
-        let alice = players::create(&conn, "Alice", None).unwrap();
-        let bob = players::create(&conn, "Bob", None).unwrap();
-        let identity = players::create_identity(
-            &conn,
-            &crate::db::types::PlayerIdentityInput {
-                player_id: alice.id.clone(),
-                identity_type: "otb".into(),
-                name: "A. van Dijk".into(),
-            },
-        )
-        .unwrap();
-        game(&conn, "g1", "X", "Y");
-
-        let error = set_player(&conn, "g1", "white", Some(&bob.id), Some(&identity.id)).unwrap_err();
-        assert!(error.contains("another player"), "{error}");
-        let ok = set_player(&conn, "g1", "white", Some(&alice.id), Some(&identity.id)).unwrap();
-        assert_eq!(ok.identity_id.as_deref(), Some(identity.id.as_str()));
-        // An identity cannot be attached without its player.
-        assert!(set_player(&conn, "g1", "white", None, Some(&identity.id)).is_err());
-    }
-
-    #[test]
     fn reassigning_the_last_game_removes_the_former_player() {
         let conn = open_test_db();
         let alice = players::create(&conn, "Alice", None).unwrap();
         let bob = players::create(&conn, "Bob", None).unwrap();
         game(&conn, "g1", "X", "Y");
-        set_player(&conn, "g1", "white", Some(&alice.id), None).unwrap();
-        set_player(&conn, "g1", "white", Some(&bob.id), None).unwrap();
+        set_player(&conn, "g1", "white", Some(&alice.id)).unwrap();
+        set_player(&conn, "g1", "white", Some(&bob.id)).unwrap();
         assert!(players::get(&conn, &alice.id).is_err(), "the former player is gone");
         assert!(players::get(&conn, &bob.id).is_ok());
     }

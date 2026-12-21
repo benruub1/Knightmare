@@ -89,7 +89,7 @@ file picker (src/gamesView.ts)
        · one transaction for the batch
        · one SAVEPOINT per game     collections.rs:974-1001
        · duplicate check by content_hash
-       · player discovery           players::find_or_create  collections.rs:1042
+       · player discovery           players::resolve_or_create
        · insert_game()              collections.rs:722
   → ImportReport                    db/types.rs:150
        { total, imported, duplicate, failed, playersCreated, playersReused, ids, errors }
@@ -106,11 +106,12 @@ Properties that matter:
 - Duplicate detection is a **SHA-256 of the whitespace-normalised PGN**
   (`db/mod.rs:174-181`) with a partial unique index
   `games_content_hash_idx` (`migrate.rs:139`).
-- **Import auto-creates players**: `players::find_or_create`
-  (`players.rs:227-237`) turns every `White`/`Black` header into a player row.
-  Player names are deliberately *not* unique (`name_norm` is indexed but not
-  unique — `players.rs:1-5,296-302`): "Magnus Carlsen" and "magnus carlsen"
-  are two rows.
+- **Import links or creates players**: `players::resolve_or_create`
+  matches exact normalized canonical names, reusing one player only when
+  unambiguous; otherwise it creates a new player from the PGN
+  `White`/`Black` name. The recorded PGN name stays on the participant and is
+  what non-online games display; online games lead with the linked account
+  username, followed by the player's name in parentheses.
 
 ### 1.5 Statistics and preparation fed by `games`
 
@@ -486,7 +487,7 @@ src/libraryDb.ts                     unchanged (a separate module keeps it clean
 | R4 | Explorer and name searches over 100k+ PGN blobs | measure; `eco`/`opening` columns are already indexed for narrowing; consider a `games` FTS index if needed |
 | R5 | DB growth (100–300 MB) plus the pre-migration file copy | check free disk before a migration; the backup copy is already the app's habit (`migrate.rs:363`) |
 | R6 | Sync threads writing while the UI reads | single mutex, batch-scoped locking, WAL mode |
-| R7 | Accidentally creating players for opponents | enforced in code (no `find_or_create` in the online path) **and** testable: `players_created` must stay 0 |
+| R7 | Accidentally creating players for opponents | enforced in code (the online path never creates players for opponents) **and** testable: `players_created` must stay 0 |
 
 ---
 

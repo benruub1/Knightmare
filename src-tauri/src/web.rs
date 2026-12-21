@@ -484,17 +484,6 @@ fn dispatch_command(
         }),
         "db_player_duplicates" => to_value(db::db_player_duplicates(db.clone())),
         "db_player_finalize_names" => to_value(db::db_player_finalize_names(db.clone())),
-        "db_player_identity_create" => {
-            call!(args, db::db_player_identity_create, (db.clone(),), {
-                input: db::PlayerIdentityInput,
-            })
-        }
-        "db_player_identity_list" => {
-            call!(args, db::db_player_identity_list, (db.clone(),), { player_id: String })
-        }
-        "db_player_identity_delete" => {
-            call!(args, db::db_player_identity_delete, (db.clone(),), { id: String })
-        }
 
         // ----------------------------------------------------- collections
         "db_collection_create" => call!(args, db::db_collection_create, (db.clone(),), {
@@ -646,7 +635,6 @@ fn dispatch_command(
                 game_id: String,
                 color: String,
                 #[serde(default)] player_id: Option<String>,
-                #[serde(default)] identity_id: Option<String>,
             })
         }
         "db_game_participant_name" => {

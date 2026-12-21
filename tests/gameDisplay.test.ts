@@ -1,5 +1,5 @@
-// Participant labels: online games lead with the account username, OTB games
-// with the person's name. The original PGN name is only a fallback.
+// Participant labels: online games lead with the account username; non-online
+// games show the participant's recorded PGN name.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -24,14 +24,14 @@ test('an online participant shows the username first and the person second', () 
   assert.equal(participantLabel(row(), 'white'), 'chess_master (Klaas de Vries)');
 });
 
-test('an OTB participant shows the person name unchanged', () => {
+test('a non-online participant shows the recorded PGN name', () => {
   const otb = row({
     whiteName: 'K. de Vries',
     whitePlayerName: 'Klaas de Vries',
     whiteAccountName: null,
     sourcePlatform: null,
   });
-  assert.equal(participantLabel(otb, 'white'), 'Klaas de Vries');
+  assert.equal(participantLabel(otb, 'white'), 'K. de Vries');
 });
 
 test('an online game without a linked account falls back safely', () => {

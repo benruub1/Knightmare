@@ -633,8 +633,8 @@ pub fn db_player_delete(
     })
 }
 
-/// Merge one player into another; games, identities and accounts move and
-/// the source row is removed in the same transaction.
+/// Merge one player into another; games and accounts move and the source row
+/// is removed in the same transaction.
 #[tauri::command]
 pub fn db_player_merge(
     state: DbHandle,
@@ -659,27 +659,6 @@ pub fn db_player_duplicates(state: DbHandle) -> Result<Vec<DuplicatePlayerName>,
 #[tauri::command]
 pub fn db_player_finalize_names(state: DbHandle) -> Result<bool, String> {
     state.with(players::ensure_name_uniqueness)
-}
-
-#[tauri::command]
-pub fn db_player_identity_create(
-    state: DbHandle,
-    input: PlayerIdentityInput,
-) -> Result<PlayerIdentity, String> {
-    state.with(|conn| players::create_identity(conn, &input))
-}
-
-#[tauri::command]
-pub fn db_player_identity_list(
-    state: DbHandle,
-    player_id: String,
-) -> Result<Vec<PlayerIdentity>, String> {
-    state.with(|conn| players::list_identities(conn, &player_id))
-}
-
-#[tauri::command]
-pub fn db_player_identity_delete(state: DbHandle, id: String) -> Result<(), String> {
-    state.with(|conn| players::delete_identity(conn, &id))
 }
 
 // ----------------------------------------------------------- collections
@@ -1091,8 +1070,7 @@ pub fn db_game_update(state: DbHandle, input: GameUpdateInput) -> Result<Game, S
     state.with(|conn| collections::update_game(conn, &input))
 }
 
-/// The two participants of a game (original PGN names, linked players and
-/// identities).
+/// The two participants of a game (original PGN names and linked players).
 #[tauri::command]
 pub fn db_game_participants(
     state: DbHandle,
@@ -1101,15 +1079,13 @@ pub fn db_game_participants(
     state.with(|conn| participants::list_for_game(conn, &game_id))
 }
 
-/// Assign, reassign or clear the player of one side. Passing an identity
-/// requires it to belong to that player.
+/// Assign, reassign or clear the player of one side.
 #[tauri::command]
 pub fn db_game_participant_set(
     state: DbHandle,
     game_id: String,
     color: String,
     player_id: Option<String>,
-    identity_id: Option<String>,
 ) -> Result<GameParticipant, String> {
     state.with(|conn| {
         participants::set_player(
@@ -1117,7 +1093,6 @@ pub fn db_game_participant_set(
             &game_id,
             &color,
             player_id.as_deref(),
-            identity_id.as_deref(),
         )
     })
 }
@@ -3309,6 +3284,120 @@ mod tests {
     }
 
     #[test]
+    fn v24_database_migrates_to_v25_without_losing_participant_links() {
+        let path = temp_path("v24-to-v25");
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, &migrate::MIGRATIONS[..24]).expect("v24");
+            conn.execute_batch(
+                "INSERT INTO players (id, name, name_norm, created_at, modified_at)
+                   VALUES ('p1', 'Klaas de Vries', 'klaas de vries', 1, 1);
+                 INSERT INTO player_identities
+                   (id, player_id, identity_type, name, name_norm, created_at, modified_at)
+                   VALUES ('id1', 'p1', 'alias', 'K. de Vries', 'k. de vries', 1, 1);
+                 INSERT INTO games (id, pgn, provider_id, classification, result,
+                                    white_id, white_name, black_name, content_hash,
+                                    created_at, modified_at)
+                   VALUES ('g1', '1. e4 e5 1-0', 'provider-system-otb', 'otb', '1-0',
+                           'p1', 'K. de Vries', 'Bob', 'hash-1', 10, 10);
+                 UPDATE game_participants
+                    SET identity_id = 'id1'
+                  WHERE game_id = 'g1' AND color = 'white';",
+            )
+            .expect("legacy data");
+        }
+        {
+            let conn = Connection::open(&path).expect("reopen");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, migrate::MIGRATIONS).expect("v25");
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                migrate::MIGRATIONS.len() as i64
+            );
+
+            let columns: Vec<String> = {
+                let mut stmt = conn
+                    .prepare("SELECT name FROM pragma_table_info('game_participants')")
+                    .unwrap();
+                stmt.query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap()
+            };
+            assert!(!columns.iter().any(|column| column == "identity_id"));
+            let identities: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                      WHERE type = 'table' AND name = 'player_identities'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(identities, 0, "the alias table is removed");
+
+            let participant: (String, Option<String>, String) = conn
+                .query_row(
+                    "SELECT original_name, player_id, color FROM game_participants
+                      WHERE game_id = 'g1' AND color = 'white'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                participant,
+                ("K. de Vries".into(), Some("p1".into()), "white".into()),
+                "the participant name and player link survive"
+            );
+
+            // Recreated triggers keep participant rows in step without identity_id.
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification,
+                                    white_id, white_name, black_name, created_at, modified_at)
+                 VALUES ('g2', '1. d4 *', 'provider-system-otb', 'otb',
+                         'p1', 'Klaas de Vries', 'Carol', 20, 20)",
+                [],
+            )
+            .unwrap();
+            let created = conn
+                .query_row(
+                    "SELECT original_name, player_id FROM game_participants
+                      WHERE game_id = 'g2' AND color = 'white'",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+                .unwrap();
+            assert_eq!(created, ("Klaas de Vries".into(), Some("p1".into())));
+            conn.execute(
+                "UPDATE games SET white_name = 'K. de Vries' WHERE id = 'g2'",
+                [],
+            )
+            .unwrap();
+            let updated: String = conn
+                .query_row(
+                    "SELECT original_name FROM game_participants
+                      WHERE game_id = 'g2' AND color = 'white'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(updated, "K. de Vries");
+
+            let violations: i64 = conn
+                .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(violations, 0, "foreign keys hold after the migration");
+        }
+        cleanup(&path);
+    }
+
+    #[test]
     fn v23_database_migrates_to_v24_with_orientation() {
         let path = temp_path("v23-to-v24");
         cleanup(&path);
@@ -3525,7 +3614,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                24
+                migrate::MIGRATIONS.len() as i64
             );
         }
         cleanup(&path);
@@ -3555,7 +3644,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                24
+                migrate::MIGRATIONS.len() as i64
             );
             // v17 adds the opening half-move; legacy games simply have none.
             let opening_ply: Option<i64> = conn
@@ -3630,7 +3719,7 @@ mod tests {
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                24
+                migrate::MIGRATIONS.len() as i64
             );
 
             // Every game has exactly its two sides, with the legacy names and ids.

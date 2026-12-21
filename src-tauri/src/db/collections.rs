@@ -562,10 +562,10 @@ pub(crate) fn parse_date_bound(value: &str) -> Result<(String, String), String> 
 }
 
 /// SQL expression for a library column's *displayed* value (Stage 8
-/// filter row). White/Black mirror `participantLabels`: the linked
-/// player's account username on this game's platform first (with the
-/// canonical name in parentheses), then — online — the recorded PGN name,
-/// otherwise the canonical player name. Unknown columns are rejected.
+/// filter row). White/Black mirror `participantLabels`: a linked online
+/// account shows its username on this game's platform first (with the
+/// player's canonical name in parentheses), otherwise the recorded PGN name.
+/// Unknown columns are rejected.
 fn column_display_expr(column: &str) -> Result<String, String> {
     let participant = |color: &str| {
         format!(
@@ -597,8 +597,7 @@ fn column_display_expr(column: &str) -> Result<String, String> {
                WHEN {account} IS NOT NULL THEN \
                  CASE WHEN {player} IS NOT NULL AND LOWER({player}) <> LOWER({account}) \
                       THEN {account} || ' (' || {player} || ')' ELSE {account} END \
-               WHEN g.source_platform IS NOT NULL THEN COALESCE({original}, 'Unknown') \
-               ELSE COALESCE({player}, {original}, 'Unknown') END"
+               ELSE COALESCE({original}, {player}, 'Unknown') END"
         )
     };
     let by_kind = |expr: &str| {
@@ -708,23 +707,18 @@ fn query_where(
         // canonical names of the linked players. Online usernames are not
         // player identities and are never matched here.
         // Player text search resolves people, never accounts: a participant
-        // linked to a player is searched by the canonical player name (and
-        // its non-online identities) only, so a visible online username is
-        // not searchable. An unassigned participant keeps its recorded PGN
-        // name searchable as plain text.
+        // linked to a player is searched by the canonical player name only,
+        // so a visible online username is not searchable. An unassigned
+        // participant keeps its recorded PGN name searchable as plain text.
         let pattern = format!("%{}%", escape_like(&normalize_name(&search)));
         sql.push_str(
             " AND (EXISTS (SELECT 1 FROM game_participants gp
                             JOIN players p ON p.id = gp.player_id
                            WHERE gp.game_id = g.id AND p.name_norm LIKE ? ESCAPE '\\')
           OR EXISTS (SELECT 1 FROM game_participants gp
-                       JOIN player_identities pi ON pi.player_id = gp.player_id
-                      WHERE gp.game_id = g.id AND pi.name_norm LIKE ? ESCAPE '\\')
-          OR EXISTS (SELECT 1 FROM game_participants gp
                       WHERE gp.game_id = g.id AND gp.player_id IS NULL
                         AND LOWER(TRIM(gp.original_name)) LIKE ? ESCAPE '\\'))",
         );
-        params.push(Box::new(pattern.clone()));
         params.push(Box::new(pattern.clone()));
         params.push(Box::new(pattern));
     }
@@ -2103,7 +2097,6 @@ pub(crate) fn update_game_in_tx(
             continue;
         }
         let mut player_id = resolved.0.clone();
-        let mut identity_id: Option<String> = None;
         let resolved_name = resolved.1.clone();
         if let Some(name) = name_patch {
             // Compare with the game before this update: the database trigger
@@ -2119,7 +2112,6 @@ pub(crate) fn update_game_in_tx(
                 match super::players::resolve_or_create(conn, resolved_name.as_deref().unwrap_or(""))? {
                     resolution if resolution.player_id.is_some() => {
                         player_id = resolution.player_id;
-                        identity_id = resolution.identity_id;
                     }
                     _ => {
                         // Ambiguous: keep the name but never guess a person.
@@ -2134,7 +2126,6 @@ pub(crate) fn update_game_in_tx(
             color,
             player_id.as_deref(),
             resolved_name.as_deref(),
-            identity_id.as_deref(),
         )?;
     }
     // A participant that moved away may have been its player's last game.
@@ -2559,8 +2550,6 @@ fn import_one(
     let mut input = input.clone();
     let mut players_created = 0usize;
     let mut players_reused = 0usize;
-    // Matched OTB/alias identities to attach after the game exists.
-    let mut identity_links: Vec<(&str, String)> = Vec::new();
     for side in ["white", "black"] {
         let header = extract_header(&input.pgn, if side == "white" { "White" } else { "Black" });
         let explicit = match side {
@@ -2589,9 +2578,6 @@ fn import_one(
                     "white" => input.white_id = Some(player_id),
                     _ => input.black_id = Some(player_id),
                 }
-                if let Some(identity) = resolved.identity_id {
-                    identity_links.push((side, identity));
-                }
             }
         }
     }
@@ -2619,9 +2605,6 @@ fn import_one(
         provider_id,
         classification,
     )?;
-    for (color, identity) in identity_links {
-        super::participants::set_identity(conn, &game.id, color, Some(&identity))?;
-    }
     set_game_collections(conn, &game.id, &write.collection_ids)?;
     Ok(Imported::Game {
         id: game.id,
@@ -2968,7 +2951,8 @@ mod tests {
             sorted(&[&c.id, &d.id])
         );
 
-        // Entity matching by player id vs. text matching of historical names.
+        // Entity matching by player id vs. PGN-name text matching of
+        // historical names (aliases are gone; whiteName/blackName cover text).
         let klaas = players::create(&conn, "Klaas de Vries", None).unwrap();
         conn.execute(
             "UPDATE game_participants SET player_id = ?1 WHERE game_id = ?2 AND color = 'white'",
@@ -2981,7 +2965,7 @@ mod tests {
             vec![a.id.clone()]
         );
         assert_eq!(
-            ids(group(vec![cond("whitePlayer", "contains", "klaas".into())])),
+            ids(group(vec![cond("whiteName", "contains", "klaas".into())])),
             sorted(&[&a.id, &c.id]),
             "historical PGN names match by text even without a player row"
         );
@@ -3004,6 +2988,7 @@ mod tests {
         for bad in [
             cond("nope", "is", "x".into()),
             cond("opening", "isEven", serde_json::Value::Null),
+            cond("whitePlayer", "contains", "klaas".into()),
             cond("whiteRating", "greaterThan", "many".into()),
             cond("whiteRating", "greaterThan", 9999.into()),
             cond("date", "on", "not-a-date".into()),
@@ -4377,7 +4362,7 @@ mod tests {
     }
 
     #[test]
-    fn renaming_a_player_updates_the_displayed_game_names() {
+    fn renaming_a_player_keeps_the_recorded_game_name_and_links_the_player() {
         let conn = open_test_db();
         let player = players::create(&conn, "K. de Vries", None).expect("player");
         let mut game_input = input(GAME);
@@ -4406,7 +4391,7 @@ mod tests {
         assert_eq!(
             row.white_player_name.as_deref(),
             Some("Klaas de Vries"),
-            "the canonical name is displayed"
+            "the linked player's canonical name stays available for online labels"
         );
     }
 

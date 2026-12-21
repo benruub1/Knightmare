@@ -15,7 +15,6 @@ import {
   type LibraryApi,
   type DuplicatePlayerName,
   type PlayerDeleteMode,
-  type PlayerIdentity,
   type PlayerStatistics,
   type PlayerWithStats,
 } from './libraryDb';
@@ -551,7 +550,7 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     title.textContent = 'Merge player';
     const text = document.createElement('p');
     text.className = 'cm-dialog-note';
-    text.textContent = `Merge '${player.name}' into another player. Games, names and online accounts move; '${player.name}' is removed.`;
+    text.textContent = `Merge '${player.name}' into another player. Games and online accounts move; '${player.name}' is removed.`;
     const field = document.createElement('label');
     field.className = 'cm-field';
     field.textContent = 'Merge into';
@@ -833,12 +832,8 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
     player: Pick<PlayerWithStats, 'id' | 'name' | 'notes'>,
   ): Promise<void> => {
     let accounts: OnlineAccountWithState[] = [];
-    let identities: PlayerIdentity[] = [];
     try {
-      [accounts, identities] = await Promise.all([
-        onlineApi.listAccounts(player.id),
-        api.listPlayerIdentities(player.id),
-      ]);
+      accounts = await onlineApi.listAccounts(player.id);
     } catch (e) {
       errorEl.textContent = e instanceof Error ? e.message : String(e);
       return;
@@ -849,22 +844,11 @@ export function initPlayersView(root: HTMLElement, opts: PlayersViewOptions = {}
       name: player.name,
       notes: player.notes,
       accounts,
-      identities,
       onSubmit: async values => {
         const updated = await api.updatePlayer(player.id, {
           name: values.name,
           notes: values.notes,
         });
-        for (const id of values.removedIdentityIds) {
-          await api.deletePlayerIdentity(id);
-        }
-        for (const identity of values.addedIdentities) {
-          await api.createPlayerIdentity({
-            playerId: player.id,
-            identityType: identity.identityType,
-            name: identity.name,
-          });
-        }
         for (const id of values.removedAccountIds) {
           await onlineApi.deleteAccount({ id, mode: 'keep_games' });
         }

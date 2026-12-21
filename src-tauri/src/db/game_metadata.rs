@@ -1234,8 +1234,9 @@ pub(crate) fn count_mainline_ply(pgn: &str) -> Result<i64, String> {
     Ok(count)
 }
 
-/// Outcome of one backfill pass (Stage 7 will surface this through a
-/// command; Stage 2 introduces the pass itself for ply counts).
+/// Legacy test-only report for the old full-table backfill pass. Production
+/// migration/backfill uses `metadata_backfill_dry_run`/`metadata_backfill_run`.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct BackfillReport {
     /// Rows whose extraction version was below the current one.
@@ -1251,12 +1252,17 @@ pub(crate) struct BackfillReport {
     pub errors: Vec<(String, String)>,
 }
 
+/// Legacy test-only pass used by migration tests. Production backfill goes
+/// through `metadata_backfill_run` (which uses `select_backfill_batch` and
+/// `plan_record`). Kept compiled only under `cfg(test)`.
+///
 /// Extract ply counts for legacy rows (`metadata_extracted_version` below
 /// the current version), in id-cursor batches. Idempotent: processed rows
 /// carry the current version afterwards, values are only written when they
 /// differ, and already-processed rows are never selected again. Only
 /// `ply_count`/version/error columns are touched — user-managed data
 /// (comments, memberships, participants) is out of reach here.
+#[cfg(test)]
 pub(crate) fn backfill_metadata(
     conn: &rusqlite::Connection,
 ) -> Result<BackfillReport, String> {
@@ -1373,8 +1379,9 @@ pub(crate) fn backfill_metadata(
     Ok(report)
 }
 
-/// Stage 2 name for the same pass (ply counts were its only output then);
-/// kept as a thin wrapper so existing callers/tests are untouched.
+/// Stage 2 name for the same legacy test-only pass (ply counts were its only
+/// output then); kept as a thin wrapper for migration tests.
+#[cfg(test)]
 pub(crate) fn backfill_ply_counts(
     conn: &rusqlite::Connection,
 ) -> Result<BackfillReport, String> {

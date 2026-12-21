@@ -1,9 +1,9 @@
 // Player names shown for a game row.
 //
 // An online game is identified by the online account first and the person
-// second: `chess_master (Klaas de Vries)`. OTB games keep the participant's
-// actual name, preferring the linked player's current canonical name. The
-// original PGN participant name is only displayed, never rewritten.
+// second: `chess_master (Klaas de Vries)`. Non-online games keep the
+// participant's recorded PGN name. The original PGN participant name is only
+// displayed, never rewritten.
 
 export interface ParticipantNames {
   whiteName: string | null;
@@ -45,7 +45,7 @@ export const participantNameLabel = ({
   // An online game must not show a canonical name without its account: the
   // PGN name is what that game actually recorded.
   if (online) return original ?? 'Unknown';
-  return player ?? original ?? 'Unknown';
+  return original ?? player ?? 'Unknown';
 };
 
 const field = (

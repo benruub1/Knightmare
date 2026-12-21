@@ -63,7 +63,7 @@ export interface Player {
   modifiedAt: number;
 }
 
-/** One side of one game: the PGN name plus optional player identity links. */
+/** One side of one game: the PGN name plus optional linked player. */
 export interface GameParticipant {
   id: string;
   gameId: string;
@@ -71,24 +71,10 @@ export interface GameParticipant {
   originalName: string;
   playerId: string | null;
   playerName: string | null;
-  identityId: string | null;
-  identityName: string | null;
   /** Platform the game was imported from, if any. */
   platform: string | null;
   /** Username of the linked player's account on that platform. */
   accountName: string | null;
-  createdAt: number;
-  modifiedAt: number;
-}
-
-/** Additional human identity (OTB name or alias) of a player. Online
- *  usernames stay in the online accounts. */
-export interface PlayerIdentity {
-  id: string;
-  playerId: string;
-  identityType: 'otb' | 'alias';
-  name: string;
-  nameNorm: string;
   createdAt: number;
   modifiedAt: number;
 }
@@ -102,7 +88,6 @@ export interface DuplicatePlayerName {
 export interface PlayerMergeResult {
   player: Player;
   participants: number;
-  identities: number;
   accounts: number;
 }
 
@@ -298,7 +283,7 @@ export interface LibraryTreeFilter {
   collectionIds?: string[] | null;
 }
 
-/** Editing metadata for context menus; identities are stable across renames. */
+/** Editing metadata for context menus; ids are stable across renames. */
 export interface LibraryTreeNodeMenu {
   /** 'system-collection' | 'provider' | 'collection'. */
   kind: string;
@@ -964,22 +949,14 @@ export interface LibraryApi {
   playerDuplicates(): Promise<DuplicatePlayerName[]>;
   /** Retry the deferred unique-name constraint; true when it is applied. */
   finalizePlayerNames(): Promise<boolean>;
-  listPlayerIdentities(playerId: string): Promise<PlayerIdentity[]>;
-  createPlayerIdentity(input: {
-    playerId: string;
-    identityType: 'otb' | 'alias';
-    name: string;
-  }): Promise<PlayerIdentity>;
-  deletePlayerIdentity(id: string): Promise<void>;
 
-  /** The two sides of a game with their player/identity links. */
+  /** The two sides of a game with their player links. */
   gameParticipants(gameId: string): Promise<GameParticipant[]>;
   /** Assign, reassign or clear the player of one side. */
   setGameParticipant(
     gameId: string,
     color: 'white' | 'black',
     playerId: string | null,
-    identityId?: string | null,
   ): Promise<GameParticipant>;
   /** Explicitly rename the original PGN name of one side. */
   renameGameParticipant(
@@ -1226,20 +1203,14 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
       inv<PlayerMergeResult>('db_player_merge', { sourceId, targetId }),
     playerDuplicates: () => inv<DuplicatePlayerName[]>('db_player_duplicates'),
     finalizePlayerNames: () => inv<boolean>('db_player_finalize_names'),
-    listPlayerIdentities: playerId =>
-      inv<PlayerIdentity[]>('db_player_identity_list', { playerId }),
-    createPlayerIdentity: input =>
-      inv<PlayerIdentity>('db_player_identity_create', { input }),
-    deletePlayerIdentity: id => inv<void>('db_player_identity_delete', { id }),
 
     gameParticipants: gameId =>
       inv<GameParticipant[]>('db_game_participants', { gameId }),
-    setGameParticipant: (gameId, color, playerId, identityId = null) =>
+    setGameParticipant: (gameId, color, playerId) =>
       inv<GameParticipant>('db_game_participant_set', {
         gameId,
         color,
         playerId,
-        identityId,
       }),
     renameGameParticipant: (gameId, color, name) =>
       inv<GameParticipant>('db_game_participant_name', { gameId, color, name }),

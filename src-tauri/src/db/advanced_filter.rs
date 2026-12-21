@@ -55,16 +55,7 @@ const NUMBER_OPS: &[&str] = &[
 ];
 const DATE_OPS: &[&str] = &["on", "before", "after", "between"];
 const SELECT_OPS: &[&str] = &["is", "isNot", "isOneOf", "isNotOneOf", "isEmpty", "isNotEmpty"];
-const ENTITY_OPS: &[&str] = &[
-    "is",
-    "isNot",
-    "contains",
-    "notContains",
-    "startsWith",
-    "endsWith",
-    "isEmpty",
-    "isNotEmpty",
-];
+const ENTITY_OPS: &[&str] = &["is", "isNot", "isEmpty", "isNotEmpty"];
 
 const RESULT_OPTIONS: &[&str] = &["1-0", "0-1", "1/2-1/2", "*"];
 const TIME_CATEGORY_OPTIONS: &[&str] = &[
@@ -458,20 +449,6 @@ fn push_entity(
     value: &Value,
 ) -> Result<(), String> {
     let color = if spec.id == "whitePlayer" { "white" } else { "black" };
-    let name_norm = "LOWER(TRIM(gp.original_name))";
-    let matches = |pattern_op: &str| -> String {
-        let _ = pattern_op;
-        format!(
-            "EXISTS (SELECT 1 FROM game_participants gp \
-               LEFT JOIN players p ON p.id = gp.player_id \
-              WHERE gp.game_id = g.id AND gp.color = '{color}' AND ( \
-                {name_norm} LIKE ? ESCAPE '\\' \
-                OR LOWER(TRIM(COALESCE(p.name, ''))) LIKE ? ESCAPE '\\' \
-                OR EXISTS (SELECT 1 FROM player_identities pi \
-                            WHERE pi.player_id = gp.player_id \
-                              AND pi.name_norm LIKE ? ESCAPE '\\')))"
-        )
-    };
     match op {
         "is" | "isNot" => {
             let player_id = value
@@ -497,23 +474,6 @@ fn push_entity(
                 sql.push_str(&format!(" AND NOT {predicate}"));
             } else {
                 sql.push_str(&format!(" AND {predicate}"));
-            }
-        }
-        "contains" | "notContains" | "startsWith" | "endsWith" => {
-            let text = normalize_name(&require_text(value, "player text")?);
-            let pattern = match op {
-                "startsWith" => format!("{}%", escape_like(&text)),
-                "endsWith" => format!("%{}", escape_like(&text)),
-                _ => format!("%{}%", escape_like(&text)),
-            };
-            let clause = matches(op);
-            if op == "notContains" {
-                sql.push_str(&format!(" AND NOT {clause}"));
-            } else {
-                sql.push_str(&format!(" AND {clause}"));
-            }
-            for _ in 0..3 {
-                params.push(Box::new(pattern.clone()));
             }
         }
         other => return Err(format!("unsupported player operator '{other}'")),

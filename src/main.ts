@@ -1197,13 +1197,13 @@ panel.setShowEvaluatedNodes(preferences.showEvalNodes);
  * (redraw is a no-op during App construction, for example).
  */
 /** Participants of the game currently open, so the board strips can show the
- *  current canonical player name instead of the original PGN name. */
+ *  online account label or the recorded PGN participant name. */
 let currentParticipants: GameParticipant[] = [];
 
 /** Headers with the participants' display labels substituted in, using the
  *  same helper as the library: `username (player name)` for linked online
- *  participants, the canonical name for OTB ones. The original PGN names stay
- *  untouched in the tree and the database. */
+ *  participants, the recorded PGN name for non-online ones. The original PGN
+ *  names stay untouched in the tree and the database. */
 const displayHeaders = (): PgnHeaders => {
   const label = (color: 'white' | 'black'): string | undefined => {
     const participant = currentParticipants.find(item => item.color === color);

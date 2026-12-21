@@ -1356,7 +1356,7 @@ pub struct ExplorerResponse {
 /// lexicographically in PGN format (incomplete dates like "2024" sort
 /// before "2024.01.01"; that is reported as-is, never expanded).
 /// One side of one game: the name recorded in the PGN, plus the optional
-/// links to a real player and one of that player's identities.
+/// link to a real player.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameParticipant {
@@ -1365,38 +1365,14 @@ pub struct GameParticipant {
     pub color: String,
     pub original_name: String,
     pub player_id: Option<String>,
-    /// Canonical name of the linked player, for display.
+    /// Canonical name of the linked player, for the online-account label.
     pub player_name: Option<String>,
-    pub identity_id: Option<String>,
-    pub identity_name: Option<String>,
     /// Platform the game was imported from, if any.
     pub platform: Option<String>,
     /// Username of the linked player's account on that platform.
     pub account_name: Option<String>,
     pub created_at: i64,
     pub modified_at: i64,
-}
-
-/// An additional human identity (OTB name or alias) of a player. Online
-/// usernames stay in `online_accounts`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlayerIdentity {
-    pub id: String,
-    pub player_id: String,
-    pub identity_type: String,
-    pub name: String,
-    pub name_norm: String,
-    pub created_at: i64,
-    pub modified_at: i64,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlayerIdentityInput {
-    pub player_id: String,
-    pub identity_type: String,
-    pub name: String,
 }
 
 /// One normalized player name shared by several player rows.
@@ -1413,7 +1389,6 @@ pub struct DuplicatePlayerName {
 pub struct PlayerMergeResult {
     pub player: Player,
     pub participants: i64,
-    pub identities: i64,
     pub accounts: i64,
 }
 
