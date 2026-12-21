@@ -8,12 +8,14 @@ import {
   analysesForRevision,
   buildOccurrenceSaveInput,
   commonRevisionPrefix,
+  displayProfileIdAfterSave,
   mergeSelectedOccurrenceAnalysis,
   revisionExtends,
   revisionFromMainline,
   revisionKeyOf,
   sameRevision,
   WorkingAnalysisOverlay,
+  workingProfileIdForEngine,
 } from '../src/analysis/workingAnalysis';
 import {
   OccurrenceAnalysisRepository,
@@ -628,4 +630,74 @@ test('interrupted baseline rows survive a move change for every profile', () => 
     'the second profile keeps its own rows',
   );
   assert.deepEqual(overlay.profileIds(changedKey).sort(), [profileA, profileB]);
+});
+
+test('working data is selected only from the requested engine, never another engine', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.mergePersisted([
+    working(0, 20, {}, profileA),
+    working(1, 22, {}, profileB),
+  ]);
+  const engineOf = (id: string): string => (id === profileA ? 'stockfish' : 'lc0');
+
+  assert.equal(
+    workingProfileIdForEngine(overlay, revisionKey, 'lc0', engineOf, 'builtin:lc0'),
+    profileB,
+    'the preferred session profile wins when it owns data for the engine',
+  );
+  assert.equal(
+    workingProfileIdForEngine(overlay, revisionKey, 'stockfish', engineOf, 'builtin:stockfish'),
+    profileA,
+  );
+  assert.equal(
+    workingProfileIdForEngine(overlay, revisionKey, 'lc0', engineOf, profileA),
+    profileB,
+    'a preferred profile of another engine is ignored',
+  );
+  assert.equal(
+    workingProfileIdForEngine(overlay, revisionKey, 'unknown-engine', engineOf),
+    undefined,
+    'an unanalysed engine has no profile to fall back to',
+  );
+});
+
+test('saving keeps the profile that owned the displayed analysis', () => {
+  const profileC = 'ep_engine_c';
+  assert.equal(
+    displayProfileIdAfterSave(profileA, profileB),
+    profileA,
+    'a stored analysis of another profile is not replaced by the session profile',
+  );
+  assert.equal(displayProfileIdAfterSave(profileB, profileB), undefined);
+
+  const remapped = new Map([['builtin:stockfish', profileA]]);
+  assert.equal(
+    displayProfileIdAfterSave('builtin:stockfish', 'builtin:stockfish', remapped),
+    profileA,
+  );
+  assert.equal(
+    displayProfileIdAfterSave('builtin:stockfish', profileA, remapped),
+    undefined,
+  );
+  assert.equal(displayProfileIdAfterSave(profileC, profileA, remapped), profileC);
+});
+
+test('marking persisted only clears the engines that were actually saved', () => {
+  const overlay = new WorkingAnalysisOverlay();
+  overlay.recordCompleted(working(0, 20, {}, profileA));
+  overlay.recordLive(working(1, 15, { searchCompleted: false }, profileA));
+  overlay.recordCompleted(working(0, 22, {}, profileB));
+
+  overlay.markRevisionPersisted(revisionKey, [profileA]);
+
+  assert.deepEqual(
+    overlay.pendingEngines(revisionKey),
+    [profileB],
+    'an unsaved engine stays pending for the next save',
+  );
+  assert.deepEqual(overlay.saveEngines(revisionKey), [profileB]);
+  // The saved profile's values are now the persisted baseline, so replacing a
+  // stored baseline cannot resurrect them as unsaved working changes.
+  overlay.replacePersisted(revisionKey, profileA, []);
+  assert.equal(overlay.acceptedFor(revisionKey, profileA, 0), undefined);
 });

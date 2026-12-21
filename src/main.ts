@@ -55,6 +55,7 @@ import {
   analysesForRevision,
   buildOccurrenceSaveInput,
   commonRevisionPrefix,
+  displayProfileIdAfterSave,
   revisionExtends,
   revisionFromMainline,
   revisionKeyOf,
@@ -62,6 +63,7 @@ import {
   toEvaluationCheckpoint,
   WorkingAnalysisOverlay,
   workingCheckpointsFromSelected,
+  workingProfileIdForEngine,
   type WorkingCheckpointInput,
 } from './analysis/workingAnalysis';
 import { studyTheory } from './analysis/studyTheory';
@@ -417,6 +419,11 @@ const profileForAnalysis = (engineProfileId: string): EngineProfile => {
     storedProfiles.get(engineProfileId) ??
     (selectedProfile?.id === engineProfileId ? selectedProfile : undefined);
   if (known) return known;
+  if (isBuiltinEngineProfileId(engineProfileId)) {
+    const engineId = engineProfileId.slice(BUILTIN_PROFILE_PREFIX.length);
+    const def = ENGINE_REGISTRY.find(item => item.id === engineId);
+    if (def) return builtinEngineProfile(def, engine.getState().settings);
+  }
   return {
     id: engineProfileId,
     engineId: engineProfileId,
@@ -690,25 +697,31 @@ const loadSavedHistory = async (): Promise<void> => {
         console.warn('Could not load stored analysis', analysis.id, error);
       }
     }
-    // Keep what is still valid for this revision visible: a carried prefix
-    // from an edited game lives only in the working overlay.
-    currentHistory.mergePersisted(
-      workingAnalysis.displayCheckpoints(revisionKey, sessionProfile().id),
-    );
-    selectedAnalysisId = wanted?.id ?? null;
-    // Without a stored analysis for the selected engine, keep naming the
-    // profile that owns the working data (a carried prefix) instead of
-    // falling back to whatever profile the board happens to use.
+    // The working overlay also holds the baselines loaded above. Merge the
+    // display values only for the profile that owns the selected engine's
+    // visible analysis; never fall back to a profile of another engine.
+    const session = sessionProfile();
     const workingProfileId = wanted
-      ? undefined
-      : (workingAnalysis
-          .profileIds(revisionKey)
-          .find(id => profileForAnalysis(id).engineId === analysisEngineId) ??
-        workingAnalysis.profileIds(revisionKey)[0]);
+      ? wanted.engineProfileId
+      : workingProfileIdForEngine(
+          workingAnalysis,
+          revisionKey,
+          analysisEngineId,
+          id => profileForAnalysis(id).engineId,
+          session.id,
+        );
+    if (workingProfileId) {
+      currentHistory.mergePersisted(
+        workingAnalysis.displayCheckpoints(revisionKey, workingProfileId),
+      );
+    }
+    selectedAnalysisId = wanted?.id ?? null;
     displayAnalysisProfile = wanted
       ? profileForAnalysis(wanted.engineProfileId)
       : workingProfileId
-        ? profileForAnalysis(workingProfileId)
+        ? workingProfileId === session.id
+          ? session
+          : profileForAnalysis(workingProfileId)
         : undefined;
     renderUnified();
   } catch (error) {
@@ -1162,6 +1175,10 @@ panel = new EvalPanel(cevalEl, gaugeEl, {
         if (!profile) return;
         selectedProfile = profile;
         saveAnalysisProfileId(localStorage, profile.id);
+        // Threads/hash are part of the profile identity: the new profile
+        // owns its own (possibly empty) graph, never the old profile's one.
+        selectedAnalysisId = undefined;
+        displayAnalysisProfile = undefined;
         resetAnalysisSession();
       });
     }
@@ -1762,6 +1779,7 @@ const adoptAnalysisEngine = (def: EngineDef): void => {
     // Another engine profile owns its own graph: reload its stored analysis
     // instead of showing the previous engine's values.
     selectedAnalysisId = undefined;
+    displayAnalysisProfile = undefined;
     resetAnalysisSession();
   }
   refreshAnalyzeAvailability();
@@ -1863,6 +1881,7 @@ const selectEngine = async (engineId: string): Promise<void> => {
       previousAnalysisProfileId !== sessionProfile().id
     ) {
       selectedAnalysisId = undefined;
+      displayAnalysisProfile = undefined;
       resetAnalysisSession();
     }
   }
@@ -1896,6 +1915,8 @@ const loadProfiles = async (): Promise<void> => {
     : ENGINE_REGISTRY[0]?.id;
   if (!selectedId) {
     selectedProfile = undefined;
+    selectedAnalysisId = undefined;
+    displayAnalysisProfile = undefined;
     refreshAnalyzeAvailability();
     resetAnalysisSession();
     return;
@@ -1967,6 +1988,8 @@ const refreshConfiguredEngines = async (): Promise<void> => {
   gameAnalysisView?.setEngineId('');
   panel.update(engine.getState(), app?.orientation ?? 'white');
   refreshAnalyzeAvailability();
+  selectedAnalysisId = undefined;
+  displayAnalysisProfile = undefined;
   resetAnalysisSession();
 };
 
@@ -2630,9 +2653,13 @@ const registerBuiltinWorkingProfile = async (
 
 /** Remap pending built-in results to their registered identity before saving.
  *  Returns the built-in ids that could not be resolved (never silently
- *  persisted under an unknown profile). */
-const persistBuiltinWorkingProfiles = async (revisionKey: string): Promise<string[]> => {
+ *  persisted under an unknown profile) and the identity remap for display
+ *  ownership updates after the save succeeds. */
+const persistBuiltinWorkingProfiles = async (
+  revisionKey: string,
+): Promise<{ unresolved: string[]; remapped: Map<string, string> }> => {
   const unresolved: string[] = [];
+  const remapped = new Map<string, string>();
   // Every engine an explicit save would keep must be remapped, including one
   // with only an interrupted Live snapshot: persisting a builtin id is
   // rejected by the backend ("engine profile not found").
@@ -2645,10 +2672,11 @@ const persistBuiltinWorkingProfiles = async (revisionKey: string): Promise<strin
       continue;
     }
     workingAnalysis.remapEngineProfile(revisionKey, builtinId, profile.id);
+    remapped.set(builtinId, profile.id);
     const policy = analysisPolicies.get(builtinId);
     if (policy) analysisPolicies.set(profile.id, policy);
   }
-  return unresolved;
+  return { unresolved, remapped };
 };
 
 /** Reflect the saved metadata on the analysis board without reloading the
@@ -2724,7 +2752,8 @@ const saveGameFromTree = async (): Promise<void> => {
     OpeningPly: opening ? String(opening.ply) : null,
   });
   const revisionKey = revisionKeyOf(revisionFromMainline(mainline));
-  const unresolvedBuiltins = await persistBuiltinWorkingProfiles(revisionKey);
+  const displayedProfile = displayProfile();
+  const persistedBuiltins = await persistBuiltinWorkingProfiles(revisionKey);
   const input = buildOccurrenceSaveInput({
     gameId: currentGameId ?? null,
     game: {
@@ -2749,7 +2778,7 @@ const saveGameFromTree = async (): Promise<void> => {
     policies: analysisPolicies,
     label: 'Analysis',
   });
-  if (unresolvedBuiltins.length > 0) {
+  if (persistedBuiltins.unresolved.length > 0) {
     input.analyses = (input.analyses ?? []).filter(
       analysis => !isBuiltinEngineProfileId(analysis.engineProfileId),
     );
@@ -2763,11 +2792,34 @@ const saveGameFromTree = async (): Promise<void> => {
   // The tree and its analyses are now stored: the saved state is the new
   // baseline, so closing or starting a new game no longer warns.
   app.dirty = false;
-  workingAnalysis.markRevisionPersisted(revisionKey);
-  // Saving is not a reason to hide the analysis: the working copy (now
-  // persisted) stays on display instead of being reset and reloaded.
-  selectedAnalysisId = null;
-  displayAnalysisProfile = undefined;
+  // Only engines actually included in the saved payload become persisted;
+  // an unresolved built-in (filtered out above) must stay pending for retry.
+  const savedProfileIds = new Set(
+    (input.analyses ?? []).map(analysis => analysis.engineProfileId),
+  );
+  workingAnalysis.markRevisionPersisted(revisionKey, savedProfileIds);
+  // Saving is not a reason to hide the analysis: keep the profile that owned
+  // the displayed analysis on screen instead of falling back to the session
+  // profile, which may be a different profile for the same engine (or no
+  // analysis at all). A built-in identity follows its registered remap.
+  const ownerProfileId = displayProfileIdAfterSave(
+    displayedProfile.id,
+    sessionProfile().id,
+    persistedBuiltins.remapped,
+  );
+  const effectiveOwnerId =
+    persistedBuiltins.remapped.get(displayedProfile.id) ?? displayedProfile.id;
+  currentHistory.mergePersisted(
+    workingAnalysis.displayCheckpoints(revisionKey, effectiveOwnerId),
+  );
+  displayAnalysisProfile =
+    ownerProfileId === undefined
+      ? undefined
+      : ownerProfileId === displayedProfile.id
+        ? displayedProfile
+        : profiles.find(profile => profile.id === ownerProfileId) ??
+          profileForAnalysis(ownerProfileId);
+  selectedAnalysisId = undefined;
   applySavedGameHeaders(values);
   redraw();
   void refreshCurrentParticipants();

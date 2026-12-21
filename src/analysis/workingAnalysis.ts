@@ -289,17 +289,27 @@ export class WorkingAnalysisOverlay {
       .map(entry => occurrenceInput(entry));
   }
 
-  /** After a successful save, treat every current accepted value as persisted. */
-  markRevisionPersisted(revisionKey: string): void {
-    for (const [key, entry] of this.accepted) {
+  /** After a successful save, treat the accepted values of the saved engines as
+   *  persisted. When `engineProfileIds` is supplied, only those engines are
+   *  marked so results that were not part of the payload (for example an
+   *  unresolved built-in profile) stay pending instead of being silently lost. */
+  markRevisionPersisted(
+    revisionKey: string,
+    engineProfileIds?: Iterable<string>,
+  ): void {
+    const scoped = engineProfileIds ? new Set(engineProfileIds) : undefined;
+    for (const [key, entry] of [...this.accepted]) {
       if (entry.revisionKey !== revisionKey) continue;
+      if (scoped && !scoped.has(entry.engineProfileId)) continue;
       this.persisted.set(key, entry);
+      this.accepted.set(key, { ...entry, source: 'persisted' });
       this.dirty.delete(key);
     }
     // Live snapshots were just stored as interrupted rows too. Keep them for
     // display, but the baseline now matches so they are not saved again.
-    for (const [key, entry] of this.provisional) {
+    for (const [key, entry] of [...this.provisional]) {
       if (entry.revisionKey !== revisionKey) continue;
+      if (scoped && !scoped.has(entry.engineProfileId)) continue;
       const current = this.persisted.get(key);
       if (!current || entry.depth > current.depth) this.persisted.set(key, entry);
     }
@@ -512,6 +522,19 @@ export class WorkingAnalysisOverlay {
     return this.accepted.size > 0 || this.provisional.size > 0;
   }
 
+  /** Engine profile ids with any working/baseline data for one revision that
+   *  belong to the given engine. Another engine's profiles are never offered as
+   *  a fallback for a selected engine with no results. */
+  profileIdsForEngine(
+    revisionKey: string,
+    engineId: string,
+    engineIdForProfile: (profileId: string) => string,
+  ): string[] {
+    return this.profileIds(revisionKey)
+      .filter(id => engineIdForProfile(id) === engineId)
+      .sort();
+  }
+
   /** Discard working results for a revision without touching stored analysis. */
   clearRevision(revisionKey: string): void {
     const belongs = (value: WorkingCheckpoint): boolean => value.revisionKey === revisionKey;
@@ -532,6 +555,34 @@ export class WorkingAnalysisOverlay {
     this.dirty.clear();
   }
 }
+
+/** Preferred profile with working data for the selected engine. A profile of
+ *  another engine is never returned: switching to an unanalysed engine must
+ *  leave its graph empty instead of showing the previous engine's results. */
+export const workingProfileIdForEngine = (
+  overlay: WorkingAnalysisOverlay,
+  revisionKey: string,
+  engineId: string,
+  engineIdForProfile: (profileId: string) => string,
+  preferredProfileId?: string,
+): string | undefined => {
+  const ids = overlay.profileIdsForEngine(revisionKey, engineId, engineIdForProfile);
+  if (preferredProfileId && ids.includes(preferredProfileId)) return preferredProfileId;
+  return ids[0];
+};
+
+/** Display override to keep after an explicit save. The profile that owned the
+ *  displayed analysis stays on screen instead of falling back to whatever
+ *  session profile happens to be selected. Returns undefined when the owner is
+ *  the session profile itself, so no override is needed. */
+export const displayProfileIdAfterSave = (
+  displayedProfileId: string,
+  sessionProfileId: string,
+  remappedProfileIds: ReadonlyMap<string, string> = new Map(),
+): string | undefined => {
+  const owner = remappedProfileIds.get(displayedProfileId) ?? displayedProfileId;
+  return owner === sessionProfileId ? undefined : owner;
+};
 
 /** Convert a working value to the existing graph checkpoint model. */
 export const toEvaluationCheckpoint = (checkpoint: WorkingCheckpoint): EvaluationCheckpoint => {

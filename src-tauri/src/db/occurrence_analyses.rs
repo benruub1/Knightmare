@@ -1968,6 +1968,106 @@ mod tests {
     }
 
     #[test]
+    fn resaving_an_existing_game_preserves_and_updates_its_analysis() {
+        let conn = open_test_db();
+        let profile = profile(&conn, "sf", "/tmp/sf");
+        let first = save(
+            &conn,
+            None,
+            "[Event \"resave\"]\n\n1. e4 e5 *",
+            &["e2e4", "e7e5"],
+            vec![analysis(
+                &profile.id,
+                vec![checkpoint(0, 10, 20), checkpoint(1, 20, 20)],
+            )],
+        );
+        let game_id = first.game.id.clone();
+        let analysis_id = first.analyses[0].id.clone();
+
+        // Metadata-only save with no analyses keeps the stored rows.
+        let second = save_game_with_analyses(
+            &conn,
+            &GameAnalysisSaveInput {
+                game_id: Some(game_id.clone()),
+                game: game_input("[Event \"resaved\"]\n\n1. e4 e5 *"),
+                orientation: None,
+                provider_id: None,
+                classification: Some("otb".into()),
+                provider: None,
+                collection_ids: None,
+                revision: GameRevisionInput {
+                    start_fen: START_FEN.into(),
+                    moves: vec!["e2e4".into(), "e7e5".into()],
+                },
+                analyses: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(second.game.id, game_id);
+        assert!(second.analyses.is_empty());
+        let loaded = load_selected_analysis(&conn, &analysis_id).unwrap();
+        assert_eq!(loaded.checkpoints.len(), 2);
+        assert!(loaded.checkpoints.iter().all(|c| c.is_latest));
+
+        // Re-saving the same evaluations keeps them readable, latest and accepted.
+        let third = save_game_with_analyses(
+            &conn,
+            &GameAnalysisSaveInput {
+                game_id: Some(game_id.clone()),
+                game: game_input("[Event \"resaved\"]\n\n1. e4 e5 *"),
+                orientation: None,
+                provider_id: None,
+                classification: Some("otb".into()),
+                provider: None,
+                collection_ids: None,
+                revision: GameRevisionInput {
+                    start_fen: START_FEN.into(),
+                    moves: vec!["e2e4".into(), "e7e5".into()],
+                },
+                analyses: vec![analysis(
+                    &profile.id,
+                    vec![checkpoint(0, 10, 20), checkpoint(1, 20, 20)],
+                )],
+            },
+        )
+        .unwrap();
+        assert_eq!(third.analyses.len(), 1);
+        assert_eq!(third.analyses[0].id, analysis_id);
+        let loaded = load_selected_analysis(&conn, &analysis_id).unwrap();
+        let latest = loaded.checkpoints.iter().filter(|c| c.is_latest).collect::<Vec<_>>();
+        assert_eq!(latest.len(), 2, "one latest row per ply survives a re-save");
+        assert!(latest.iter().all(|c| c.is_accepted));
+
+        // A deeper result replaces each ply's latest value.
+        save_game_with_analyses(
+            &conn,
+            &GameAnalysisSaveInput {
+                game_id: Some(game_id.clone()),
+                game: game_input("[Event \"resaved\"]\n\n1. e4 e5 *"),
+                orientation: None,
+                provider_id: None,
+                classification: Some("otb".into()),
+                provider: None,
+                collection_ids: None,
+                revision: GameRevisionInput {
+                    start_fen: START_FEN.into(),
+                    moves: vec!["e2e4".into(), "e7e5".into()],
+                },
+                analyses: vec![analysis(
+                    &profile.id,
+                    vec![checkpoint(0, 11, 25), checkpoint(1, 22, 25)],
+                )],
+            },
+        )
+        .unwrap();
+        let loaded = load_selected_analysis(&conn, &analysis_id).unwrap();
+        let latest = loaded.checkpoints.iter().filter(|c| c.is_latest).collect::<Vec<_>>();
+        assert_eq!(latest.len(), 2);
+        assert!(latest.iter().all(|c| c.depth == 25));
+        assert!(latest.iter().all(|c| c.is_accepted));
+    }
+
+    #[test]
     fn failed_analysis_insert_rolls_back_the_whole_save() {
         let conn = open_test_db();
         let profile = profile(&conn, "sf", "/tmp/sf");
