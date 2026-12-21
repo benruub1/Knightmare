@@ -1193,7 +1193,7 @@ mod tests {
                     increment_seconds: 2,
                 }]
             );
-            assert_eq!(stored.metadata_extracted_version, 3);
+            assert_eq!(stored.metadata_extracted_version, 4);
             assert_eq!(stored.time_control_category.as_deref(), Some("blitz"));
         }
     }
@@ -1245,7 +1245,7 @@ mod tests {
         let stored = collections::get_game(&conn, &report.imported_ids[0]).unwrap();
         assert_eq!(stored.ply_count, Some(3));
         assert_eq!(stored.move_count, Some(2));
-        assert_eq!(stored.metadata_extracted_version, 3);
+        assert_eq!(stored.metadata_extracted_version, 4);
         assert_eq!(stored.metadata_extraction_error, None);
     }
 

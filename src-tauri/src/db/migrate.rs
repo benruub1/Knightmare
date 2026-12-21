@@ -1000,10 +1000,18 @@ BEGIN
 END;
 "#;
 
+/// Move count as a generated column: always `(ply_count + 1) / 2`, never
+/// independently maintained. VIRTUAL keeps it out of storage while staying
+/// queryable (and NULL whenever ply_count is unknown). Additive only.
+const V26: &str = r#"
+ALTER TABLE games ADD COLUMN move_count INTEGER
+  GENERATED ALWAYS AS ((ply_count + 1) / 2) VIRTUAL;
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24,
-    V25,
+    V25, V26,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

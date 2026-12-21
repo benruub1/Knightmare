@@ -328,6 +328,19 @@ fn open_at(path: &Path) -> Result<(Connection, u32), String> {
     // Any `running` row belongs to a worker from a previous process. Reset the
     // status only; committed cursors and counters stay where they are.
     sync::recover_running(&conn)?;
+    // Versioned one-time metadata data migration: rows below the current
+    // extraction version are reprocessed (transactionally, per row) until
+    // none remain. Once complete this is an index probe that finds nothing,
+    // never a full scan; an interrupted pass resumes on the next start and
+    // failed rows keep their old version for a retry.
+    match game_metadata::backfill_metadata(&conn) {
+        Ok(report) if report.processed > 0 => eprintln!(
+            "[knightmare] db: metadata backfill processed {} games ({} updated, {} failed)",
+            report.processed, report.updated, report.failed
+        ),
+        Ok(_) => {}
+        Err(error) => eprintln!("[knightmare] db: metadata backfill failed: {error}"),
+    }
     Ok((conn, version))
 }
 
@@ -3398,6 +3411,78 @@ mod tests {
     }
 
     #[test]
+    fn v25_database_migrates_to_v26_with_generated_move_count() {
+        let path = temp_path("v25-to-v26");
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, &migrate::MIGRATIONS[..25]).expect("v25");
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification, ply_count,
+                                    metadata_extracted_version, created_at, modified_at)
+                 VALUES ('g-counted', '1. e4 e5 2. Nf3 *', 'provider-system-otb', 'otb', 3, 3, 1, 1)",
+                [],
+            )
+            .expect("legacy game");
+        }
+        {
+            let conn = Connection::open(&path).expect("reopen");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            migrate::run_migrations(&conn, &path, migrate::MIGRATIONS).expect("v26");
+            // The generated column mirrors ply_count without any write.
+            let (ply, moves): (Option<i64>, Option<i64>) = conn
+                .query_row(
+                    "SELECT ply_count, move_count FROM games WHERE id = 'g-counted'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((ply, moves), (Some(3), Some(2)));
+            conn.execute("UPDATE games SET ply_count = 10 WHERE id = 'g-counted'", [])
+                .unwrap();
+            let moves: Option<i64> = conn
+                .query_row("SELECT move_count FROM games WHERE id = 'g-counted'", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(moves, Some(5), "move_count always follows ply_count");
+            assert!(conn
+                .execute("UPDATE games SET move_count = 1 WHERE id = 'g-counted'", [])
+                .is_err(), "generated columns are not writable");
+
+            // A row at the previous extraction version is reprocessed by the
+            // automatic pass; a stored valid ply survives an unparseable PGN.
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification, ply_count,
+                                    metadata_extracted_version, created_at, modified_at)
+                 VALUES ('g-broken', 'not a pgn', 'provider-system-otb', 'otb', 99, 3, 1, 1)",
+                [],
+            )
+            .unwrap();
+            let report = super::game_metadata::backfill_metadata(&conn).expect("backfill");
+            assert_eq!(report.processed, 2, "both rows were below the current version");
+            assert_eq!(report.failed, 0);
+            // g-broken keeps its ply but records the error; g-counted gains
+            // the missing category. Both are stored changes.
+            assert_eq!(report.updated, 2);
+            let (ply, version): (Option<i64>, i64) = conn
+                .query_row(
+                    "SELECT ply_count, metadata_extracted_version FROM games WHERE id = 'g-broken'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(ply, Some(99), "a failed extraction never erases a stored count");
+            assert_eq!(version, super::game_metadata::METADATA_EXTRACTED_VERSION);
+            // Idempotent: nothing left to process.
+            let again = super::game_metadata::backfill_metadata(&conn).expect("backfill again");
+            assert_eq!(again.processed, 0);
+        }
+        cleanup(&path);
+    }
+
+    #[test]
     fn v23_database_migrates_to_v24_with_orientation() {
         let path = temp_path("v23-to-v24");
         cleanup(&path);
@@ -3519,7 +3604,11 @@ mod tests {
             assert_eq!(raw.as_deref(), Some("300+3"));
             assert_eq!(base, Some(300));
             assert_eq!(inc, Some(3));
-            assert_eq!(version, 3);
+            assert_eq!(
+                version,
+                super::game_metadata::METADATA_EXTRACTED_VERSION,
+                "backfill stamps the current extractor version"
+            );
         }
         cleanup(&path);
     }

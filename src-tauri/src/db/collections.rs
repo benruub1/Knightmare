@@ -26,7 +26,8 @@ const GAME_COLS: &str = "id, collection_id, white_id, black_id, white_name, blac
   classification, provider_id, opening_ply, ply_count,
   metadata_extracted_version, metadata_extraction_error,
   time_control_raw, time_control_json, time_control_base_seconds,
-  time_control_increment_seconds, time_control_category, orientation";
+  time_control_increment_seconds, time_control_category, orientation,
+  move_count";
 
 fn row_to_collection(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameCollection> {
     Ok(GameCollection {
@@ -75,7 +76,6 @@ fn row_to_game(row: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
         provider_id: row.get(26)?,
         opening_ply: row.get(27)?,
         ply_count: row.get(28)?,
-        move_count: super::game_metadata::move_count_for(row.get(28)?),
         metadata_extracted_version: row.get(29)?,
         metadata_extraction_error: row.get(30)?,
         time_control_raw: row.get(31)?,
@@ -87,6 +87,7 @@ fn row_to_game(row: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
         time_control_increment_seconds: row.get(34)?,
         time_control_category: row.get(35)?,
         orientation: row.get(36)?,
+        move_count: row.get(37)?,
         collection_ids: Vec::new(),
     })
 }
@@ -194,14 +195,6 @@ pub fn folder_child_count(conn: &Connection, id: &str) -> i64 {
     .unwrap_or(0)
 }
 
-pub fn provider_game_count(conn: &Connection, id: &str) -> i64 {
-    conn.query_row(
-        "SELECT COUNT(*) FROM games WHERE provider_id = ?1",
-        params![id],
-        |row| row.get(0),
-    )
-    .unwrap_or(0)
-}
 
 /// A folder holding visible subfolders is a container and cannot receive games
 /// directly; a folder must never hold both games and visible subfolders.
@@ -210,6 +203,38 @@ pub fn assert_folder_can_receive_games(conn: &Connection, id: &str) -> Result<()
         return Err("this folder contains subfolders and cannot receive games directly".into());
     }
     Ok(())
+}
+
+/// Run a write closure atomically: a real transaction at top level, or a
+/// savepoint when the caller already owns one (commands often wrap several
+/// repository calls). Either way the closure's writes commit or roll back
+/// together.
+fn with_write_scope<T>(
+    conn: &Connection,
+    f: impl FnOnce(&Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    if conn.is_autocommit() {
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("cannot start transaction: {e}"))?;
+        let value = f(&tx)?;
+        tx.commit().map_err(|e| format!("cannot commit: {e}"))?;
+        Ok(value)
+    } else {
+        conn.execute_batch("SAVEPOINT library_write;")
+            .map_err(|e| e.to_string())?;
+        match f(conn) {
+            Ok(value) => {
+                conn.execute_batch("RELEASE library_write;")
+                    .map_err(|e| e.to_string())?;
+                Ok(value)
+            }
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK TO library_write; RELEASE library_write;");
+                Err(error)
+            }
+        }
+    }
 }
 
 /// Create a collection in a virtual system scope or Custom.
@@ -242,15 +267,6 @@ pub fn create_collection_scoped(
     } else {
         classification.map(str::to_string)
     };
-    // Destination → Container requires relocating games first. Silent moves
-    // are never performed here; the caller must offer that choice to the user.
-    if let Some(id) = provider_id {
-        if provider_game_count(conn, id) > 0 {
-            return Err(
-                "this destination contains games; move them before creating a subfolder".into(),
-            );
-        }
-    }
     if let Some(parent) = parent_id {
         let parent = get_collection(conn, parent)?;
         if parent.classification != resolved_classification
@@ -258,29 +274,64 @@ pub fn create_collection_scoped(
         {
             return Err("a child collection must use its parent's location".into());
         }
-        if folder_direct_game_count(conn, &parent.id) > 0 {
-            return Err("this folder contains games; move them before creating a subfolder".into());
-        }
     }
-    let id: String = conn
-        .query_row(
-            "INSERT INTO game_collections
-               (name, description, folder_id, parent_id, classification, provider,
-                provider_id, created_at, modified_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) RETURNING id",
-            params![
-                name,
-                description,
-                folder_id,
-                parent_id,
-                resolved_classification,
-                provider,
-                provider_id,
-                now_ms()
-            ],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+    // A destination becoming a container moves its directly stored games
+    // into the new subfolder (same transaction/savepoint), so no game is ever
+    // stranded in a folder that can no longer receive games.
+    let id = with_write_scope(conn, |conn| {
+        let id: String = conn
+            .query_row(
+                "INSERT INTO game_collections
+                   (name, description, folder_id, parent_id, classification, provider,
+                    provider_id, created_at, modified_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) RETURNING id",
+                params![
+                    name,
+                    description,
+                    folder_id,
+                    parent_id,
+                    resolved_classification,
+                    provider,
+                    provider_id,
+                    now_ms()
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let now = now_ms();
+        if let Some(provider) = provider_id {
+            // Games stored directly in the destination (no folder yet).
+            conn.execute(
+                "INSERT OR IGNORE INTO game_collection_games (game_id, collection_id, added_at)
+                 SELECT g.id, ?1, ?2 FROM games g
+                  WHERE g.provider_id = ?3 AND g.collection_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM game_collection_games m
+                                     WHERE m.game_id = g.id)",
+                params![id, now, provider],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(parent) = parent_id {
+            // Direct games of the parent move down into the new child.
+            conn.execute(
+                "INSERT OR IGNORE INTO game_collection_games (game_id, collection_id, added_at)
+                 SELECT game_id, ?1, ?2 FROM game_collection_games WHERE collection_id = ?3",
+                params![id, now, parent],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "DELETE FROM game_collection_games WHERE collection_id = ?1",
+                params![parent],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE games SET collection_id = ?1 WHERE collection_id = ?2",
+                params![id, parent],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(id)
+    })?;
     get_collection(conn, &id)
 }
 
@@ -388,14 +439,7 @@ pub fn delete_collection(conn: &Connection, id: &str) -> Result<(), String> {
     let collection = get_collection(conn, id)?;
     // Only games assigned directly to this collection block deletion. Child
     // collections are promoted below and their games are untouched.
-    let direct_games: i64 = conn
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM games WHERE collection_id = ?1)
-                  + (SELECT COUNT(*) FROM game_collection_games WHERE collection_id = ?1)",
-            params![id],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+    let direct_games = folder_direct_game_count(conn, id);
     if direct_games > 0 {
         return Err("move the collection's games elsewhere before deleting it".into());
     }
@@ -561,6 +605,35 @@ pub(crate) fn parse_date_bound(value: &str) -> Result<(String, String), String> 
     }
 }
 
+/// SQL expression for a game's folder "directory": the classification
+/// root's name (OTB/Online, user-renamable), the online provider name, and
+/// the collection chain (recursive, since collections nest). OTB games in
+/// the OTB destination show just "OTB"; a membership-only game uses its
+/// first collection. Games in several folders show the first one.
+pub(crate) fn folder_path_expr() -> String {
+    let anchor_id = "COALESCE(g.collection_id, (SELECT m.collection_id \
+        FROM game_collection_games m WHERE m.game_id = g.id \
+        ORDER BY m.added_at, m.collection_id LIMIT 1))";
+    let chain = format!(
+        "(WITH RECURSIVE up(id, path, parent_id) AS ( \
+           SELECT id, name, parent_id FROM game_collections WHERE id = {anchor_id} \
+           UNION ALL \
+           SELECT p.id, p.name || '/' || up.path, p.parent_id \
+             FROM game_collections p JOIN up ON p.id = up.parent_id \
+         ) SELECT path FROM up WHERE parent_id IS NULL)"
+    );
+    format!(
+        "(CASE \
+           WHEN g.classification IS NOT NULL THEN \
+             (SELECT name FROM system_collections WHERE classification = g.classification) \
+             || CASE WHEN g.classification = 'online' AND g.provider_id IS NOT NULL \
+                     THEN '/' || (SELECT name FROM providers WHERE id = g.provider_id) \
+                     ELSE '' END \
+             || CASE WHEN {chain} IS NOT NULL THEN '/' || {chain} ELSE '' END \
+           ELSE COALESCE({chain}, g.source) END)"
+    )
+}
+
 /// SQL expression for a library column's *displayed* value (Stage 8
 /// filter row). White/Black mirror `participantLabels`: a linked online
 /// account shows its username on this game's platform first (with the
@@ -615,7 +688,7 @@ fn column_display_expr(column: &str) -> Result<String, String> {
         "event" => "CASE WHEN g.event IS NULL OR TRIM(g.event) = '' THEN '-' ELSE g.event END".into(),
         "eco" => "g.eco".into(),
         "opening" => "g.opening".into(),
-        "folder" => "COALESCE(g.source, c.name)".into(),
+        "folder" => folder_path_expr(),
         "sourceType" => format!(
             "CASE {} WHEN 'online' THEN 'Online' WHEN 'pgn' THEN 'PGN' \
              WHEN 'internal' THEN 'Manual' \
@@ -1193,11 +1266,12 @@ fn row_to_game_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameQueryR
         time_control_increment_seconds: row.get(24)?,
         time_control_category: row.get(25)?,
         ply_count: row.get(26)?,
-        move_count: super::game_metadata::move_count_for(row.get(26)?),
+        move_count: row.get(31)?,
         white_elo: row.get(27)?,
         black_elo: row.get(28)?,
         source_kind: row.get(29)?,
         source_label: row.get(30)?,
+        folder_path: row.get(32)?,
     })
 }
 
@@ -1263,13 +1337,14 @@ pub fn query(conn: &Connection, input: &GameQueryInput) -> Result<GameQueryResul
 
     let (prefix, where_sql, page_params) = query_where(conn, input)?;
     let sql = format!(
-        "{prefix}SELECT {QUERY_COLS}
+        "{prefix}SELECT {QUERY_COLS}, g.move_count, {} AS folder_path
        FROM games g
        LEFT JOIN game_collections c ON c.id = g.collection_id
        LEFT JOIN folders f ON f.id = c.folder_id
       WHERE {where_sql}
       ORDER BY {order_by}, g.id {dir}
-      LIMIT ? OFFSET ?"
+      LIMIT ? OFFSET ?",
+        folder_path_expr()
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let mut bound: Vec<&dyn rusqlite::ToSql> = page_params.iter().map(|b| b.as_ref()).collect();
@@ -2688,7 +2763,7 @@ mod tests {
         )
         .expect("create");
         assert_eq!(created.time_control_category.as_deref(), Some("blitz"));
-        assert_eq!(created.metadata_extracted_version, 3);
+        assert_eq!(created.metadata_extracted_version, 4);
         // Ply/TC metadata from Stage 2/4 ride along untouched.
         assert_eq!(created.ply_count, Some(2));
         assert_eq!(created.time_control_base_seconds, Some(300));
@@ -2724,7 +2799,7 @@ mod tests {
         assert_eq!(created.time_control[1].moves, None);
         assert_eq!(created.time_control[1].base_seconds, 3600);
         assert_eq!(created.time_control[1].increment_seconds, 10);
-        assert_eq!(created.metadata_extracted_version, 3);
+        assert_eq!(created.metadata_extracted_version, 4);
         let json: Option<String> = conn
             .query_row("SELECT time_control_json FROM games WHERE id = ?1", rusqlite::params![created.id], |r| r.get(0))
             .unwrap();
@@ -2801,7 +2876,7 @@ mod tests {
             assert_eq!(game.time_control_increment_seconds, Some(0));
             assert_eq!(game.time_control.len(), 1);
             assert_eq!(game.time_control[0].moves, Some(1));
-            assert_eq!(game.metadata_extracted_version, 3);
+            assert_eq!(game.metadata_extracted_version, 4);
         }
     }
 
@@ -3171,7 +3246,7 @@ mod tests {
             },
         )
         .expect("folder suggestions");
-        assert_eq!(values, vec!["Lichess".to_string()]);
+        assert_eq!(values, vec!["OTB/Lichess".to_string()], "folder directory path");
     }
 
     #[test]
@@ -3270,7 +3345,7 @@ mod tests {
         // GAME mainline: e4 e5 Qh5 Nc6 Bc4 Nf6 Qxf7# = 7 ply.
         assert_eq!(created.ply_count, Some(7));
         assert_eq!(created.move_count, Some(4), "(7 + 1) / 2");
-        assert_eq!(created.metadata_extracted_version, 3);
+        assert_eq!(created.metadata_extracted_version, 4);
         assert_eq!(created.metadata_extraction_error, None);
 
         // Metadata-only edit: ply metadata preserved.
@@ -3285,7 +3360,7 @@ mod tests {
         let updated = update_game(&conn, &patch).expect("replace pgn");
         assert_eq!(updated.ply_count, Some(2));
         assert_eq!(updated.move_count, Some(1));
-        assert_eq!(updated.metadata_extracted_version, 3);
+        assert_eq!(updated.metadata_extracted_version, 4);
     }
 
     #[test]
@@ -3711,10 +3786,10 @@ mod tests {
     }
 
     #[test]
-    fn a_destination_with_games_cannot_gain_visible_subfolders() {
+    fn creating_a_subfolder_moves_the_destination_games_down() {
         let conn = open_test_db();
         let destination = providers::create(&conn, "Club matches", "otb").unwrap();
-        create_collection_scoped(
+        let parent = create_collection_scoped(
             &conn,
             "Club matches",
             None,
@@ -3725,7 +3800,7 @@ mod tests {
             Some(&destination.id),
         )
         .unwrap();
-        create_game_with_options(
+        let game = create_game_with_options(
             &conn,
             &input(GAME),
             &GameWriteOptions {
@@ -3734,20 +3809,50 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(
-            create_collection_scoped(
-                &conn,
-                "Subfolder",
-                None,
-                None,
-                None,
-                Some("otb"),
-                None,
-                Some(&destination.id),
-            )
-            .is_err(),
-            "games must be relocated before a destination becomes a container"
-        );
+
+        // Creating a child under the destination relocates its direct
+        // games instead of failing.
+        let child = create_collection_scoped(
+            &conn,
+            "Subfolder",
+            None,
+            None,
+            None,
+            Some("otb"),
+            None,
+            Some(&destination.id),
+        )
+        .unwrap();
+        let memberships: Vec<String> = conn
+            .prepare("SELECT collection_id FROM game_collection_games WHERE game_id = ?1")
+            .unwrap()
+            .query_map(params![game.id], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(memberships, vec![child.id.clone()]);
+
+        // A second level moves the first child's direct games further down.
+        let grandchild = create_collection_scoped(
+            &conn,
+            "Nested",
+            None,
+            None,
+            Some(&child.id),
+            Some("otb"),
+            None,
+            Some(&destination.id),
+        )
+        .unwrap();
+        let memberships: Vec<String> = conn
+            .prepare("SELECT collection_id FROM game_collection_games WHERE game_id = ?1")
+            .unwrap()
+            .query_map(params![game.id], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(memberships, vec![grandchild.id.clone()]);
+        assert_eq!(get_collection(&conn, &parent.id).unwrap().game_count, 0);
     }
 
     #[test]

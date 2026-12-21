@@ -325,26 +325,7 @@ fn validate_movetext(pgn: &str) -> Result<(), String> {
 }
 
 fn validate_token(token: &str) -> Result<(), String> {
-    if matches!(token, "1-0" | "0-1" | "1/2-1/2" | "*") {
-        return Ok(());
-    }
-    let mut rest = token;
-    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if digits > 0 {
-        rest = &rest[digits..];
-        if rest.starts_with('.') {
-            rest = rest.trim_start_matches('.');
-        }
-    } else {
-        rest = rest.trim_start_matches('.');
-    }
-    let rest = rest.trim_end_matches(['!', '?']);
-    if rest.is_empty() || rest == "e.p." || rest == "ep" {
-        return Ok(());
-    }
-    SanPlus::from_ascii(rest.as_bytes())
-        .map(|_| ())
-        .map_err(|_| format!("unrecognized PGN token {token:?}"))
+    super::game_metadata::validate_san_token(token)
 }
 
 /// Replay one stored PGN and report whether its mainline reaches `target`

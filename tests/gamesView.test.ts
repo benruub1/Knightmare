@@ -612,12 +612,14 @@ test('gamesView: tree refresh removes a deleted collection', async () => {
 test('gamesView: PGN import sends the selected provider when no folder is chosen', async () => {
   const h = harness();
   await h.view.refresh();
+  // Lichess has a subfolder in the fixture and is therefore a container;
+  // Chess.com is a plain provider destination.
   await pickFile(h, GAME_1, 'online.pgn', {
-    destinationNode: 'provider:system-lichess',
+    destinationNode: 'provider:system-chesscom',
   });
 
   const imported = h.backend.called('db_game_import').at(-1)!;
-  assert.equal(imported.providerId, 'provider-system-lichess');
+  assert.equal(imported.providerId, 'provider-system-chesscom');
   assert.equal(imported.collectionId, null, 'a provider destination has no collection');
   assert.equal(imported.classification, undefined, 'classification is derived from the provider');
   assert.equal(imported.provider, undefined, 'legacy platform hint is not sent');
@@ -1361,6 +1363,21 @@ test('gamesView: column width editing supports drag, undo/redo, reset and save',
   h.shell.remove();
 });
 
+test('gamesView: the Folder column shows the folder directory', async () => {
+  const h = harness();
+  h.backend.games = [
+    row('g1', { folderPath: 'Online/Chess.com/Team' }),
+    row('g2', { folderPath: 'OTB' }),
+    row('g3', { folderPath: null, source: 'club.pgn' }),
+  ];
+  await h.view.refresh();
+  const folders = [...h.shell.querySelectorAll('.games__browse-collection')].map(
+    cell => cell.textContent,
+  );
+  assert.deepEqual(folders, ['Online/Chess.com/Team', 'OTB', 'club.pgn']);
+  h.shell.remove();
+});
+
 test('gamesView: a fast double-click opens the row', async () => {
   const h = harness();
   h.backend.games = [row('g1'), row('g2', { whiteName: 'Gamma', blackName: 'Delta' })];
@@ -1445,13 +1462,14 @@ test('gamesView: bulk edit moves games to a provider destination', async () => {
   assert.equal(overlay.dataset.dialog, 'bulk-destination');
   assert.match(overlay.textContent ?? '', /2 games selected/);
   assert.ok(overlay.querySelector('[data-field="destination"]'), 'folder hierarchy destination');
-  overlay.querySelector<HTMLElement>('[data-node-key="provider:system-lichess"]')!.click();
+  // Lichess is a container (it has a subfolder); Chess.com is selectable.
+  overlay.querySelector<HTMLElement>('[data-node-key="provider:system-chesscom"]')!.click();
   overlay.querySelector<HTMLButtonElement>('[data-action="apply-destination"]')!.click();
   await tick();
   await tick();
   assert.deepEqual(h.backend.called('db_game_set_destination').at(-1), {
     ids: ['g1', 'g2'],
-    providerId: 'provider-system-lichess',
+    providerId: 'provider-system-chesscom',
     collectionIds: [],
   });
   h.shell.remove();

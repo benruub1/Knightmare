@@ -1371,7 +1371,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       case 'opening':
         return { text: row.opening };
       case 'folder':
-        return { text: row.source ?? row.collectionName };
+        return { text: row.folderPath ?? row.source ?? row.collectionName };
       case 'moves':
         return {
           text: row.moveCount != null ? String(row.moveCount) : null,

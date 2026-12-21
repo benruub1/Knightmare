@@ -48,13 +48,28 @@ function providerFor(
   return null;
 }
 
+/** First destination the picker would let the user choose: a node with a
+ *  resolvable provider that is not a container, in tree order. */
 export function defaultFolderSelection(tree: LibraryTree): FolderSelection | null {
-  for (const root of tree.roots) {
-    if (root.nodeType !== 'group') continue;
-    const providerId = providerFor(root, tree);
-    if (providerId) return { providerId, collectionIds: [] };
-  }
-  return null;
+  const firstSelectable = (nodes: LibraryTreeNode[]): FolderSelection | null => {
+    for (const node of nodes) {
+      if (node.nodeType === 'all') continue;
+      // Mirror what renderNodes actually offers: groups only when they are
+      // themselves a destination, providers/collections when not containers.
+      const offered =
+        node.nodeType === 'group'
+          ? providerIdOf(node) !== null
+          : node.nodeType === 'provider' || node.nodeType === 'collection';
+      if (offered && !isContainerNode(node)) {
+        const selection = selectionForNode(node, tree);
+        if (selection) return selection;
+      }
+      const nested = firstSelectable(node.children);
+      if (nested) return nested;
+    }
+    return null;
+  };
+  return firstSelectable(tree.roots);
 }
 
 const selectionForNode = (
@@ -66,6 +81,11 @@ const selectionForNode = (
   const collectionId = node.nodeType === 'collection' ? collectionIdOf(node) : null;
   return { providerId, collectionIds: collectionId ? [collectionId] : [] };
 };
+
+/** A node with visible subfolders is a container: it organizes its children
+ *  and cannot receive games itself. */
+const isContainerNode = (node: LibraryTreeNode): boolean =>
+  node.children.some(child => child.nodeType === 'collection');
 
 const matchesSelection = (node: LibraryTreeNode, value: FolderSelection | null): boolean => {
   if (!value) return false;
@@ -91,9 +111,10 @@ function renderNodes(
     if (node.nodeType === 'all' || node.nodeType === 'group') {
       if (node.nodeType === 'group') {
         // The OTB group is itself the default OTB destination; the Online
-        // group is only a heading above its providers.
+        // group is only a heading above its providers. A group with visible
+        // subfolders is a container, like any other folder.
         if (providerIdOf(node)) {
-          renderOption(container, node, state, depth, false);
+          renderOption(container, node, state, depth, isContainerNode(node));
         } else {
           const heading = document.createElement('div');
           heading.className = 'hierarchy-picker__heading';
@@ -105,9 +126,7 @@ function renderNodes(
       continue;
     }
     if (node.nodeType === 'provider' || node.nodeType === 'collection') {
-      const isContainer =
-        node.nodeType === 'collection' && node.children.some(child => child.nodeType === 'collection');
-      renderOption(container, node, state, depth, isContainer);
+      renderOption(container, node, state, depth, isContainerNode(node));
       renderNodes(container, node.children, state, depth + 1);
     }
   }

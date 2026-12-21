@@ -19,16 +19,11 @@ const tree = (): LibraryTree => ({
       filter: {}, connected: null, children: [],
     },
     {
+      // Mirrors the real tree: the OTB provider node is hidden and the OTB
+      // group is itself the destination; only subfolders appear below it.
       key: 'otb', label: 'OTB', nodeType: 'group', parentKey: null, gameCount: 1,
       filter: { providerIds: ['provider-system-otb'] }, connected: null,
-      children: [
-        {
-          key: 'provider:provider-system-otb', label: 'OTB games', nodeType: 'provider',
-          parentKey: 'otb', gameCount: 1,
-          filter: { classification: 'otb', providerIds: ['provider-system-otb'] },
-          connected: null, children: [],
-        },
-      ],
+      children: [],
     },
     {
       key: 'online', label: 'Online', nodeType: 'group', parentKey: null, gameCount: 3,
@@ -74,22 +69,59 @@ test('the folder picker defaults to OTB and stores provider plus folder', () => 
   const picker = renderFolderPicker(host, tree());
   assert.deepEqual(picker.value(), { providerId: 'provider-system-otb', collectionIds: [] });
 
-  const lichess = host.querySelector<HTMLElement>(
+  // A provider with subfolders is a container: it cannot receive games, only
+  // its subfolders can.
+  const lichess = host.querySelector<HTMLButtonElement>(
     '[data-node-key="provider:provider-system-lichess"]',
   )!;
+  assert.equal(lichess.disabled, true, 'provider with subfolders is locked');
   lichess.click();
   assert.deepEqual(picker.value(), {
-    providerId: 'provider-system-lichess',
+    providerId: 'provider-system-otb',
     collectionIds: [],
   });
 
-  const folder = host.querySelector<HTMLElement>('[data-node-key="collection:c1"]')!;
+  const folder = host.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!;
   folder.click();
   assert.deepEqual(picker.value(), {
     providerId: 'provider-system-lichess',
     collectionIds: ['c1'],
   });
   assert.equal(host.querySelectorAll('[data-state="full"]').length, 2, 'one folder tick');
+});
+
+test('OTB with a subfolder is locked out and the subfolder is the default', () => {
+  const withSubfolder = tree();
+  const otb = withSubfolder.roots.find(root => root.key === 'otb')!;
+  otb.children.push({
+    key: 'collection:club',
+    label: 'Club games',
+    nodeType: 'collection',
+    parentKey: 'otb',
+    gameCount: 1,
+    filter: { collectionIds: ['club'], providerIds: ['provider-system-otb'] },
+    connected: null,
+    children: [],
+  });
+
+  // Saving directly in OTB is no longer offered; the subfolder is.
+  assert.deepEqual(defaultFolderSelection(withSubfolder), {
+    providerId: 'provider-system-otb',
+    collectionIds: ['club'],
+  });
+  const host = dom.window.document.createElement('div');
+  dom.window.document.body.append(host);
+  const picker = renderFolderPicker(host, withSubfolder);
+  const otbOption = host.querySelector<HTMLButtonElement>('[data-node-key="otb"]')!;
+  assert.equal(otbOption.disabled, true);
+  assert.match(otbOption.title, /subfolders/);
+  const club = host.querySelector<HTMLButtonElement>('[data-node-key="collection:club"]')!;
+  assert.equal(club.disabled, false);
+  club.click();
+  assert.deepEqual(picker.value(), {
+    providerId: 'provider-system-otb',
+    collectionIds: ['club'],
+  });
 });
 
 test('editing a game restores its selected folder', () => {

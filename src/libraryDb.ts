@@ -257,6 +257,8 @@ export interface GameQueryRow {
   blackElo?: number | null;
   sourceKind?: string | null;
   sourceLabel?: string | null;
+  /** Folder directory, e.g. `Online/Chess.com/Team` or `OTB`. */
+  folderPath?: string | null;
 }
 
 /** One imported PGN filename and how many games use it. */

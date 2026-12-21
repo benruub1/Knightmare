@@ -981,6 +981,8 @@ pub struct GameQueryRow {
     pub source_kind: Option<String>,
     /// Primary source label (PGN filename or `platform:username`).
     pub source_label: Option<String>,
+    /// Folder "directory", e.g. `Online/Chess.com/Team` or `OTB`.
+    pub folder_path: Option<String>,
 }
 
 /// One imported PGN file and how many games currently use it as their

@@ -22,7 +22,7 @@
 /// extracted (the reason lands in `ExtractedMetadata::errors` /
 /// `games.metadata_extraction_error`); NULL fields alone never mean
 /// "unprocessed".
-pub(crate) const METADATA_EXTRACTED_VERSION: i64 = 3;
+pub(crate) const METADATA_EXTRACTED_VERSION: i64 = 4;
 
 /// The header-derived metadata of one PGN document, exactly as previously
 /// lifted per call site: raw quoted tag values, with Elo and OpeningPly
@@ -119,8 +119,8 @@ pub(crate) fn extract(pgn: &str) -> ExtractedMetadata {
         time_control_category: None,
         errors: Vec::new(),
     };
-    match count_mainline_ply(pgn) {
-        Ok(count) => extracted.ply_count = Some(count),
+    match mainline_length(pgn) {
+        Ok(length) => extracted.ply_count = Some(length.ply_count),
         Err(error) => extracted.errors.push(format!("ply_count: {error}")),
     }
     if let Some(raw) = extract_header(pgn, "TimeControl") {
@@ -1094,9 +1094,55 @@ pub(crate) fn metadata_backfill_run(
 }
 
 /// `move_count` derived from a ply count: move-pairs played from the
-/// starting position. The single definition used everywhere.
+/// starting position. The single definition used everywhere (the database's
+/// generated `games.move_count` column mirrors the same formula).
 pub(crate) fn move_count_for(ply_count: Option<i64>) -> Option<i64> {
     ply_count.map(|ply| (ply + 1) / 2)
+}
+
+/// Length of one game's mainline: half-moves and the derived move count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MainlineLength {
+    pub ply_count: i64,
+    pub move_count: i64,
+}
+
+/// The shared length extraction used for every game source (online, PGN
+/// import, manual entry, edits): counts the mainline of the stored PGN and
+/// derives the move count from it. Custom starting positions count the moves
+/// actually played, exactly like games from the standard position.
+pub(crate) fn mainline_length(pgn: &str) -> Result<MainlineLength, String> {
+    let ply_count = count_mainline_ply(pgn)?;
+    Ok(MainlineLength {
+        ply_count,
+        move_count: move_count_for(Some(ply_count)).unwrap_or(0),
+    })
+}
+
+/// Validate one movetext token's SAN syntax (move numbers and annotations
+/// already stripped). Shared with the explorer's replay guard, which must not
+/// let `pgn-reader`'s tolerant lexer reinterpret a malformed game.
+pub(crate) fn validate_san_token(token: &str) -> Result<(), String> {
+    if matches!(token, "1-0" | "0-1" | "1/2-1/2" | "*") {
+        return Ok(());
+    }
+    let mut rest = token;
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 {
+        rest = &rest[digits..];
+        if rest.starts_with('.') {
+            rest = rest.trim_start_matches('.');
+        }
+    } else {
+        rest = rest.trim_start_matches('.');
+    }
+    let rest = rest.trim_end_matches(['!', '?']);
+    if rest.is_empty() || rest == "e.p." || rest == "ep" {
+        return Ok(());
+    }
+    pgn_reader::SanPlus::from_ascii(rest.as_bytes())
+        .map(|_| ())
+        .map_err(|_| format!("unrecognized PGN token {token:?}"))
 }
 
 /// Byte index where movetext begins: after the tag block and its separating
@@ -1218,6 +1264,8 @@ pub(crate) fn count_mainline_ply(pgn: &str) -> Result<i64, String> {
                 if rest.is_empty() || rest == "e.p." || rest == "ep" {
                     continue;
                 }
+                // Garbage tokens are an extraction error, not a bogus count.
+                validate_san_token(rest)?;
                 saw_token = true;
                 if depth == 0 {
                     count += 1;
@@ -1234,9 +1282,9 @@ pub(crate) fn count_mainline_ply(pgn: &str) -> Result<i64, String> {
     Ok(count)
 }
 
-/// Legacy test-only report for the old full-table backfill pass. Production
-/// migration/backfill uses `metadata_backfill_dry_run`/`metadata_backfill_run`.
-#[cfg(test)]
+/// Outcome of one `backfill_metadata` pass (the versioned startup data
+/// migration): how many rows were processed, changed, left unchanged or
+/// failed, with a capped failure sample.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct BackfillReport {
     /// Rows whose extraction version was below the current one.
@@ -1252,17 +1300,19 @@ pub(crate) struct BackfillReport {
     pub errors: Vec<(String, String)>,
 }
 
-/// Legacy test-only pass used by migration tests. Production backfill goes
-/// through `metadata_backfill_run` (which uses `select_backfill_batch` and
-/// `plan_record`). Kept compiled only under `cfg(test)`.
+/// Versioned one-time data migration, run automatically at database open
+/// (and directly by migration tests): rows below the current extraction
+/// version are reprocessed until none remain. The explicit, backed-up
+/// production backfill command is `metadata_backfill_run` (which uses
+/// `select_backfill_batch` and `plan_record`).
 ///
-/// Extract ply counts for legacy rows (`metadata_extracted_version` below
+/// Extract metadata for legacy rows (`metadata_extracted_version` below
 /// the current version), in id-cursor batches. Idempotent: processed rows
 /// carry the current version afterwards, values are only written when they
-/// differ, and already-processed rows are never selected again. Only
-/// `ply_count`/version/error columns are touched — user-managed data
-/// (comments, memberships, participants) is out of reach here.
-#[cfg(test)]
+/// differ (otherwise just the version stamp), and already-processed rows
+/// are never selected again. A failed ply extraction keeps the stored
+/// count, and user-managed data (comments, memberships, participants) is
+/// out of reach here.
 pub(crate) fn backfill_metadata(
     conn: &rusqlite::Connection,
 ) -> Result<BackfillReport, String> {
@@ -1326,7 +1376,9 @@ pub(crate) fn backfill_metadata(
                 Some(extracted.errors.join("; "))
             };
             let json = time_control_json(&extracted.time_control);
-            let changed = *stored_ply != extracted.ply_count
+            // A failed ply extraction never erases a stored valid count.
+            let new_ply = extracted.ply_count.or(*stored_ply);
+            let changed = *stored_ply != new_ply
                 || *stored_error != error
                 || *stored_raw != extracted.time_control_raw
                 || *stored_json != json
@@ -1335,24 +1387,34 @@ pub(crate) fn backfill_metadata(
                 || *stored_category != extracted.time_control_category;
             // One savepoint per row so a single bad row cannot abort the pass.
             let mut savepoint = tx.savepoint().map_err(|e| e.to_string())?;
-            match savepoint.execute(
-                "UPDATE games SET ply_count = ?1, metadata_extracted_version = ?2, \
-                 metadata_extraction_error = ?3, time_control_raw = ?4, \
-                 time_control_json = ?5, time_control_base_seconds = ?6, \
-                 time_control_increment_seconds = ?7, time_control_category = ?8 \
-                 WHERE id = ?9",
-                params![
-                    extracted.ply_count,
-                    METADATA_EXTRACTED_VERSION,
-                    error,
-                    extracted.time_control_raw,
-                    json,
-                    extracted.time_control_base_seconds,
-                    extracted.time_control_increment_seconds,
-                    extracted.time_control_category,
-                    id
-                ],
-            ) {
+            // Unchanged metadata gets the version stamp only, so a data
+            // migration never rewrites unrelated columns.
+            let outcome = if changed {
+                savepoint.execute(
+                    "UPDATE games SET ply_count = ?1, metadata_extracted_version = ?2, \
+                     metadata_extraction_error = ?3, time_control_raw = ?4, \
+                     time_control_json = ?5, time_control_base_seconds = ?6, \
+                     time_control_increment_seconds = ?7, time_control_category = ?8 \
+                     WHERE id = ?9",
+                    params![
+                        new_ply,
+                        METADATA_EXTRACTED_VERSION,
+                        error,
+                        extracted.time_control_raw,
+                        json,
+                        extracted.time_control_base_seconds,
+                        extracted.time_control_increment_seconds,
+                        extracted.time_control_category,
+                        id
+                    ],
+                )
+            } else {
+                savepoint.execute(
+                    "UPDATE games SET metadata_extracted_version = ?1 WHERE id = ?2",
+                    params![METADATA_EXTRACTED_VERSION, id],
+                )
+            };
+            match outcome {
                 Ok(_) => {
                     savepoint.commit().map_err(|e| e.to_string())?;
                     if changed {
@@ -1507,7 +1569,7 @@ mod tests {
         .expect("legacy game");
         conn.execute(
             "INSERT INTO games (id, pgn, provider_id, classification, ply_count, metadata_extracted_version, created_at, modified_at) \
-             VALUES ('g-done', '1. d4 *', 'provider-system-otb', 'otb', 1, 3, 1, 1)",
+             VALUES ('g-done', '1. d4 *', 'provider-system-otb', 'otb', 1, 4, 1, 1)",
             [],
         )
         .expect("processed game");
@@ -2023,4 +2085,32 @@ mod tests {
 
 
 
+
+    #[test]
+    fn mainline_length_is_shared_and_handles_edge_cases() {
+        // One function returns both values for every source.
+        assert_eq!(
+            mainline_length("1. e4 e5 2. Nf3 *"),
+            Ok(MainlineLength { ply_count: 3, move_count: 2 })
+        );
+        // Custom starting position counts the moves actually played.
+        let custom = "[SetUp \"1\"]\n[FEN \"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2\"]\n\n2. Nf3 Nc6 *";
+        assert_eq!(
+            mainline_length(custom),
+            Ok(MainlineLength { ply_count: 2, move_count: 1 })
+        );
+        // Empty game: a result-only movetext is zero moves, not unknown.
+        assert_eq!(
+            mainline_length("[White \"A\"]\n\n*"),
+            Ok(MainlineLength { ply_count: 0, move_count: 0 })
+        );
+        // Garbage tokens are rejected instead of being counted as moves.
+        assert!(mainline_length("1. hello world *").is_err());
+        assert!(mainline_length("1. e4 e5 (1... c5").is_err());
+        // Incomplete game: a trailing unfinished move number is not a move.
+        assert_eq!(
+            mainline_length("1. e4 e5 2."),
+            Ok(MainlineLength { ply_count: 2, move_count: 1 })
+        );
+    }
 }
