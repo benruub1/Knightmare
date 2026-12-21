@@ -18,7 +18,7 @@
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
     "setup": "node scripts/fetch-stockfish.mjs",
-    "web": "pnpm build && cargo run --manifest-path src-tauri/Cargo.toml -- --web"
+    "web": "node scripts/run-web.mjs"
   },
   "dependencies": {
     "@badrap/result": "^0.3.1",
