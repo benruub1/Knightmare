@@ -385,12 +385,12 @@ test('the Engine/Explorer/Theory selector is standalone and compact', () => {
   const group = rule('.arrow-layer-selector');
   assert.match(group, /display:\s*inline-flex/);
   assert.match(group, /border-radius:\s*999px/, 'one rounded-rectangle background');
-  assert.match(group, /background:\s*#22201d/);
+  assert.match(group, /background:\s*var\(--c-bg-raised\)/);
   assert.doesNotMatch(group, /flex-direction:\s*column/, 'options stay horizontal');
 
   const active = rule(".arrow-layer-selector__option[aria-pressed='true']");
   assert.match(active, /background:\s*color-mix/);
-  assert.match(active, /color:\s*#fff/);
+  assert.match(active, /color:\s*var\(--c-font-bright\)/);
   assert.match(rule('.arrow-layer-selector__option'), /border-radius:\s*999px/);
   assert.match(
     css,
