@@ -1,5 +1,5 @@
 // Compact staged collection filter used by both libraries. Selection changes
-// stay pending until Apply; Cancel and outside clicks discard them.
+// stay pending until Apply or an outside click; Cancel discards them.
 
 import { renderHierarchyPicker, flattenLeaves } from './hierarchyPicker';
 import type { LibraryTree } from './libraryDb';
@@ -83,7 +83,9 @@ export function renderCollectionFilterDropdown(
   };
 
   const onDocumentClick = (event: MouseEvent): void => {
-    if (open && !container.contains(event.target as Node)) close(false);
+    // Clicking anywhere outside the open folder list commits the current
+    // selection, like pressing Filter. Only Cancel/ Escape discard it.
+    if (open && !container.contains(event.target as Node)) close(true);
   };
   const onKey = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') close(false);
@@ -94,7 +96,7 @@ export function renderCollectionFilterDropdown(
   button.addEventListener('click', event => {
     event.stopPropagation();
     if (open) {
-      close(false);
+      close(true);
       return;
     }
     pending = [...applied];

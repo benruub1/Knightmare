@@ -714,6 +714,41 @@ test('explorer: basic filters are sent and reset the line', async () => {
   h.filterShell.remove();
 });
 
+test('explorer: clicking outside the open folder picker applies the staged folders', async () => {
+  const h = harness(new ExplorerBackend(), false);
+  h.backend.tree = collectionTree(['Club games']);
+  await h.view.refresh();
+  openFilters(h);
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
+  h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!.click();
+  assert.equal(
+    h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!.dataset.state,
+    'full',
+  );
+
+  // Clicking elsewhere in the filter dialog is an outside click for the folder
+  // popup: it should commit the selection like pressing Filter, not cancel it.
+  h.dialogEl.querySelector<HTMLElement>('.analysis-filter__panel')!.click();
+  assert.equal(
+    h.locationEl.querySelector<HTMLElement>('.filter-dropdown__popup')!.hidden,
+    true,
+    'outside click closes the folder picker',
+  );
+  assert.match(
+    h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.textContent ?? '',
+    /1/,
+    'the selected folder count is kept on the Folders button',
+  );
+
+  await applyFilters(h);
+  assert.deepEqual(
+    (h.backend.lastGameInput as { collectionIds?: string[] } | null)?.collectionIds,
+    ['c1'],
+    'the outside click kept the folder selection for the dialog Apply',
+  );
+  h.shell.remove();
+});
+
 test('explorer: library lists filtered games and opens the chosen PGN', async () => {
   const h = harness();
   h.backend.players = [player('p1', 'Alice')];
