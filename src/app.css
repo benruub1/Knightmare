@@ -1271,6 +1271,7 @@ body[data-eval-bar='off'] .eval-gauge {
   min-height: 0;
   padding: 0.6rem;
   background: var(--c-bg-panel);
+  border: 1px solid var(--c-border);
   border-radius: 6px;
 }
 
@@ -1278,14 +1279,24 @@ body[data-eval-bar='off'] .eval-gauge {
   position: relative;
   display: flex;
   flex: none;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0 0.15rem;
+}
+
+/* First row: title, study bar (its name sits between title and button) and
+   the New game button. Second row: ECO + opening name. */
+.analyse__moves-head-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0 0.15rem;
+  min-width: 0;
 }
 
 .analyse__moves-heading {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
@@ -1301,14 +1312,17 @@ body[data-eval-bar='off'] .eval-gauge {
 }
 
 .analyse__opening {
-  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--c-font-dim);
   font-size: 0.75rem;
-  text-align: right;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.analyse__opening[hidden] {
+  display: none;
 }
 
 .analyse__new-game {
@@ -2050,11 +2064,11 @@ body[data-eval-bar='off'] .eval-gauge {
 }
 
 .explorer__bar .d {
-  background: #8a8780;
+  background: #7f7a72;
 }
 
 .explorer__bar .b {
-  background: #141310;
+  background: #4f4a43;
 }
 
 .explorer__bar .u {
@@ -2086,12 +2100,12 @@ body[data-eval-bar='off'] .eval-gauge {
 }
 
 .explorer__outcome--d::before {
-  background: #8a8780;
+  background: #7f7a72;
 }
 
 .explorer__outcome--b::before {
-  background: #141310;
-  box-shadow: 0 0 0 1px #555;
+  background: #4f4a43;
+  box-shadow: 0 0 0 1px #7f7a72;
 }
 
 .explorer__outcome--u::before {

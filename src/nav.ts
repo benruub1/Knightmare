@@ -13,6 +13,9 @@ export interface NavController {
   /** Block navigation (used while a layout editing session is open). */
   setLocked: (locked: boolean) => void;
   isLocked: () => boolean;
+  /** Re-apply the active highlight after a programmatic view change
+   *  (opening a game from the library or players moves the user to Analysis). */
+  setActive: (view: string) => void;
 }
 
 const viewOf = (el: Element): string | undefined => {
@@ -77,5 +80,6 @@ export const initNav = (root: Document | Element, { onSelect }: NavHandlers): Na
       }
     },
     isLocked: () => locked,
+    setActive: view => setActive(root, view),
   };
 };

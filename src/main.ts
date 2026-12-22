@@ -1276,16 +1276,14 @@ function syncGameHeaderOnLoad(): void {
  *  undoing a move recalculates it. */
 const syncOpening = (): void => {
   if (!app) return;
-  const study = studyEditor?.currentStudy();
-  const text = study
-    ? study.title
-    : (() => {
-        const match = openingBook.identify(
-          app.initialFen,
-          app.nodeList.flatMap(node => (node.uci ? [node.uci] : [])),
-        );
-        return match ? `${match.eco} · ${match.name}` : '';
-      })();
+  // Always the identified opening, in studies too: the study name lives in
+  // the study bar on the first header row, so the second row can stay
+  // devoted to ECO + opening.
+  const match = openingBook.identify(
+    app.initialFen,
+    app.nodeList.flatMap(node => (node.uci ? [node.uci] : [])),
+  );
+  const text = match ? `${match.eco} · ${match.name}` : '';
   openingEl.textContent = text;
   openingEl.title = text;
   openingEl.hidden = text === '';
@@ -2279,6 +2277,9 @@ const showView = async (view: string, keepStudy = false, pageId?: string): Promi
   const inSettings = view === 'settings';
   const inAnalysis = !inLibrary && !inGames && !inPlayers && !inStudies && !inSettings;
   document.body.dataset.view = inAnalysis ? 'analysis' : inSettings ? 'settings' : 'library';
+  // Programmatic navigation (e.g. opening a game from Library or Players)
+  // must move the top-navigation highlight too, not only the visible panel.
+  navController?.setActive(view);
   if (!inAnalysis && !keepStudy && studyEditor?.currentStudy()) {
     if (!(await leaveStudy(true))) return;
   }

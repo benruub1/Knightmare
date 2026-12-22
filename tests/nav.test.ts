@@ -126,6 +126,21 @@ test('nav: brand click selects the Analysis view', () => {
   assert.deepEqual(selected, ['analysis']);
 });
 
+test('nav: a programmatic view change moves the active highlight', () => {
+  const library = doc.querySelector<HTMLElement>('.topnav__group > a[data-nav-group="library"]')!;
+  const games = doc.querySelector<HTMLElement>('[aria-label="Library sections"] [data-view="games"]')!;
+  click(games);
+  assert.ok(library.classList.contains('active'));
+  // Opening a game from the library switches the panel to Analysis; the
+  // navigation must follow instead of still showing Library.
+  nav.setActive('analysis');
+  assert.equal(library.classList.contains('active'), false);
+  assert.equal(library.getAttribute('aria-current'), null);
+  const analysis = doc.querySelector<HTMLElement>('.topnav [data-view="analysis"]')!;
+  assert.ok(analysis.classList.contains('active'));
+  assert.equal(analysis.getAttribute('aria-current'), 'page');
+});
+
 test('nav: library sub-sections keep the Library group active', () => {
   selected = [];
   const library = doc.querySelector<HTMLElement>('.topnav__group > a[data-nav-group="library"]')!;
