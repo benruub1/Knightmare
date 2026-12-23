@@ -1147,6 +1147,12 @@ fn query_where(
 
     column_filter_clauses(&input.column_filters, &mut sql, &mut params)?;
 
+    // The folder picker distinguishes "all folders" (no clause) from
+    // "nothing selected" (this flag): the latter matches no game at all.
+    if input.match_none == Some(true) {
+        sql.push_str(" AND 0 = 1");
+    }
+
     if let Some(advanced) = input.advanced.as_ref().filter(|group| !group.conditions.is_empty()) {
         super::advanced_filter::apply(advanced, &mut sql, &mut params)?;
     }
@@ -3082,6 +3088,27 @@ mod tests {
                 "expected rejection: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn match_none_is_distinct_from_an_absent_location_filter() {
+        let conn = open_test_db();
+        create_game(&conn, None, &input(GAME)).expect("first");
+        create_game(&conn, None, &input(GAME)).expect("second");
+        let total = |match_none: Option<bool>| {
+            query(
+                &conn,
+                &GameQueryInput {
+                    match_none,
+                    ..GameQueryInput::default()
+                },
+            )
+            .unwrap()
+            .total
+        };
+        assert_eq!(total(None), 2, "absent filter matches everything");
+        assert_eq!(total(Some(false)), 2);
+        assert_eq!(total(Some(true)), 0, "explicit none matches nothing");
     }
 
     #[test]

@@ -12,9 +12,7 @@ import { parseBoardFen } from 'chessops/fen';
 import type { Color, Role, Square } from 'chessops/types';
 import { makeSquare, parseSquare } from 'chessops/util';
 
-import { dialogShell } from '../dialogs';
 import type { AnalysisPage } from '../layout/layoutModel';
-import type { KeyValueStore } from '../settings';
 import {
   CASTLING_RIGHTS,
   EditorStore,
@@ -27,8 +25,6 @@ import {
   type CastlingRight,
   type EditorShape,
 } from './editorState';
-
-export const LAST_ANALYZE_TARGET_KEY = 'analysis.editor.analyzeTarget';
 
 const ROLES: Array<{ role: Role; label: string }> = [
   { role: 'king', label: 'King' },
@@ -66,13 +62,12 @@ export interface EditorPageOptions {
   whitePiecesEl: HTMLElement;
   blackPiecesEl: HTMLElement;
   fenIOEl: HTMLElement;
-  /** Analysis pages offered by the Analyze destination picker. */
+  /** Analysis pages available as the default Analyze destination. */
   getAnalysisPages: () => AnalysisPage[];
   onAnalyze: (fen: string, pageId: string) => void;
   onSavePosition: (fen: string) => void | Promise<void>;
   onOrientationChange?: (orientation: Color) => void;
   onError?: (message: string) => void;
-  storage: KeyValueStore;
   store?: EditorStore;
 }
 
@@ -92,8 +87,9 @@ export class EditorPageController {
   private readonly halfmovesInput: HTMLInputElement;
   private readonly fullmovesInput: HTMLInputElement;
   private readonly fenInput: HTMLTextAreaElement;
-  private readonly fenOutput: HTMLTextAreaElement;
   private readonly fenStatus: HTMLElement;
+  private readonly cursorPiece: HTMLElement;
+  private readonly cursorGlyph: HTMLElement;
   private feedback: HTMLElement | undefined;
   private feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly unsubscribe: () => void;
@@ -101,6 +97,16 @@ export class EditorPageController {
   private lastOrientation: Color;
   private epSignature = '';
   private statusTimer: ReturnType<typeof setTimeout> | undefined;
+  private pointerKnown = false;
+  private pointerX = 0;
+  private pointerY = 0;
+
+  private readonly handlePointerMove = (event: MouseEvent): void => {
+    this.pointerX = event.clientX;
+    this.pointerY = event.clientY;
+    this.pointerKnown = true;
+    this.updateCursorPiece();
+  };
 
   constructor(opts: EditorPageOptions) {
     this.opts = opts;
@@ -149,8 +155,17 @@ export class EditorPageController {
 
     const fen = this.buildFenIO(opts.fenIOEl);
     this.fenInput = fen.input;
-    this.fenOutput = fen.output;
     this.fenStatus = fen.status;
+
+    this.cursorGlyph = element('span', 'editor-piece__glyph');
+    this.cursorGlyph.setAttribute('aria-hidden', 'true');
+    this.cursorPiece = element('div', 'editor-piece-cursor');
+    this.cursorPiece.hidden = true;
+    this.cursorPiece.setAttribute('aria-hidden', 'true');
+    this.cursorPiece.append(this.cursorGlyph);
+    document.body.append(this.cursorPiece);
+    document.addEventListener('pointermove', this.handlePointerMove, { passive: true });
+    document.addEventListener('mousemove', this.handlePointerMove, { passive: true });
 
     this.unsubscribe = this.store.subscribe(() => {
       if (this.active) this.render();
@@ -172,6 +187,7 @@ export class EditorPageController {
 
   deactivate(): void {
     this.active = false;
+    this.cursorPiece.hidden = true;
   }
 
   refresh(): void {
@@ -218,6 +234,9 @@ export class EditorPageController {
   dispose(): void {
     clearTimeout(this.statusTimer);
     clearTimeout(this.feedbackTimer);
+    document.removeEventListener('pointermove', this.handlePointerMove);
+    document.removeEventListener('mousemove', this.handlePointerMove);
+    this.cursorPiece.remove();
     this.unsubscribe();
     this.cg.destroy();
   }
@@ -377,7 +396,15 @@ export class EditorPageController {
 
     const counters = element('div', 'editor-field editor-field--row');
     const halfLabel = element('label', 'editor-counter');
-    halfLabel.append(element('span', undefined, 'Halfmove clock'));
+    const halfTitle = element('span', 'editor-counter__label');
+    const halfInfo = element('span', 'editor-info');
+    halfInfo.textContent = 'ⓘ';
+    halfInfo.title =
+      'Number of halfmoves (plies) since the last pawn move or capture. Used for the 50-move rule: 100 consecutive halfmoves without a pawn move or capture result in a draw.';
+    halfInfo.setAttribute('role', 'img');
+    halfInfo.setAttribute('aria-label', `Halfmove clock information: ${halfInfo.title}`);
+    halfTitle.append('Halfmove clock', ' ', halfInfo);
+    halfLabel.append(halfTitle);
     const halfmoves = element('input', 'editor-field__control');
     halfmoves.type = 'number';
     halfmoves.min = '0';
@@ -424,7 +451,7 @@ export class EditorPageController {
     flip.addEventListener('click', () => this.store.flip());
     start.addEventListener('click', () => this.store.startPosition());
     clear.addEventListener('click', () => this.store.clearBoard());
-    analyze.addEventListener('click', () => void this.openAnalyze());
+    analyze.addEventListener('click', () => this.openAnalyze());
     actions.append(undo, redo, flip, start, clear, analyze);
 
     const reason = element('p', 'editor-options__reason');
@@ -476,60 +503,72 @@ export class EditorPageController {
     root.append(panel);
   }
 
+  private updateCursorPiece(): void {
+    const selected = this.store.selected;
+    if (!this.active || !selected || !this.pointerKnown) {
+      this.cursorPiece.hidden = true;
+      return;
+    }
+    this.cursorGlyph.className = `editor-piece__glyph ${selected.color} ${selected.role}`;
+    this.cursorPiece.style.left = `${Math.round(this.pointerX) + 12}px`;
+    this.cursorPiece.style.top = `${Math.round(this.pointerY) + 12}px`;
+    this.cursorPiece.hidden = false;
+  }
+
   private buildFenIO(root: HTMLElement): {
     input: HTMLTextAreaElement;
-    output: HTMLTextAreaElement;
     status: HTMLElement;
   } {
     root.replaceChildren();
     const panel = element('div', 'editor-panel editor-fen');
-    panel.append(element('h3', 'editor-panel__title', 'FEN Import / Export'));
+    panel.append(element('h3', 'editor-panel__title', 'FEN'));
 
-    const outputLabel = element('label', 'editor-field');
-    outputLabel.append(element('span', 'editor-field__label', 'Current FEN'));
-    const output = element('textarea', 'editor-fen__output');
-    output.readOnly = true;
-    output.rows = 3;
-    output.spellcheck = false;
-    outputLabel.append(output);
-
-    const inputLabel = element('label', 'editor-field');
-    inputLabel.append(element('span', 'editor-field__label', 'Import FEN'));
+    const label = element('label', 'editor-field');
+    label.append(element('span', 'editor-field__label', 'Position FEN'));
     const input = element('textarea', 'editor-fen__input');
     input.rows = 3;
     input.spellcheck = false;
-    input.placeholder = 'Paste a FEN, then choose Import';
-    inputLabel.append(input);
+    input.placeholder = 'Paste a FEN to load it on the board';
+    input.addEventListener('input', () => this.onFenInput());
+    input.addEventListener('blur', () => this.onFenBlur());
+    label.append(input);
 
     const actions = element('div', 'editor-fen__actions');
-    const importButton = button('editor-option', 'Import');
     const copyButton = button('editor-option', 'Copy FEN');
     const saveButton = button('editor-option editor-option--primary', 'Save Position');
-    importButton.addEventListener('click', () => this.importFen());
     copyButton.addEventListener('click', () => void this.copyFen());
     saveButton.addEventListener('click', () => void this.savePosition());
-    actions.append(importButton, copyButton, saveButton);
+    actions.append(copyButton, saveButton);
 
     const status = element('p', 'editor-fen__status');
     status.setAttribute('role', 'status');
-    panel.append(outputLabel, inputLabel, actions, status);
+    panel.append(label, actions, status);
     root.append(panel);
-    return { input, output, status };
+    return { input, status };
   }
 
-  private importFen(): void {
-    const fen = this.fenInput.value.trim();
-    if (!fen) {
-      this.setStatus('Enter a FEN to import.', 'error');
+  private onFenInput(): void {
+    const value = this.fenInput.value.trim();
+    if (!value || value === this.store.fen) {
+      this.fenInput.removeAttribute('aria-invalid');
+      this.clearStatus();
       return;
     }
     try {
-      this.store.importFen(fen);
-      this.fenInput.value = this.store.fen;
-      this.setStatus('FEN imported.', 'ok');
+      this.store.importFen(value);
+      this.fenInput.removeAttribute('aria-invalid');
+      this.setStatus('FEN updated.', 'ok');
     } catch (error) {
+      this.fenInput.setAttribute('aria-invalid', 'true');
       this.setStatus(error instanceof Error ? error.message : String(error), 'error');
     }
+  }
+
+  private onFenBlur(): void {
+    if (this.fenInput.value === this.store.fen) return;
+    this.fenInput.value = this.store.fen;
+    this.fenInput.removeAttribute('aria-invalid');
+    if (this.fenStatus.dataset.kind === 'error') this.clearStatus();
   }
 
   private async copyFen(): Promise<void> {
@@ -538,8 +577,8 @@ export class EditorPageController {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(fen);
       } else {
-        this.fenOutput.focus();
-        this.fenOutput.select();
+        this.fenInput.focus();
+        this.fenInput.select();
         document.execCommand('copy');
       }
       this.setStatus('FEN copied.', 'ok');
@@ -556,91 +595,25 @@ export class EditorPageController {
     }
   }
 
-  private async openAnalyze(): Promise<void> {
+  private openAnalyze(): void {
     const eligibility = analyzeEligibility(this.store.snapshot);
     if (!eligibility.ok) {
       this.opts.onError?.(eligibility.reason ?? 'This position cannot be analysed.');
       return;
     }
-    const choice = await this.chooseDestination();
-    if (!choice) return;
-    if (choice.remember) this.opts.storage.setItem(LAST_ANALYZE_TARGET_KEY, choice.pageId);
-    else this.opts.storage.setItem(LAST_ANALYZE_TARGET_KEY, '');
-    this.opts.onAnalyze(this.store.fen, choice.pageId);
+    const pages = this.opts.getAnalysisPages().filter(page => page.kind === 'analysis');
+    const target = pages[0];
+    if (!target) {
+      this.opts.onError?.('Create an Analysis page before sending a position to analysis.');
+      return;
+    }
+    this.opts.onAnalyze(this.store.fen, target.id);
   }
 
-  private chooseDestination(): Promise<{ pageId: string; remember: boolean } | null> {
-    return new Promise(resolve => {
-      const pages = this.opts.getAnalysisPages().filter(page => page.kind === 'analysis');
-      if (pages.length === 0) {
-        this.opts.onError?.('Create an Analysis page before sending a position to analysis.');
-        resolve(null);
-        return;
-      }
-
-      const { overlay, panel } = dialogShell();
-      const title = element('p', 'cm-dialog-title', 'Analyze this position');
-      const hint = element(
-        'p',
-        'editor-dialog__hint',
-        'Choose the Analysis page that should receive the position. The editor keeps its pieces and history.',
-      );
-
-      const list = element('div', 'editor-dialog__pages');
-      const remembered = this.opts.storage.getItem(LAST_ANALYZE_TARGET_KEY) ?? '';
-      const initial = pages.some(page => page.id === remembered) ? remembered : pages[0]!.id;
-      const radios: HTMLInputElement[] = [];
-      for (const page of pages) {
-        const label = element('label', 'editor-dialog__page');
-        const radio = element('input');
-        radio.type = 'radio';
-        radio.name = 'editor-analyze-page';
-        radio.value = page.id;
-        radio.checked = page.id === initial;
-        radios.push(radio);
-        label.append(radio, element('span', undefined, page.name));
-        list.append(label);
-      }
-
-      const rememberLabel = element('label', 'settings__check editor-dialog__remember');
-      const remember = element('input');
-      remember.type = 'checkbox';
-      remember.checked = true;
-      rememberLabel.append(remember, element('span', undefined, 'Remember this destination'));
-
-      const actions = element('div', 'cm-actions');
-      const cancel = button('cm-btn', 'Cancel');
-      const analyze = button('cm-btn cm-btn--primary', 'Analyze');
-      actions.append(cancel, analyze);
-
-      let done = false;
-      const close = (value: { pageId: string; remember: boolean } | null): void => {
-        if (done) return;
-        done = true;
-        document.removeEventListener('keydown', onKey, true);
-        overlay.remove();
-        resolve(value);
-      };
-      const onKey = (event: KeyboardEvent): void => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          close(null);
-        }
-      };
-      cancel.addEventListener('click', () => close(null));
-      analyze.addEventListener('click', () => {
-        const selected = radios.find(radio => radio.checked);
-        if (!selected) return;
-        close({ pageId: selected.value, remember: remember.checked });
-      });
-      overlay.addEventListener('click', event => {
-        if (event.target === overlay) close(null);
-      });
-      document.addEventListener('keydown', onKey, true);
-
-      panel.append(title, hint, list, rememberLabel, actions);
-      analyze.focus();
-    });
+  private clearStatus(): void {
+    clearTimeout(this.statusTimer);
+    this.fenStatus.textContent = '';
+    delete this.fenStatus.dataset.kind;
   }
 
   private setStatus(message: string, kind: 'ok' | 'error'): void {
@@ -714,7 +687,11 @@ export class EditorPageController {
       hand.setAttribute('aria-pressed', String(!selected));
     }
 
-    this.fenOutput.value = this.store.fen;
+    if (document.activeElement !== this.fenInput) {
+      this.fenInput.value = this.store.fen;
+      this.fenInput.removeAttribute('aria-invalid');
+    }
+    this.updateCursorPiece();
   }
 
   /** Tint rank 1/8 while a pawn is selected, so the restriction is visible

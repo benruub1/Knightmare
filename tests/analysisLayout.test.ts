@@ -92,8 +92,20 @@ test('player bars surround the board inside the board row, without a separate he
     /bottom:\s*calc\(/,
     'the bottom strip sits in normal flow inside the frame',
   );
-  assert.match(rule('.analyse__player-strip[hidden]'), /display:\s*none/);
+  // Hidden strips keep their space so the board never shifts when player
+  // information is missing.
+  assert.match(rule('.analyse__player-strip[hidden]'), /visibility:\s*hidden/);
+  assert.doesNotMatch(rule('.analyse__player-strip[hidden]'), /display:\s*none/);
   assert.match(rule('.analyse__board'), /width:\s*100%/);
+});
+
+test('boards and piece selectors keep a continuous grey Content Area boundary', () => {
+  const css = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
+  for (const type of ['analysisBoard', 'editorBoard', 'whitePieces', 'blackPieces']) {
+    const selector = `.layout-edit .analyse__component[data-component='${type}'] > .layout-item__inner`;
+    const body = css.match(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^{]*\\{([^}]*)\\}`))?.[1] ?? '';
+    assert.match(body, /outline:\s*1px solid var\(--c-font-dim\)/, `${type} has a solid grey Content Area line`);
+  }
 });
 
 test('the board frame does not stretch and keeps the bottom player bar glued to it', () => {

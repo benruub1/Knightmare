@@ -592,8 +592,11 @@ main.analyse {
   overflow: hidden;
 }
 
+/* Hidden strips keep their space (invisible), so the board sits at the same
+   position whether or not player information is available. */
 .analyse__player-strip[hidden] {
-  display: none;
+  display: flex;
+  visibility: hidden;
 }
 
 .analyse__player-strip--top {
@@ -7384,7 +7387,6 @@ body[data-reduce-motion='on'] *::after {
    the pawn is active so the rule is visible before the attempt. */
 .cg-wrap cg-board square.pawn-invalid {
   background: rgb(224 108 108 / 0.18);
-  box-shadow: inset 0 0 0 2px rgb(224 108 108 / 0.55);
 }
 
 .editor-option {
@@ -7470,9 +7472,26 @@ body[data-reduce-motion='on'] *::after {
   min-width: 0;
 }
 
+.editor-counter__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.editor-info {
+  color: var(--c-font-dim);
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: help;
+}
+
+.editor-info:hover,
+.editor-info:focus-visible {
+  color: var(--c-primary);
+}
+
 .editor-field__control,
-.editor-fen__input,
-.editor-fen__output {
+.editor-fen__input {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -7485,16 +7504,15 @@ body[data-reduce-motion='on'] *::after {
   padding: 0.3rem 0.4rem;
 }
 
-.editor-fen__input,
-.editor-fen__output {
+.editor-fen__input {
   resize: vertical;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   line-height: 1.4;
 }
 
-.editor-fen__output {
-  color: var(--c-font);
+.editor-fen__input[aria-invalid='true'] {
+  border-color: #e06c6c;
 }
 
 .editor-segmented {
@@ -7569,14 +7587,27 @@ body[data-reduce-motion='on'] *::after {
   line-height: 1.35;
 }
 
+.editor-pieces {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+/* Seven square cells fill the Content Area width. The row height is derived
+   from the cell width, so the panel/Content Area height follows the pieces. */
 .editor-pieces__grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
+  align-items: start;
   gap: 0.3rem;
 }
 
 .editor-piece {
   position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
   aspect-ratio: 1;
   padding: 0;
   border: 1px solid var(--c-border);
@@ -7587,6 +7618,27 @@ body[data-reduce-motion='on'] *::after {
 
 .editor-piece:hover {
   border-color: var(--c-primary);
+}
+
+/* Follows the pointer while a spare piece is armed. The glyph reuses the
+   piece-set custom properties, so it always matches the board pieces. */
+.editor-piece-cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9999;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 55%));
+}
+
+.editor-piece-cursor[hidden] {
+  display: none;
+}
+
+.editor-piece-cursor .editor-piece__glyph {
+  inset: 0;
 }
 
 .editor-piece[aria-pressed='true'] {
@@ -7614,6 +7666,10 @@ body[data-reduce-motion='on'] *::after {
 .editor-piece__glyph {
   position: absolute;
   inset: 7%;
+  /* Dark grey backing so black pieces stay visible on the dark panel
+     without the bright slab a light grey produced. */
+  background-color: #4d4842;
+  border-radius: 3px;
   background-position: center;
   background-repeat: no-repeat;
   background-size: contain;
@@ -7649,44 +7705,6 @@ body[data-reduce-motion='on'] *::after {
 
 .editor-fen__status[data-kind='error'] {
   color: #e06c6c;
-}
-
-.editor-dialog__hint {
-  margin: 0 0 0.6rem;
-  color: var(--c-font-dim);
-  font-size: 0.78rem;
-  line-height: 1.4;
-}
-
-.editor-dialog__pages {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  max-height: 40vh;
-  overflow: auto;
-  margin-bottom: 0.6rem;
-}
-
-.editor-dialog__page {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.4rem 0.5rem;
-  border: 1px solid var(--c-border);
-  border-radius: 4px;
-  background: var(--c-bg-panel);
-  color: var(--c-font);
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-
-.editor-dialog__page:has(input:checked) {
-  border-color: var(--c-primary);
-  background: var(--c-primary-soft);
-}
-
-.editor-dialog__remember {
-  margin-bottom: 0.75rem;
 }
 
 @media (max-width: 900px) {
@@ -8287,6 +8305,17 @@ body[data-reduce-motion='on'] *::after {
   /* The Content Area is the drag surface, but its live UI must stay inert in
      the editor so a press cannot play a move or click an engine control. */
   pointer-events: auto;
+}
+
+/* A board or piece selector can be limited by one axis, leaving its Content
+   Area wider or taller than the rendered UI. A continuous grey line keeps
+   that real boundary visible against the dashed Layout Container. */
+.layout-edit .analyse__component[data-component='analysisBoard'] > .layout-item__inner,
+.layout-edit .analyse__component[data-component='editorBoard'] > .layout-item__inner,
+.layout-edit .analyse__component[data-component='whitePieces'] > .layout-item__inner,
+.layout-edit .analyse__component[data-component='blackPieces'] > .layout-item__inner {
+  outline: 1px solid var(--c-font-dim);
+  outline-offset: -1px;
 }
 
 .layout-edit .layout-item__inner:active {

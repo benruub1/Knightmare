@@ -27,7 +27,7 @@
         },
         "inner": {
           "width": 100,
-          "widthPx": 202,
+          "widthPx": 204,
           "x": 0,
           "y": 9,
           "height": 40,
@@ -258,418 +258,6 @@
     "preset": "custom"
   },
   {
-    "id": "analysis-1",
-    "name": "Analysis",
-    "kind": "analysis",
-    "permanent": false,
-    "layout": [
-      {
-        "type": "analysisBoard",
-        "column": "left",
-        "order": 0,
-        "width": 100,
-        "height": 626,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 626,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 260,
-          "minHeight": 260
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 573,
-          "x": 156,
-          "y": 0,
-          "height": 626,
-          "padding": 0,
-          "alignH": "center",
-          "alignV": "top",
-          "minWidth": 260,
-          "minHeight": 260
-        }
-      },
-      {
-        "type": "gameAnalysis",
-        "column": "left",
-        "order": 1,
-        "width": 100,
-        "height": 417,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 417,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 260,
-          "minHeight": 96
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 643,
-          "x": 93,
-          "y": 0,
-          "height": 417,
-          "padding": 0,
-          "alignH": "center",
-          "alignV": "top",
-          "minWidth": 260,
-          "minHeight": 96
-        }
-      },
-      {
-        "type": "arrowLayers",
-        "column": "middle",
-        "order": 0,
-        "width": 100,
-        "height": 40,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 40,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 150,
-          "minHeight": 40
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 196,
-          "x": 166,
-          "y": 0,
-          "height": 40,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 150,
-          "minHeight": 40
-        }
-      },
-      {
-        "type": "engine",
-        "column": "middle",
-        "order": 1,
-        "width": 100,
-        "height": 197,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 197,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 220,
-          "minHeight": 160
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 361,
-          "x": 1,
-          "y": 0,
-          "height": 197,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 220,
-          "minHeight": 160
-        }
-      },
-      {
-        "type": "moveTree",
-        "column": "middle",
-        "order": 2,
-        "width": 98,
-        "height": 459,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 98,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 459,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 200,
-          "minHeight": 180
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 353,
-          "x": 1,
-          "y": 0,
-          "height": 459,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 200,
-          "minHeight": 180
-        }
-      }
-    ],
-    "columns": [
-      {
-        "id": "left",
-        "width": 70.7,
-        "scroll": true
-      },
-      {
-        "id": "middle",
-        "width": 29.3,
-        "scroll": true
-      }
-    ],
-    "scroll": "independent",
-    "preset": "custom"
-  },
-  {
-    "id": "preparation",
-    "name": "Preparation",
-    "kind": "analysis",
-    "permanent": false,
-    "layout": [
-      {
-        "type": "arrowLayers",
-        "column": "left",
-        "order": 0,
-        "width": 100,
-        "height": 40,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 40,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 150,
-          "minHeight": 40
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 204,
-          "x": 0,
-          "y": 0,
-          "height": 40,
-          "padding": 0,
-          "alignH": "center",
-          "alignV": "top",
-          "minWidth": 150,
-          "minHeight": 40
-        }
-      },
-      {
-        "type": "library",
-        "column": "left",
-        "order": 1,
-        "width": 100,
-        "height": 274,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 274,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 200,
-          "minHeight": 120
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 279,
-          "x": 0,
-          "y": 0,
-          "height": 274,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 200,
-          "minHeight": 120
-        }
-      },
-      {
-        "type": "moveTree",
-        "column": "left",
-        "order": 2,
-        "width": 100,
-        "height": 385,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 385,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 200,
-          "minHeight": 180
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 279,
-          "x": null,
-          "y": null,
-          "height": 385,
-          "padding": 0,
-          "alignH": "center",
-          "alignV": "top",
-          "minWidth": 200,
-          "minHeight": 180
-        }
-      },
-      {
-        "type": "analysisBoard",
-        "column": "middle",
-        "order": 0,
-        "width": 100,
-        "height": 652,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 652,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 260,
-          "minHeight": 260
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 603,
-          "x": null,
-          "y": null,
-          "height": 652,
-          "padding": 0,
-          "alignH": "center",
-          "alignV": "top",
-          "minWidth": 260,
-          "minHeight": 260
-        }
-      },
-      {
-        "type": "engine",
-        "column": "right",
-        "order": 0,
-        "width": 100,
-        "height": 233,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 233,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 220,
-          "minHeight": 160
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 281,
-          "x": null,
-          "y": null,
-          "height": 233,
-          "padding": 0,
-          "alignH": "center",
-          "alignV": "top",
-          "minWidth": 220,
-          "minHeight": 160
-        }
-      },
-      {
-        "type": "explorer",
-        "column": "right",
-        "order": 1,
-        "width": 100,
-        "height": 429,
-        "settings": {},
-        "collapsed": false,
-        "outer": {
-          "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": 429,
-          "padding": 0,
-          "alignH": "left",
-          "alignV": "top",
-          "minWidth": 220,
-          "minHeight": 160
-        },
-        "inner": {
-          "width": 100,
-          "widthPx": 281,
-          "x": null,
-          "y": null,
-          "height": 429,
-          "padding": 0,
-          "alignH": "center",
-          "alignV": "top",
-          "minWidth": 220,
-          "minHeight": 160
-        }
-      }
-    ],
-    "columns": [
-      {
-        "id": "left",
-        "width": 23.1,
-        "scroll": true
-      },
-      {
-        "id": "middle",
-        "width": 53.6,
-        "scroll": true
-      },
-      {
-        "id": "right",
-        "width": 23.3,
-        "scroll": true
-      }
-    ],
-    "scroll": "independent",
-    "preset": "custom"
-  },
-  {
     "id": "study",
     "name": "Study",
     "kind": "analysis",
@@ -833,51 +421,51 @@
         "type": "blackPieces",
         "column": "left",
         "order": 0,
-        "width": 48.6,
-        "height": 120,
+        "width": 59.1,
+        "height": 81,
         "settings": {},
         "collapsed": false,
         "outer": {
-          "width": 48.6,
+          "width": 59.1,
           "widthPx": null,
           "x": null,
           "y": null,
-          "height": 120,
+          "height": 81,
           "padding": 0,
           "alignH": "center",
           "alignV": "center",
-          "minWidth": 160,
-          "minHeight": 120
+          "minWidth": 300,
+          "minHeight": 40
         },
         "inner": {
           "width": 100,
-          "widthPx": null,
+          "widthPx": 485,
           "x": null,
           "y": null,
-          "height": null,
+          "height": 81,
           "padding": 0,
-          "alignH": "left",
+          "alignH": "center",
           "alignV": "top",
-          "minWidth": 160,
-          "minHeight": 120
+          "minWidth": 300,
+          "minHeight": 40
         }
       },
       {
         "type": "editorBoard",
         "column": "left",
         "order": 1,
-        "width": 63.4,
-        "height": 520,
+        "width": 64,
+        "height": 502,
         "settings": {
           "swapPieceBoxes": true
         },
         "collapsed": false,
         "outer": {
-          "width": 63.4,
+          "width": 64,
           "widthPx": null,
           "x": null,
           "y": null,
-          "height": 520,
+          "height": 502,
           "padding": 0,
           "alignH": "center",
           "alignV": "center",
@@ -886,12 +474,12 @@
         },
         "inner": {
           "width": 100,
-          "widthPx": null,
+          "widthPx": 519,
           "x": null,
           "y": null,
-          "height": null,
+          "height": 502,
           "padding": 0,
-          "alignH": "left",
+          "alignH": "center",
           "alignV": "top",
           "minWidth": 260,
           "minHeight": 300
@@ -901,33 +489,33 @@
         "type": "whitePieces",
         "column": "left",
         "order": 2,
-        "width": 46.4,
-        "height": 120,
+        "width": 59.3,
+        "height": 85,
         "settings": {},
         "collapsed": false,
         "outer": {
-          "width": 46.4,
+          "width": 59.3,
           "widthPx": null,
           "x": null,
           "y": null,
-          "height": 120,
+          "height": 85,
           "padding": 0,
           "alignH": "center",
           "alignV": "center",
-          "minWidth": 160,
-          "minHeight": 120
+          "minWidth": 300,
+          "minHeight": 40
         },
         "inner": {
           "width": 100,
-          "widthPx": null,
+          "widthPx": 487,
           "x": null,
           "y": null,
           "height": null,
           "padding": 0,
-          "alignH": "left",
+          "alignH": "center",
           "alignV": "top",
-          "minWidth": 160,
-          "minHeight": 120
+          "minWidth": 300,
+          "minHeight": 40
         }
       },
       {
@@ -935,7 +523,7 @@
         "column": "middle",
         "order": 0,
         "width": 100,
-        "height": 127,
+        "height": 135,
         "settings": {},
         "collapsed": false,
         "outer": {
@@ -943,7 +531,7 @@
           "widthPx": null,
           "x": null,
           "y": null,
-          "height": 127,
+          "height": 135,
           "padding": 0,
           "alignH": "left",
           "alignV": "top",
@@ -952,10 +540,10 @@
         },
         "inner": {
           "width": 100,
-          "widthPx": null,
-          "x": null,
-          "y": null,
-          "height": null,
+          "widthPx": 396,
+          "x": 0,
+          "y": 0,
+          "height": 132,
           "padding": 0,
           "alignH": "left",
           "alignV": "top",
@@ -968,7 +556,7 @@
         "column": "middle",
         "order": 1,
         "width": 100,
-        "height": 297,
+        "height": 296,
         "settings": {},
         "collapsed": false,
         "outer": {
@@ -976,7 +564,7 @@
           "widthPx": null,
           "x": null,
           "y": null,
-          "height": 297,
+          "height": 296,
           "padding": 0,
           "alignH": "left",
           "alignV": "top",
@@ -985,10 +573,10 @@
         },
         "inner": {
           "width": 100,
-          "widthPx": null,
+          "widthPx": 339,
           "x": null,
           "y": null,
-          "height": null,
+          "height": 269,
           "padding": 0,
           "alignH": "left",
           "alignV": "top",
@@ -1018,10 +606,10 @@
         },
         "inner": {
           "width": 100,
-          "widthPx": null,
+          "widthPx": 339,
           "x": null,
           "y": null,
-          "height": null,
+          "height": 160,
           "padding": 0,
           "alignH": "left",
           "alignV": "top",
@@ -1033,12 +621,12 @@
     "columns": [
       {
         "id": "left",
-        "width": 72.4,
+        "width": 67.9,
         "scroll": true
       },
       {
         "id": "middle",
-        "width": 27.6,
+        "width": 32.1,
         "scroll": true
       }
     ],

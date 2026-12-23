@@ -383,14 +383,13 @@ test('Analysis settings lists pages and delegates management actions', () => {
   const rows = [...root.querySelectorAll<HTMLElement>('.analysis-template')];
   assert.deepEqual(
     rows.map(row => row.dataset.templateId),
-    ['analysis', 'analysis-1', 'preparation', 'study', 'editor'],
+    ['analysis', 'study', 'editor'],
   );
   assert.ok(rows[0]!.classList.contains('is-default'));
   assert.ok(rows[0]!.classList.contains('is-current'));
   assert.match(rows[0]!.textContent ?? '', /Default/);
   assert.match(rows[0]!.textContent ?? '', /Permanent/);
-  assert.match(rows[2]!.textContent ?? '', /Preparation/);
-  assert.match(rows[4]!.textContent ?? '', /Board editor/);
+  assert.match(rows[2]!.textContent ?? '', /Board editor/);
 
   const rowAt = (index: number): HTMLElement =>
     root.querySelectorAll<HTMLElement>('.analysis-template')[index]!;
@@ -408,7 +407,7 @@ test('Analysis settings lists pages and delegates management actions', () => {
     'create:editor',
     'edit:analysis',
     'rename:analysis',
-    'remove:analysis-1',
+    'remove:study',
   ]);
 
   // The returned updater repaints from the current provider state.

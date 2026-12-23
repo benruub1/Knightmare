@@ -30,6 +30,13 @@ export interface LayoutComponent {
    * Without it the first element child is used.
    */
   contentRoot?: string;
+  /** The Content Area height follows its rendered content by default. A
+   *  vertical Content Area resize opts into a fixed height, which is stored
+   *  and clamped like the board's. */
+  autoHeight?: boolean;
+  /** Clear styles written by onResize before the manager measures or
+   *  re-applies this component. */
+  resetSize?: (element: HTMLElement) => void;
   onActivate?: () => void;
   onDeactivate?: () => void;
   applySettings?: (settings: Record<string, boolean>) => void;
@@ -341,6 +348,11 @@ export class LayoutManager {
       : false;
   }
 
+  private autoHeight(type: ComponentType): boolean {
+    const component = this.components.get(type);
+    return component?.autoHeight ?? COMPONENT_DEFS[type].autoHeight === true;
+  }
+
   private contentRoot(element: HTMLElement, type: ComponentType): HTMLElement {
     const selector = this.components.get(type)?.contentRoot;
     const selected = selector ? element.querySelector<HTMLElement>(selector) : null;
@@ -426,16 +438,55 @@ export class LayoutManager {
     inner.style.flex = '0 0 auto';
   }
 
+  /** Height the rendered component naturally needs at its current width. */
+  private naturalContentHeight(element: HTMLElement, type: ComponentType): number {
+    const root = this.contentRoot(element, type);
+    return Math.max(root.getBoundingClientRect().height || 0, root.scrollHeight || 0);
+  }
+
+  /** True while an auto-height Content Area should stay fitted to its live
+   *  content. Dragging its bottom/top inner border opts into a fixed height. */
+  private autoHeightContent(element: HTMLElement, type: ComponentType): boolean {
+    if (!this.autoHeight(type)) return false;
+    const inner = element.querySelector<HTMLElement>(':scope > .layout-item__inner');
+    return inner?.dataset.heightAuto !== 'false';
+  }
+
+  /** Keep an auto-height Content Area content-fitted while unconstrained, but
+   *  let the container's height border clip/resize it when it gets shorter. */
+  private fitAutoHeight(element: HTMLElement, inner: HTMLElement, item: LayoutItem): void {
+    if (!this.autoHeightContent(element, item.type)) return;
+    // Measure the natural UI at the Content Area's current width before
+    // clipping it to a shorter container.
+    this.components.get(item.type)?.resetSize?.(element);
+    inner.style.height = 'auto';
+    const outerHeight = element.getBoundingClientRect().height;
+    if (!(outerHeight > 0)) return;
+    const natural = this.naturalContentHeight(element, item.type);
+    if (!(natural > 0)) return;
+    const available = this.availableContentSize(element, item);
+    if (natural > available.height + 0.5) {
+      inner.style.height = `${Math.max(1, Math.floor(available.height))}px`;
+    }
+  }
+
   private clampContent(element: HTMLElement, inner: HTMLElement, item: LayoutItem): void {
     const available = this.availableContentSize(element, item);
     const rect = inner.getBoundingClientRect();
     let width = rect.width || LayoutManager.stylePixels(inner.style.width, available.width);
-    let height = rect.height || LayoutManager.stylePixels(inner.style.height, available.height);
     if (Number.isFinite(width) && width > available.width) {
       width = Math.floor(available.width);
       inner.style.width = `${width}px`;
     }
-    if (Number.isFinite(height) && height > available.height) {
+    let height = rect.height || LayoutManager.stylePixels(inner.style.height, available.height);
+    if (this.autoHeightContent(element, item.type)) {
+      // Content-fitted heights stay auto while they fit, then clamp to the
+      // container's height border just like a fixed Content Area. The UI can
+      // fit inside the wider or taller leftover side of the area.
+      this.fitAutoHeight(element, inner, item);
+      const natural = this.naturalContentHeight(element, item.type);
+      if (natural > 0) height = Math.min(natural, available.height);
+    } else if (Number.isFinite(height) && height > available.height) {
       height = Math.floor(available.height);
       inner.style.height = `${height}px`;
     }
@@ -462,8 +513,12 @@ export class LayoutManager {
       (styleWidth.endsWith('%')
         ? (Number.parseFloat(styleWidth) / 100) * available.width
         : Number.parseFloat(styleWidth));
-    const height = inner.getBoundingClientRect().height ||
+    let height = inner.getBoundingClientRect().height ||
       (styleHeight.endsWith('px') ? Number.parseFloat(styleHeight) : 0);
+    if (!(height > 0) && this.autoHeight(item.type)) {
+      const natural = this.naturalContentHeight(element, item.type);
+      if (natural > 0) height = Math.min(natural, available.height);
+    }
     const tolerance = 2;
     element.classList.toggle(
       'layout-item--content-full-w',
@@ -478,8 +533,14 @@ export class LayoutManager {
   private applyInner(element: HTMLElement, item: LayoutItem): void {
     const inner = element.querySelector<HTMLElement>(':scope > .layout-item__inner');
     if (!inner) return;
+    this.components.get(item.type)?.resetSize?.(element);
+    const autoHeight = this.autoHeight(item.type);
+    const fixedAutoHeight = autoHeight && item.inner.height !== null;
     inner.style.minWidth = `${item.inner.minWidth}px`;
-    inner.style.minHeight = `${item.inner.minHeight}px`;
+    // A content-fitted Content Area must not inherit the box's minimum height:
+    // that is what would leave empty space above and below the piece row.
+    inner.style.minHeight = autoHeight ? '0' : `${item.inner.minHeight}px`;
+    inner.dataset.heightAuto = autoHeight && !fixedAutoHeight ? 'true' : 'false';
     inner.dataset.alignH = item.inner.alignH;
     inner.dataset.alignV = item.inner.alignV;
     const auto = LayoutManager.autoContent(item);
@@ -506,12 +567,18 @@ export class LayoutManager {
       inner.style.height = 'auto';
       inner.style.flex = '0 0 auto';
       this.sizeAutoContent(element, inner, item);
+      if (autoHeight) this.fitAutoHeight(element, inner, item);
     } else {
       inner.style.width =
         item.inner.widthPx !== null && item.inner.widthPx !== undefined
           ? `${item.inner.widthPx}px`
           : `${item.inner.width}%`;
-      inner.style.height = item.inner.height === null ? 'auto' : `${item.inner.height}px`;
+      inner.style.height =
+        autoHeight && !fixedAutoHeight
+          ? 'auto'
+          : item.inner.height === null
+            ? 'auto'
+            : `${item.inner.height}px`;
       inner.style.flex = '0 0 auto';
       this.clampContent(element, inner, item);
       if (free) {
@@ -773,15 +840,19 @@ export class LayoutManager {
         if (resizeX) {
           inner.style.width = `${Math.floor(Math.min(preferredWidth, available.width))}px`;
         }
-        if (resizeY) {
+        const autoHeight = this.autoHeight(type);
+        const fixedAutoHeight = autoHeight && inner.dataset.heightAuto === 'false';
+        if (resizeY && (!autoHeight || fixedAutoHeight)) {
           inner.style.height = `${Math.floor(Math.min(preferredHeight, available.height))}px`;
         }
+        if (autoHeight && !fixedAutoHeight) inner.style.height = 'auto';
       }
       inner.style.flex = '0 0 auto';
       element.classList.add('layout-item--content-fixed');
       element.classList.remove('layout-item--content-auto');
       this.clampContent(element, inner, item);
       this.updateContentAvailability(element, inner, item);
+      this.components.get(type)?.onResize?.(element, item);
     };
 
     const move = (moveEvent: PointerEvent): void => {
@@ -857,6 +928,8 @@ export class LayoutManager {
     ) {
       return;
     }
+    const autoHeight = this.autoHeight(type);
+    let fixedAutoHeight = autoHeight && inner.dataset.heightAuto === 'false';
     const rect = inner.getBoundingClientRect();
     const startX = event.clientX;
     const startY = event.clientY;
@@ -875,15 +948,25 @@ export class LayoutManager {
       let height = startHeight + (resizeY ? (growY ? 1 : -1) * (moveEvent.clientY - startY) : 0);
       if (!resizeX) width = startWidth;
       if (!resizeY) height = startHeight;
-      width = clamp(width, 40, available.width);
+      const minWidth = Math.min(available.width, Math.max(40, item.inner.minWidth));
+      width = clamp(width, minWidth, available.width);
       height = clamp(height, 40, available.height);
       inner.style.width = `${Math.floor(width)}px`;
-      inner.style.height = `${Math.floor(height)}px`;
+      if (autoHeight) {
+        // Width-only resizes keep a content-fitted height. Touching a vertical
+        // handle opts into a fixed Content Area height, just like the board.
+        if (resizeY) fixedAutoHeight = true;
+        inner.dataset.heightAuto = fixedAutoHeight ? 'false' : 'true';
+        inner.style.height = fixedAutoHeight ? `${Math.floor(height)}px` : 'auto';
+      } else {
+        inner.style.height = `${Math.floor(height)}px`;
+      }
       inner.style.flex = '0 0 auto';
       outer.classList.add('layout-item--content-fixed');
       outer.classList.remove('layout-item--content-auto');
       this.clampContent(outer, inner, item);
       this.updateContentAvailability(outer, inner, item);
+      this.components.get(type)?.onResize?.(outer, item);
     };
     const up = (): void => {
       window.removeEventListener('pointermove', move);
@@ -950,11 +1033,13 @@ export class LayoutManager {
       inner.style.marginTop = '';
       inner.style.marginBottom = '';
     };
+    const autoHeight = this.autoHeight(type);
+    const fixedAutoHeight = autoHeight && inner.dataset.heightAuto === 'false';
     const begin = (): void => {
       started = true;
       // Freeze the measured Content Area size; moving must never resize it.
       inner.style.width = `${width}px`;
-      inner.style.height = `${height}px`;
+      inner.style.height = autoHeight && !fixedAutoHeight ? 'auto' : `${height}px`;
       inner.style.flex = '0 0 auto';
       // The Content Area becomes absolutely positioned while it is free. Freeze
       // a content-driven container so it cannot collapse around it.
@@ -1304,6 +1389,9 @@ export class LayoutManager {
           minWidth: old?.outer.minWidth ?? def.minWidth,
           minHeight: old?.outer.minHeight ?? def.minHeight,
         };
+        const autoHeight = this.autoHeight(type);
+        const heightAuto =
+          autoHeight && innerEl?.dataset.heightAuto !== 'false';
         const inner = {
           ...(old?.inner ?? {
             width: 100,
@@ -1327,7 +1415,7 @@ export class LayoutManager {
               ? Math.max(1, Math.round(innerWidthPx))
               : null,
           height:
-            innerHeight !== null && Number.isFinite(innerHeight)
+            !heightAuto && innerHeight !== null && Number.isFinite(innerHeight)
               ? Math.max(20, Math.round(innerHeight))
               : null,
           x: innerX,

@@ -87,14 +87,12 @@ const withBase = (page: Partial<AnalysisPage> & Pick<AnalysisPage, 'id' | 'kind'
   ...page,
 });
 
-test('default pages: the captured Analysis/Preparation, Analysis, Preparation, Study and Board editor', () => {
+test('default pages: the captured Analysis/Preparation, Study and Board editor', () => {
   const state = createDefaultPages();
   assert.deepEqual(
     state.pages.map(page => [page.id, page.name, page.kind, page.permanent]),
     [
       [DEFAULT_ANALYSIS_PAGE_ID, 'Analysis/Preparation', 'analysis', true],
-      [DEFAULT_SECOND_ANALYSIS_PAGE_ID, 'Analysis', 'analysis', false],
-      [DEFAULT_PREPARATION_PAGE_ID, 'Preparation', 'analysis', false],
       [DEFAULT_STUDY_PAGE_ID, 'Study', 'analysis', false],
       [DEFAULT_EDITOR_PAGE_ID, 'Board editor', 'editor', false],
     ],
@@ -127,50 +125,42 @@ test('the captured default pages keep their columns and component order', () => 
     ],
   );
 
-  const second = state.pages.find(page => page.id === DEFAULT_SECOND_ANALYSIS_PAGE_ID)!;
+  const study = state.pages.find(page => page.id === DEFAULT_STUDY_PAGE_ID)!;
   assert.deepEqual(
-    second.columns.map(column => [column.id, column.width]),
+    study.columns.map(column => [column.id, column.width]),
     [
-      ['left', 70.7],
-      ['middle', 29.3],
+      ['left', 57.5],
+      ['middle', 42.5],
     ],
   );
   assert.deepEqual(
-    second.layout.map(entry => [entry.column, entry.type]),
+    study.layout.map(entry => [entry.column, entry.type]),
     [
+      ['left', 'arrowLayers'],
       ['left', 'analysisBoard'],
-      ['left', 'gameAnalysis'],
-      ['middle', 'arrowLayers'],
       ['middle', 'engine'],
       ['middle', 'moveTree'],
     ],
   );
 
-  const preparation = state.pages.find(page => page.id === DEFAULT_PREPARATION_PAGE_ID)!;
-  assert.deepEqual(
-    preparation.columns.map(column => [column.id, column.width]),
-    [
-      ['left', 23.1],
-      ['middle', 53.6],
-      ['right', 23.3],
-    ],
-  );
-  assert.deepEqual(
-    preparation.layout.map(entry => [entry.column, entry.type]),
-    [
-      ['left', 'arrowLayers'],
-      ['left', 'library'],
-      ['left', 'moveTree'],
-      ['middle', 'analysisBoard'],
-      ['right', 'engine'],
-      ['right', 'explorer'],
-    ],
-  );
-
   const editor = state.pages.find(page => page.id === DEFAULT_EDITOR_PAGE_ID)!;
   assert.deepEqual(
-    editor.layout.map(entry => entry.type),
-    ['blackPieces', 'editorBoard', 'whitePieces', 'editorOptions', 'positionInfo', 'fenIO'],
+    editor.columns.map(column => [column.id, column.width]),
+    [
+      ['left', 67.9],
+      ['middle', 32.1],
+    ],
+  );
+  assert.deepEqual(
+    editor.layout.map(entry => [entry.column, entry.type]),
+    [
+      ['left', 'blackPieces'],
+      ['left', 'editorBoard'],
+      ['left', 'whitePieces'],
+      ['middle', 'editorOptions'],
+      ['middle', 'positionInfo'],
+      ['middle', 'fenIO'],
+    ],
   );
   assert.equal(
     editor.layout.find(entry => entry.type === 'editorBoard')!.settings.swapPieceBoxes,
@@ -310,6 +300,31 @@ test('component compatibility is centralized', () => {
   assert.match(componentAvailability(bare, 'whitePieces').reason ?? '', /board editor/i);
 });
 
+test('piece selector boxes use the compact auto-height floor and migrate old minimums', () => {
+  const editor = createPage('editor', 'Editor');
+  for (const type of ['whitePieces', 'blackPieces'] as const) {
+    const item = editor.layout.find(entry => entry.type === type)!;
+    assert.equal(item.outer.height, null, 'new piece selectors let the container follow content');
+    assert.equal(item.outer.minHeight, 40);
+    assert.equal(item.inner.minHeight, 40);
+  }
+
+  const stored = createPage('editor', 'Stored editor');
+  for (const type of ['whitePieces', 'blackPieces'] as const) {
+    const item = stored.layout.find(entry => entry.type === type)!;
+    item.outer.height = 120;
+    item.height = 120;
+    item.outer.minHeight = 120;
+    item.inner.minHeight = 120;
+  }
+  const cleaned = sanitizePage(stored);
+  for (const type of ['whitePieces', 'blackPieces'] as const) {
+    const item = cleaned.layout.find(entry => entry.type === type)!;
+    assert.equal(item.outer.minHeight, 40, 'old 120px floors no longer block shrinking');
+    assert.equal(item.inner.minHeight, 40);
+  }
+});
+
 test('removing the board editor also removes its piece selectors', () => {
   const editor = createPage('editor', 'Editor');
   const next = removeComponentFromPage(editor, 'editorBoard');
@@ -382,13 +397,7 @@ test('sanitizePages repairs the permanent page and migrates old data', () => {
   assert.equal(state.version, 6);
   assert.deepEqual(
     state.pages.map(page => page.id),
-    [
-      DEFAULT_ANALYSIS_PAGE_ID,
-      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
-      DEFAULT_PREPARATION_PAGE_ID,
-      'one',
-      'two',
-    ],
+    [DEFAULT_ANALYSIS_PAGE_ID, 'one', 'two'],
   );
   assert.equal(state.defaultPageId, DEFAULT_ANALYSIS_PAGE_ID);
   assert.equal(state.pages[0]!.permanent, true);
@@ -604,7 +613,7 @@ test('current-version data is left alone even without the arrow selector', () =>
   assert.ok(!state.pages[0]!.layout.some(entry => entry.type === 'arrowLayers'));
 });
 
-test('older saves gain the captured Analysis (1) and Preparation once', () => {
+test('older saves keep their own pages; removed templates are not re-added', () => {
   const store = memoryStore();
   const legacy = {
     version: 4,
@@ -636,36 +645,25 @@ test('older saves gain the captured Analysis (1) and Preparation once', () => {
   assert.equal(migrated.version, 6);
   assert.deepEqual(
     migrated.pages.map(page => page.id),
-    [
-      DEFAULT_ANALYSIS_PAGE_ID,
-      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
-      DEFAULT_PREPARATION_PAGE_ID,
-      DEFAULT_STUDY_PAGE_ID,
-      DEFAULT_EDITOR_PAGE_ID,
-    ],
-    'the new templates slot in after the permanent page',
+    [DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_STUDY_PAGE_ID, DEFAULT_EDITOR_PAGE_ID],
+    'the stock set is exactly the current templates',
   );
-  // The existing pages keep their own layouts; only the new templates are added.
-  assert.equal(migrated.pages[3]!.layout.length, 1);
-  assert.equal(
-    migrated.pages[1]!.layout.some(entry => entry.type === 'analysisBoard'),
-    true,
-  );
+  // A pre-v5 save keeps its own arrangements; nothing is re-added.
+  assert.equal(migrated.pages[1]!.layout.length, 1);
+  assert.equal(migrated.pages[2]!.layout.length, 1);
 
-  // The current version is now persisted, so deleting a template stays
-  // deleted instead of being re-added on the next load.
+  // Deleting a template stays deleted on the next load.
   savePages(store, migrated);
   const without = loadPages(store);
-  assert.equal(removePage(without, DEFAULT_SECOND_ANALYSIS_PAGE_ID), true);
-  assert.equal(removePage(without, DEFAULT_PREPARATION_PAGE_ID), true);
+  assert.equal(removePage(without, DEFAULT_STUDY_PAGE_ID), true);
   savePages(store, without);
   assert.deepEqual(
     loadPages(store).pages.map(page => page.id),
-    [DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_STUDY_PAGE_ID, DEFAULT_EDITOR_PAGE_ID],
+    [DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_EDITOR_PAGE_ID],
   );
 });
 
-test('version-5 stock pages are refreshed to the corrected arrangements', () => {
+test('version-5 stock pages are refreshed to the current arrangements', () => {
   const legacy = {
     version: 5,
     defaultPageId: DEFAULT_ANALYSIS_PAGE_ID,
@@ -681,11 +679,6 @@ test('version-5 stock pages are refreshed to the corrected arrangements', () => 
         id: DEFAULT_SECOND_ANALYSIS_PAGE_ID,
         name: 'Analysis (1)',
         kind: 'analysis',
-        columns: [
-          { id: 'left', width: 22, scroll: true },
-          { id: 'middle', width: 56, scroll: true },
-          { id: 'right', width: 22, scroll: true },
-        ],
         layout: [layoutItem('analysisBoard', 'middle', 0)],
       }),
       withBase({
@@ -706,39 +699,27 @@ test('version-5 stock pages are refreshed to the corrected arrangements', () => 
         kind: 'analysis',
         layout: [layoutItem('analysisBoard', 'middle', 0)],
       }),
-      withBase({
-        id: DEFAULT_EDITOR_PAGE_ID,
-        name: 'Board editor',
-        kind: 'editor',
-        layout: [layoutItem('editorBoard', 'middle', 0)],
-      }),
     ],
   };
 
   const state = sanitizePages(legacy as unknown as PagesState);
   assert.equal(state.version, 6);
   const byId = (id: string) => state.pages.find(page => page.id === id)!;
-  assert.equal(byId(DEFAULT_ANALYSIS_PAGE_ID).name, 'Analysis/Preparation');
+  // Current stock pages are refreshed to the new arrangements.
   assert.deepEqual(
-    byId(DEFAULT_SECOND_ANALYSIS_PAGE_ID).columns.map(column => column.id),
-    ['left', 'middle'],
-  );
-  assert.deepEqual(
-    byId(DEFAULT_PREPARATION_PAGE_ID).columns.map(column => column.id),
+    byId(DEFAULT_ANALYSIS_PAGE_ID).columns.map(column => column.id),
     ['left', 'middle', 'right'],
   );
+  assert.equal(byId(DEFAULT_ANALYSIS_PAGE_ID).layout.length, 7);
   assert.deepEqual(
     byId(DEFAULT_STUDY_PAGE_ID).columns.map(column => column.id),
     ['left', 'middle'],
   );
-  // Pages outside the stock set keep whatever the user had arranged.
+  assert.equal(byId(DEFAULT_STUDY_PAGE_ID).layout.length, 4);
+  // Pages no longer part of the stock set are kept exactly as the user has them.
+  assert.equal(byId(DEFAULT_SECOND_ANALYSIS_PAGE_ID).layout.length, 1);
+  assert.equal(byId(DEFAULT_PREPARATION_PAGE_ID).layout.length, 1);
   assert.equal(byId('custom').layout.length, 1);
-  assert.equal(byId('custom').name, 'My page');
-
-  // A stock page deleted before the update is not resurrected by it.
-  const deleted = legacy.pages.filter(page => page.id !== DEFAULT_PREPARATION_PAGE_ID);
-  const next = sanitizePages({ ...legacy, pages: deleted } as unknown as PagesState);
-  assert.equal(next.pages.some(page => page.id === DEFAULT_PREPARATION_PAGE_ID), false);
 });
 
 test('only the permanent analysis page is protected from deletion', () => {
@@ -776,13 +757,7 @@ test('movePage reorders pages and clamps at the edges', () => {
   assert.equal(movePage(state, DEFAULT_EDITOR_PAGE_ID, -1), true);
   assert.deepEqual(
     state.pages.map(page => page.id),
-    [
-      DEFAULT_ANALYSIS_PAGE_ID,
-      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
-      DEFAULT_PREPARATION_PAGE_ID,
-      DEFAULT_EDITOR_PAGE_ID,
-      DEFAULT_STUDY_PAGE_ID,
-    ],
+    [DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_EDITOR_PAGE_ID, DEFAULT_STUDY_PAGE_ID],
   );
   assert.equal(movePage(state, DEFAULT_ANALYSIS_PAGE_ID, -1), false);
   assert.equal(movePage(state, DEFAULT_STUDY_PAGE_ID, 5), false);
@@ -793,24 +768,12 @@ test('movePageTo reorders pages to an absolute index', () => {
   assert.equal(movePageTo(state, DEFAULT_EDITOR_PAGE_ID, 0), true);
   assert.deepEqual(
     state.pages.map(page => page.id),
-    [
-      DEFAULT_EDITOR_PAGE_ID,
-      DEFAULT_ANALYSIS_PAGE_ID,
-      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
-      DEFAULT_PREPARATION_PAGE_ID,
-      DEFAULT_STUDY_PAGE_ID,
-    ],
+    [DEFAULT_EDITOR_PAGE_ID, DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_STUDY_PAGE_ID],
   );
   assert.equal(movePageTo(state, DEFAULT_EDITOR_PAGE_ID, 99), true, 'out-of-range clamps to the end');
   assert.deepEqual(
     state.pages.map(page => page.id),
-    [
-      DEFAULT_ANALYSIS_PAGE_ID,
-      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
-      DEFAULT_PREPARATION_PAGE_ID,
-      DEFAULT_STUDY_PAGE_ID,
-      DEFAULT_EDITOR_PAGE_ID,
-    ],
+    [DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_STUDY_PAGE_ID, DEFAULT_EDITOR_PAGE_ID],
   );
   assert.equal(movePageTo(state, 'missing', 0), false);
 });
@@ -823,13 +786,7 @@ test('reorderTemplate persists the new page order', () => {
   assert.equal(controller.reorderTemplate(DEFAULT_EDITOR_PAGE_ID, 0), true);
   assert.deepEqual(
     loadPages(store).pages.map(page => page.id),
-    [
-      DEFAULT_EDITOR_PAGE_ID,
-      DEFAULT_ANALYSIS_PAGE_ID,
-      DEFAULT_SECOND_ANALYSIS_PAGE_ID,
-      DEFAULT_PREPARATION_PAGE_ID,
-      DEFAULT_STUDY_PAGE_ID,
-    ],
+    [DEFAULT_EDITOR_PAGE_ID, DEFAULT_ANALYSIS_PAGE_ID, DEFAULT_STUDY_PAGE_ID],
   );
 });
 

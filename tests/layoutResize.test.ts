@@ -10,6 +10,7 @@ import { JSDOM } from 'jsdom';
 
 import { LayoutManager } from '../src/layout/layoutManager';
 import {
+  COMPONENT_DEFS,
   createPage,
   type AnalysisPage,
   type LayoutItem,
@@ -98,6 +99,8 @@ const harness = (
       width: (options.outerWidth / columnWidth) * 100,
       height: options.outerHeight,
       padding: 0,
+      minWidth: COMPONENT_DEFS[type].minWidth,
+      minHeight: COMPONENT_DEFS[type].minHeight,
     },
     inner: {
       ...page.layout[0]!.inner,
@@ -371,6 +374,87 @@ test('editor templates size the Content Area without moving the live child', () 
     'resize handles stay outside the clipped viewport',
   );
   assert.equal(ui.style.minHeight, '', 'the template does not stretch the rendered child');
+});
+
+test('auto-height piece selectors can shrink the container to their content area', () => {
+  const h = harness('whitePieces', {
+    outerWidth: 300,
+    outerHeight: 120,
+    innerWidth: 300,
+    innerHeight: 75,
+    auto: true,
+  });
+  h.manager.setPage(h.page);
+  assert.equal(h.inner.style.height, 'auto', 'the Content Area stays content-fitted');
+  assert.equal(h.inner.style.minHeight, '0px', 'the Content Area does not inherit a minimum height');
+  assert.equal(h.component.style.minHeight, '40px', 'the old 120px container floor is gone');
+
+  pointer(outerHandle(h.component, 's'), 'pointerdown', 150, 120);
+  pointer(dom.window, 'pointermove', 150, 75);
+  pointer(dom.window, 'pointerup', 150, 75);
+
+  assert.equal(h.component.style.height, '75px', 'the container shrinks to the Content Area');
+  assert.equal(h.inner.style.height, 'auto');
+  const item = h.manager.page!.layout[0]!;
+  assert.equal(item.outer.height, 75);
+  assert.equal(item.inner.height, null, 'the Content Area stays content-fitted');
+});
+
+test('auto-height piece selectors resize their Content Area when the container gets shorter', () => {
+  const h = harness('whitePieces', {
+    outerWidth: 300,
+    outerHeight: 120,
+    innerWidth: 300,
+    innerHeight: 75,
+    auto: true,
+  });
+  h.manager.setPage(h.page);
+
+  pointer(outerHandle(h.component, 's'), 'pointerdown', 150, 120);
+  pointer(dom.window, 'pointermove', 150, 50);
+  assert.equal(h.component.style.height, '50px', 'the container border moved inside the content');
+  assert.equal(h.inner.style.height, '50px', 'the Content Area shrinks with the container height');
+  pointer(dom.window, 'pointermove', 150, 120);
+  assert.equal(h.inner.style.height, 'auto', 'expanding again restores the content-fitted height');
+  pointer(dom.window, 'pointermove', 150, 50);
+  pointer(dom.window, 'pointerup', 150, 50);
+
+  const item = h.manager.page!.layout[0]!;
+  assert.equal(item.outer.height, 50);
+  assert.equal(item.inner.height, null, 'auto-height content is still not stored as fixed');
+
+  // Reopening the same layout clamps the content area to the persisted
+  // shorter container instead of overflowing past its border.
+  h.manager.setPage(h.manager.page!);
+  assert.equal(h.inner.style.height, '50px');
+});
+
+test('piece selector Content Areas can be taller than their UI and resize vertically like a board', () => {
+  const h = harness('whitePieces', {
+    outerWidth: 600,
+    outerHeight: 240,
+    innerWidth: 300,
+    innerHeight: 100,
+  });
+  h.manager.setPage(h.page);
+  assert.equal(h.inner.style.height, '100px', 'a fixed Content Area keeps its height');
+  assert.equal(h.inner.dataset.heightAuto, 'false');
+
+  pointer(innerHandle(h.component, 's'), 'pointerdown', 300, 100);
+  pointer(dom.window, 'pointermove', 300, 180);
+  assert.equal(h.inner.style.height, '180px', 'the bottom Content Area border resizes height');
+  pointer(dom.window, 'pointermove', 300, 400);
+  assert.equal(h.inner.style.height, '240px', 'growth is capped by the container height');
+  pointer(dom.window, 'pointerup', 300, 400);
+  assert.equal(h.manager.page!.layout[0]!.inner.height, 240);
+
+  pointer(outerHandle(h.component, 's'), 'pointerdown', 300, 240);
+  pointer(dom.window, 'pointermove', 300, 120);
+  assert.equal(h.inner.style.height, '120px', 'the shorter container height shrinks the Content Area');
+  pointer(dom.window, 'pointerup', 300, 120);
+  const item = h.manager.page!.layout[0]!;
+  assert.equal(item.outer.height, 120);
+  assert.equal(item.inner.height, 120, 'the constrained Content Area height is persisted');
 });
 
 test('editor templates cap tall panels but leave the engine footprint alone', () => {

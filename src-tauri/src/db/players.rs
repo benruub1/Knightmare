@@ -477,7 +477,7 @@ pub fn merge_players(
         return Err("cannot merge a player into itself".into());
     }
     let source = get(conn, source_id)?;
-    get(conn, target_id)?;
+    let target = get(conn, target_id)?;
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("cannot start player merge: {e}"))?;
@@ -492,6 +492,16 @@ pub fn merge_players(
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?
     };
+    // The merged games must read as the surviving player: the recorded
+    // participant name of the moved sides follows the target's canonical
+    // name (the raw PGN text keeps the historical name). The legacy mirror
+    // is re-synced below from these rows.
+    tx.execute(
+        "UPDATE game_participants SET original_name = ?2, modified_at = ?3
+          WHERE player_id = ?1",
+        params![source_id, target.name, now],
+    )
+    .map_err(|e| e.to_string())?;
     let participants = tx
         .execute(
             "UPDATE game_participants SET player_id = ?2, modified_at = ?3
@@ -1058,6 +1068,19 @@ mod tests {
             .query_row("SELECT white_id FROM games WHERE id = 'g1'", [], |row| row.get(0))
             .unwrap();
         assert_eq!(legacy.as_deref(), Some(target.id.as_str()), "legacy mirror follows");
+        // The game information follows the surviving player's name.
+        let (participant_name, mirror_name, pgn): (String, Option<String>, String) = conn
+            .query_row(
+                "SELECT gp.original_name, g.white_name, g.pgn
+                   FROM game_participants gp JOIN games g ON g.id = gp.game_id
+                  WHERE gp.game_id = 'g1' AND gp.color = 'white'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(participant_name, target.name);
+        assert_eq!(mirror_name.as_deref(), Some(target.name.as_str()));
+        assert_eq!(pgn, "1. e4 *", "the raw PGN text is never rewritten");
         let owners: Vec<String> = {
             let mut stmt = conn
                 .prepare("SELECT player_id FROM online_accounts")

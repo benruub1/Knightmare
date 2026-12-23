@@ -410,6 +410,7 @@ export interface GameQuery {
   timeCategory?: string | null;
   columnFilters?: ColumnFilter[] | null;
   advanced?: AdvancedFilterGroup | null;
+  matchNone?: boolean | null;
   sort?: 'date' | 'white' | 'black' | 'result' | 'ply';
   direction?: 'asc' | 'desc';
   limit?: number;
@@ -1346,6 +1347,7 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
           timeCategory: input.timeCategory ?? null,
           columnFilters: input.columnFilters ?? [],
           advanced: input.advanced ?? null,
+          matchNone: input.matchNone ?? null,
           sort: input.sort ?? 'date',
           direction: input.direction ?? 'desc',
           limit: input.limit ?? 50,
@@ -1387,6 +1389,7 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
           timeCategory: input.timeCategory ?? null,
           columnFilters: input.columnFilters ?? [],
           advanced: input.advanced ?? null,
+          matchNone: input.matchNone ?? null,
           sort: input.sort ?? 'date',
           direction: input.direction ?? 'desc',
           limit: 500,
@@ -1483,6 +1486,7 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
           timeCategory: input.timeCategory ?? null,
           columnFilters: input.columnFilters ?? [],
           advanced: input.advanced ?? null,
+          matchNone: input.matchNone ?? null,
           sort: input.sort ?? 'date',
           direction: input.direction ?? 'desc',
           limit: input.limit ?? null,

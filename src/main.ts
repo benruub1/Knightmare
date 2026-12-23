@@ -1486,7 +1486,6 @@ editorPage = initEditorPage({
   onError: message => {
     errorEl.textContent = message;
   },
-  storage: localStorage,
 });
 
 /**
@@ -1542,6 +1541,59 @@ const fitBoard = (element: HTMLElement, item: LayoutItem): void => {
       : Number.POSITIVE_INFINITY;
   const size = Math.max(120, Math.min(widthLimit, heightLimit));
   frame.style.width = `${Math.round(size)}px`;
+};
+
+/**
+ * Fit the seven-piece picker inside its Content Area without distorting the
+ * square cells. When the Content Area is short, the grid narrows to preserve
+ * the row's aspect ratio and the extra horizontal Content Area stays visible
+ * around it. When width is the limit, the Content Area height follows it.
+ */
+const resetPieceSelectorFit = (element: HTMLElement): void => {
+  const panel = element.querySelector<HTMLElement>('.editor-pieces');
+  const grid = element.querySelector<HTMLElement>('.editor-pieces__grid');
+  if (grid) grid.style.width = '';
+  if (panel) {
+    panel.style.width = '';
+    panel.style.alignSelf = '';
+  }
+};
+
+const fitPieceSelector = (element: HTMLElement, _item: LayoutItem): void => {
+  const content = element.querySelector<HTMLElement>(':scope > .layout-item__inner');
+  const panel = element.querySelector<HTMLElement>('.editor-pieces');
+  const grid = element.querySelector<HTMLElement>('.editor-pieces__grid');
+  if (!content || !panel || !grid) return;
+  resetPieceSelectorFit(element);
+  const contentRect = content.getBoundingClientRect();
+  if (contentRect.width <= 0 || contentRect.height <= 0) return;
+  const panelStyle = window.getComputedStyle(panel);
+  const gridStyle = window.getComputedStyle(grid);
+  const px = (value: string): number => {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const insetX =
+    px(panelStyle.paddingLeft) +
+    px(panelStyle.paddingRight) +
+    px(panelStyle.borderLeftWidth) +
+    px(panelStyle.borderRightWidth);
+  const insetY =
+    px(panelStyle.paddingTop) +
+    px(panelStyle.paddingBottom) +
+    px(panelStyle.borderTopWidth) +
+    px(panelStyle.borderBottomWidth);
+  const availableWidth = Math.max(0, contentRect.width - insetX);
+  const availableHeight = Math.max(0, contentRect.height - insetY);
+  if (availableWidth <= 0 || availableHeight <= 0) return;
+  const gap = px(gridStyle.columnGap) || px(gridStyle.gap);
+  // A full-width row of seven square cells is (width - 6 gaps) / 7 tall.
+  const naturalHeight = Math.max(0, (availableWidth - gap * 6) / 7);
+  if (availableHeight + 0.5 >= naturalHeight) return;
+  const fittedWidth = Math.max(0, availableHeight * 7 + gap * 6);
+  grid.style.width = `${Math.floor(fittedWidth)}px`;
+  panel.style.width = `${Math.ceil(fittedWidth + insetX)}px`;
+  panel.style.alignSelf = 'flex-start';
 };
 
 const layoutComponents = new Map<ComponentType, LayoutComponent>();
@@ -1635,7 +1687,11 @@ for (const type of [
 ] as const) {
   addLayoutComponent(type, {
     contentRoot: '.editor-panel',
+    autoHeight: type === 'whitePieces' || type === 'blackPieces',
     onActivate: () => editorPage?.refresh(),
+    ...(type === 'whitePieces' || type === 'blackPieces'
+      ? { onResize: fitPieceSelector, resetSize: resetPieceSelectorFit }
+      : {}),
   });
 }
 
@@ -2375,7 +2431,13 @@ const gamesView = initGamesView(gamesEl, {
 });
 
 const playersView = initPlayersView(playersEl, {
-  onOpenGame: gameId => void openImportedGame(gameId),
+  // Same as opening one game from the library: load it into Analysis and
+  // pin it in the explorer.
+  onOpenGame: gameId =>
+    void (async () => {
+      await openImportedGame(gameId);
+      await explorerView?.showGames([gameId]);
+    })(),
   onChange: () => {
     void playersView.refresh();
     void gamesView.refresh();

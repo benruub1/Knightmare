@@ -833,8 +833,10 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   /** The folder selection counts as a filter only when it differs from
    *  "all folders" (the default). */
   const hasLocationFilter = (): boolean => {
-    if (selectedFilterKeys.length === 0) return false;
     const leaves = flattenLeaves(tree.roots);
+    // Nothing selected is a filter too: it matches no games (distinct from
+    // all folders selected, which is no filter at all).
+    if (selectedFilterKeys.length === 0) return true;
     return !(leaves.length > 0 && leaves.every(key => selectedFilterKeys.includes(key)));
   };
 
@@ -904,6 +906,9 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       limit: PAGE_LIMIT,
       offset,
     };
+    // Empty selection: explicitly match nothing instead of falling back to
+    // "no location filter = every game".
+    query.matchNone = selectedFilterKeys.length === 0 ? true : null;
     const filter = filterForSelection(selectedFilterKeys);
     query.classifications = filter.classifications.length ? filter.classifications : null;
     query.providers = filter.providers.length ? filter.providers : null;

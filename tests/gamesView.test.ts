@@ -1285,6 +1285,28 @@ test('gamesView: the three clear buttons clear only their own scope', async () =
   h.shell.remove();
 });
 
+test('gamesView: emptying the folder filter matches no games', async () => {
+  win.localStorage.removeItem('games.folder-filter.v1');
+  const h = harness();
+  h.backend.games = [row('g1')];
+  await h.view.refresh();
+  assert.equal(lastQuery(h).matchNone, null, 'all folders is not a filter');
+  const toggle = () =>
+    h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!;
+  toggle().click();
+  // "All folders" is full by default; clicking it clears every selection.
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="hierarchy-all"]')!.click();
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-apply"]')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(lastQuery(h).matchNone, true, 'nothing selected matches nothing');
+  // Clearing filters restores all folders (no match-none).
+  h.shell.querySelector<HTMLButtonElement>('.games__browse-clear')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(lastQuery(h).matchNone, null);
+  win.localStorage.removeItem('games.folder-filter.v1');
+  h.shell.remove();
+});
+
 test('gamesView: column width editing supports drag, undo/redo, reset and save', async () => {
   win.localStorage.removeItem('games.table-columns.v1');
   win.localStorage.removeItem('games.table-sort.v1');

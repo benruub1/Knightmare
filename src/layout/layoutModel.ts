@@ -51,6 +51,10 @@ export interface ComponentDef {
   category: ComponentCategory;
   minWidth: number;
   minHeight: number;
+  /** The Content Area height follows its rendered content by default. A
+   *  vertical Content Area resize opts into a fixed height, which is stored
+   *  and clamped like the board's. */
+  autoHeight?: boolean;
   defaultWidth: number;
   defaultHeight: number | null;
   mandatory: boolean;
@@ -224,12 +228,13 @@ export const COMPONENT_DEFS: Record<ComponentType, ComponentDef> = {
     label: 'White Piece Selection',
     description: 'Choose the white piece to place on the board.',
     category: 'editor',
-    minWidth: 160,
-    minHeight: 120,
+    minWidth: 300,
+    minHeight: 40,
     defaultWidth: 100,
     defaultHeight: null,
     mandatory: false,
     resizable: true,
+    autoHeight: true,
     board: null,
     defaultColumn: 'right',
     settings: [],
@@ -239,12 +244,13 @@ export const COMPONENT_DEFS: Record<ComponentType, ComponentDef> = {
     label: 'Black Piece Selection',
     description: 'Choose the black piece to place on the board.',
     category: 'editor',
-    minWidth: 160,
-    minHeight: 120,
+    minWidth: 300,
+    minHeight: 40,
     defaultWidth: 100,
     defaultHeight: null,
     mandatory: false,
     resizable: true,
+    autoHeight: true,
     board: null,
     defaultColumn: 'right',
     settings: [],
@@ -436,13 +442,17 @@ const sanitizeBox = (
     alignH,
     alignV,
     minWidth: Math.max(
-      1,
+      def.minWidth,
       Number.isFinite(value.minWidth) ? Math.round(value.minWidth as number) : def.minWidth,
     ),
-    minHeight: Math.max(
-      1,
-      Number.isFinite(value.minHeight) ? Math.round(value.minHeight as number) : def.minHeight,
-    ),
+    minHeight: def.autoHeight
+      ? def.minHeight
+      : Math.max(
+          1,
+          Number.isFinite(value.minHeight)
+            ? Math.round(value.minHeight as number)
+            : def.minHeight,
+        ),
   };
 };
 

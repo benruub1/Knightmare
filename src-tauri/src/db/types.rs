@@ -1169,6 +1169,10 @@ pub struct GameQueryInput {
     /// Structured advanced conditions, AND-combined with everything else.
     #[serde(default)]
     pub advanced: Option<AdvancedFilterGroup>,
+    /// Set by the folder picker when nothing is selected: matches no games.
+    /// Distinct from an absent location filter, which matches every game.
+    #[serde(default)]
+    pub match_none: Option<bool>,
     pub sort: Option<String>,
     pub direction: Option<String>,
     pub limit: Option<i64>,
