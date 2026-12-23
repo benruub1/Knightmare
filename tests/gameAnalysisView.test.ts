@@ -186,6 +186,7 @@ test('graph hover maps horizontally across the plot and clears outside it', () =
   assert.equal(tooltip.hidden, false);
   assert.match(tooltip.textContent!, /e5/);
   assert.ok(point.classList.contains('game-analysis__node--hover'));
+  assert.equal(point.getAttribute('r'), '2.2', 'an ordinary move hovers as a small dot');
 
   svg.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: x, clientY: 120 }));
   assert.deepEqual(jumps, [2]);
@@ -193,6 +194,15 @@ test('graph hover maps horizontally across the plot and clears outside it', () =
   svg.dispatchEvent(new win.MouseEvent('pointermove', { bubbles: true, clientX: 2, clientY: 120 }));
   assert.equal(tooltip.hidden, true);
   assert.equal(point.classList.contains('game-analysis__node--hover'), false);
+});
+
+test('the hover dot is white while mistake dots keep their ring', () => {
+  const css = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
+  const rule = css.match(
+    /\.game-analysis__point-hit\.game-analysis__node--hover\s*\{([^}]*)\}/,
+  )?.[1] ?? '';
+  assert.match(rule, /fill:\s*#f2eee7/);
+  assert.match(rule, /stroke:\s*none/);
 });
 
 test('engine select uses the normal engine registry and reports changes', () => {

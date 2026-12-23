@@ -157,6 +157,8 @@ export interface AppPreferences {
   evalBar: boolean;
   /** Append the engine's evaluated root-move count to the engine info bar. */
   showEvalNodes: boolean;
+  /** Show engine evaluations with two decimals ("+0.10" instead of "+0.1"). */
+  twoDecimalEval: boolean;
   pieceAnimation: boolean;
   showDests: boolean;
   showLastMove: boolean;
@@ -184,6 +186,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   coordinates: true,
   evalBar: true,
   showEvalNodes: false,
+  twoDecimalEval: false,
   pieceAnimation: true,
   showDests: true,
   showLastMove: true,
@@ -267,6 +270,10 @@ export function loadPreferences(store: KeyValueStore): AppPreferences {
       store.getItem(LS_KEYS.showEvalNodes),
       DEFAULT_PREFERENCES.showEvalNodes,
     ),
+    twoDecimalEval: readBool(
+      store.getItem(LS_KEYS.twoDecimalEval),
+      DEFAULT_PREFERENCES.twoDecimalEval,
+    ),
     pieceAnimation: readBool(
       store.getItem(LS_KEYS.pieceAnimation),
       DEFAULT_PREFERENCES.pieceAnimation,
@@ -303,6 +310,7 @@ const KEY_OF: Record<keyof AppPreferences, string> = {
   coordinates: LS_KEYS.coordinates,
   evalBar: LS_KEYS.evalBar,
   showEvalNodes: LS_KEYS.showEvalNodes,
+  twoDecimalEval: LS_KEYS.twoDecimalEval,
   pieceAnimation: LS_KEYS.pieceAnimation,
   showDests: LS_KEYS.showDests,
   showLastMove: LS_KEYS.showLastMove,

@@ -23,7 +23,7 @@ import {
   type GraphPositionState,
   type Judgement,
 } from './gameAnalysis';
-import { EvalPanel } from './evalPanel';
+import { EvalPanel, setEvalDecimals } from './evalPanel';
 import {
   initGameAnalysisView,
   type GameAnalysisView,
@@ -2555,6 +2555,7 @@ const syncPreferences = (): void => {
   });
   app.setBoardOptions(boardOptions(preferences));
   panel.setShowEvaluatedNodes(preferences.showEvalNodes);
+  setEvalDecimals(preferences.twoDecimalEval ? 2 : 1);
   settingsView?.update(preferences);
 };
 

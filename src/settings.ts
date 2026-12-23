@@ -185,6 +185,8 @@ export const LS_KEYS = {
   expandedLines: 'ceval.expanded-lines',
   /** Append the evaluated root-move count to the engine info bar. */
   showEvalNodes: 'ceval.show-evaluated-nodes',
+  /** Two decimals in engine evaluations ('+0.10'). */
+  twoDecimalEval: 'ceval.two-decimal-eval',
   /** Pre-split "Lines" key; migrated to `lines` when that one is absent. */
   legacyMultipv: 'ceval.multipv',
   /** Explicitly registered analysis profile selected for M5/M6. */
@@ -202,6 +204,8 @@ export const LS_KEYS = {
   theorySelection: 'analysis.theory-selection',
   /** Engine/explorer/theory arrow layer toggles (JSON booleans). */
   arrowLayers: 'analysis.arrow-layers',
+  /** Whether the Library game list follows the analysis board position. */
+  analysisPositionFilter: 'analysis.position-filter',
   /** Board appearance (Settings → Board). Theme ids are lila's theme names. */
   boardTheme: 'board.theme',
   pieceSet: 'board.piece-set',

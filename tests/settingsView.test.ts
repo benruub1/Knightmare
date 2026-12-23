@@ -221,6 +221,11 @@ test('checkbox and volume controls report preference changes', () => {
   showEvalNodes.checked = true;
   showEvalNodes.dispatchEvent(new root.ownerDocument.defaultView!.Event('input', { bubbles: true }));
 
+  const twoDecimals = root.querySelector<HTMLInputElement>('[data-pref="twoDecimalEval"]')!;
+  assert.equal(twoDecimals.checked, false, 'off by default');
+  twoDecimals.checked = true;
+  twoDecimals.dispatchEvent(new root.ownerDocument.defaultView!.Event('input', { bubbles: true }));
+
   const clickSingle = root.querySelector<HTMLInputElement>('[data-pref="clickSingleLegalMove"]')!;
   clickSingle.checked = true;
   clickSingle.dispatchEvent(new root.ownerDocument.defaultView!.Event('input', { bubbles: true }));
@@ -236,6 +241,7 @@ test('checkbox and volume controls report preference changes', () => {
   assert.deepEqual(calls, [
     { coordinates: false },
     { showEvalNodes: true },
+    { twoDecimalEval: true },
     { clickSingleLegalMove: true },
     { soundVolume: 0.25 },
     { soundVolumes: { ...DEFAULT_PREFERENCES.soundVolumes, capture: 0.4 } },

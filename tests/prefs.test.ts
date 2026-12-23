@@ -118,6 +118,7 @@ test('stored preferences load when valid', () => {
     coordinates: false,
     evalBar: false,
     showEvalNodes: true,
+    twoDecimalEval: false,
     pieceAnimation: false,
     showDests: false,
     showLastMove: false,
@@ -184,6 +185,16 @@ test('per-event volumes and custom cues load validated from JSON maps', () => {
   assert.equal(prefs.soundCustom.move, 'data:audio/ogg;base64,AAAA');
   assert.equal(prefs.soundCustom.capture, '', 'non-data URLs are rejected');
   assert.equal(prefs.soundCustom.promotion, '', 'non-string entries are rejected');
+});
+
+test('the two-decimal evaluation preference defaults off and round-trips', () => {
+  assert.equal(DEFAULT_PREFERENCES.twoDecimalEval, false);
+  const store = makeStore();
+  assert.equal(loadPreferences(store).twoDecimalEval, false, 'off when never set');
+  savePreference(store, 'twoDecimalEval', true);
+  assert.equal(loadPreferences(store).twoDecimalEval, true, 'remembered when on');
+  savePreference(store, 'twoDecimalEval', false);
+  assert.equal(loadPreferences(store).twoDecimalEval, false, 'stays off when turned off');
 });
 
 test('malformed sound maps fall back to their defaults', () => {

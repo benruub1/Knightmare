@@ -30,9 +30,19 @@ import {
   type SystemLimits,
 } from './settings';
 
+/** Decimal places in evaluation text (1 = "0.1", 2 = "0.10"). */
+let evalDecimals = 1;
+
+/** Set the evaluation precision from the user preference. */
+export const setEvalDecimals = (decimals: number): void => {
+  evalDecimals = decimals === 2 ? 2 : 1;
+};
+
 export const renderEval = (cp: number): string => {
-  const e = Math.max(Math.min(Math.round(cp / 10) / 10, 99), -99);
-  return (e > 0 ? '+' : '') + e.toFixed(1);
+  const scale = evalDecimals === 2 ? 100 : 10;
+  const clamped = Math.max(Math.min(cp / 100, 99), -99);
+  const e = Math.round(clamped * scale) / scale;
+  return (e > 0 ? '+' : '') + e.toFixed(evalDecimals);
 };
 
 /** Pearl/PV score text: "+1.2", "0.0", "−0.3", "#3", "−#3" (typographic minus). */

@@ -19,6 +19,7 @@ import {
   pvMoveDisplays,
   pvSans,
   renderEval,
+  setEvalDecimals,
   scoreText,
   winningChances,
 } from '../src/evalPanel';
@@ -119,6 +120,23 @@ test('renderEval: lila formatting (cp → pawns, 1 decimal), clamped ±99', () =
   assert.equal(renderEval(1234), '+12.3');
   assert.equal(renderEval(99999), '+99.0');
   assert.equal(renderEval(-99999), '-99.0');
+});
+
+test('renderEval: the two-decimal preference', () => {
+  try {
+    setEvalDecimals(2);
+    assert.equal(renderEval(22), '+0.22');
+    assert.equal(renderEval(-7), '-0.07');
+    assert.equal(renderEval(0), '0.00');
+    assert.equal(renderEval(1234), '+12.34');
+    assert.equal(renderEval(99999), '+99.00');
+    assert.equal(renderEval(-99999), '-99.00');
+    assert.equal(scoreText({ cp: 5 }), '+0.05');
+  } finally {
+    // Module state is shared by the whole test process.
+    setEvalDecimals(1);
+  }
+  assert.equal(renderEval(22), '+0.2', 'back to one decimal');
 });
 
 test('scoreText: typographic minus, mate format', () => {

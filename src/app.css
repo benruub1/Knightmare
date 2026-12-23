@@ -1370,7 +1370,15 @@ body[data-eval-bar='off'] .eval-gauge {
   gap: 0.5rem;
 }
 
-.analysis-filter__open {
+.analysis-filter__controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.analysis-filter__open,
+.analysis-filter__position {
   position: relative;
   display: inline-flex;
   flex: none;
@@ -1393,7 +1401,19 @@ body[data-eval-bar='off'] .eval-gauge {
   color: var(--c-primary);
 }
 
-.analysis-filter__funnel {
+.analysis-filter__position:hover,
+.analysis-filter__position:focus-visible,
+.analysis-filter__position[aria-pressed='true'] {
+  border-color: var(--c-primary);
+  color: var(--c-primary);
+}
+
+.analysis-filter__position[aria-pressed='true'] {
+  background: var(--c-primary-wash);
+}
+
+.analysis-filter__funnel,
+.analysis-filter__loop {
   width: 1rem;
   height: 1rem;
 }
@@ -6147,9 +6167,16 @@ index {
   stroke: #8f8a82;
 }
 
-/* Unclassified moves keep an invisible hover/click target but no dot. */
+/* Unclassified moves keep an invisible hover/click target but no dot; on
+   hover it becomes a small white dot. Classified moves (mistakes) keep the
+   ring around their coloured dot instead. */
 .game-analysis__point-hit {
   fill: transparent;
+  stroke: none;
+}
+
+.game-analysis__point-hit.game-analysis__node--hover {
+  fill: #f2eee7;
   stroke: none;
 }
 

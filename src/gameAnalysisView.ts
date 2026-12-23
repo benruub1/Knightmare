@@ -540,7 +540,9 @@ export const initGameAnalysisView = (
         const hit = svgEl('circle');
         hit.setAttribute('cx', String(point.x));
         hit.setAttribute('cy', String(point.y));
-        hit.setAttribute('r', '5');
+        // Small: hover paints it as a white dot (the hover lookup goes by
+        // x distance, so the radius is purely visual).
+        hit.setAttribute('r', '2.2');
         hit.dataset.ply = String(point.ply);
         hit.classList.add('game-analysis__point-hit');
         svg.append(hit);
