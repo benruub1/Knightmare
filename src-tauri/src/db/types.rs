@@ -1110,6 +1110,9 @@ pub struct GameQueryInput {
     pub result: Option<String>,
     pub opening: Option<String>,
     pub eco: Option<String>,
+    /// Keep only games whose mainline reaches this position (canonical EPD,
+    /// replayed like the opening explorer).
+    pub position_fen: Option<String>,
     pub date_from: Option<String>,
     pub date_to: Option<String>,
     pub include_undated: Option<bool>,

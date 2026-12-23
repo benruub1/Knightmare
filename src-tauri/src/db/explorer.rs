@@ -183,6 +183,19 @@ fn parse_position(fen: &str) -> Result<Chess, String> {
         .map_err(|e| format!("illegal position: {e}"))
 }
 
+/// Canonical position identity shared by the explorer and position-filtered
+/// library queries.
+pub(crate) fn position_key(fen: &str) -> Result<Epd, String> {
+    let position = parse_position(fen)?;
+    Ok(Epd::from_position(&position, EnPassantMode::Legal))
+}
+
+/// Whether one stored PGN's mainline reaches `target`. Malformed or
+/// unsupported-variant games are skipped rather than reported as matches.
+pub(crate) fn reaches_position(pgn: &str, target: &Epd) -> bool {
+    matches!(scan_game(pgn, target), Ok(outcome) if outcome.reached)
+}
+
 /// Byte index where movetext begins: after the tag block and its separating
 /// blank line, or the start of the text when there are no tags. `renderFullPgn`
 /// (the only writer in the app) always emits the standard blank line.
@@ -347,8 +360,7 @@ fn scan_game(pgn: &str, target: &Epd) -> Result<GameOutcome, String> {
 /// Aggregate the openings explorer at `input.fen` over the games matching
 /// the library scope filters. Read-only: never writes to the database.
 pub fn query(conn: &Connection, input: &ExplorerQueryInput) -> Result<ExplorerResponse, String> {
-    let position = parse_position(&input.fen)?;
-    let target = Epd::from_position(&position, EnPassantMode::Legal);
+    let target = position_key(&input.fen)?;
     let games = collections::pgns_matching(conn, &input.game_query())?;
 
     let mut total_games = 0i64;

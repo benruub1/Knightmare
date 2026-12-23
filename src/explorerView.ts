@@ -27,11 +27,14 @@ import { filterFromTree } from './hierarchyPicker';
 import { renderCollectionFilterDropdown } from './collectionFilterDropdown';
 import type { LibraryTree } from './libraryDb';
 import { participantLabels } from './gameDisplay';
+import { LS_KEYS, type KeyValueStore } from './settings';
 
 export interface ExplorerViewOptions {
   api?: LibraryApi;
   /** Where the filter panel lives; defaults to the explorer root. */
   filterRoot?: HTMLElement;
+  /** Persistence for the board-position filter toggle; defaults to localStorage. */
+  store?: KeyValueStore | null;
   /** Transfer an explorer line onto the editable analysis tree. */
   onAnalyze?: (ucis: string[]) => void;
   /** Report the continuations currently rendered for the anchored position. */
@@ -55,6 +58,23 @@ export interface ExplorerView {
 }
 
 const GAME_LIMIT = 50;
+
+const browserStore = (): KeyValueStore | null => {
+  try {
+    if (typeof localStorage !== 'undefined') return localStorage;
+  } catch {
+    // Storage may be blocked in a sandboxed context.
+  }
+  try {
+    if (typeof window !== 'undefined') return window.localStorage;
+  } catch {
+    // Same for the window-scoped handle.
+  }
+  return null;
+};
+
+const readStoredBool = (store: KeyValueStore | null, key: string): boolean =>
+  store?.getItem(key) === 'true';
 
 interface ExplorerStep {
   uci: string;
@@ -501,6 +521,7 @@ export function initExplorerView(
 ): ExplorerView {
   const api = opts.api ?? library;
   const filterRoot = opts.filterRoot ?? root;
+  const store = opts.store === undefined ? browserStore() : opts.store;
 
   const locationEl = filterRoot.querySelector<HTMLElement>('.explorer__location')!;
   const playerInput = filterRoot.querySelector<HTMLInputElement>('.explorer__player')!;
@@ -515,6 +536,7 @@ export function initExplorerView(
   const badgeEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__badge')!;
   const activeEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__active')!;
   const openEl = filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__open')!;
+  const positionEl = filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__position')!;
   const countEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__count')!;
   const dialogEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__dialog')!;
   const dialogPanelEl = filterRoot.querySelector<HTMLElement>('.analysis-filter__panel')!;
@@ -555,6 +577,7 @@ export function initExplorerView(
   let gameError: string | null = null;
   let gameSeq = 0;
   let studyMode = false;
+  let trackPosition = readStoredBool(store, LS_KEYS.analysisPositionFilter);
 
   const playerCombo = initPlayerCombo({
     root: playerComboRoot,
@@ -603,6 +626,9 @@ export function initExplorerView(
     steps.length ? steps[steps.length - 1].fenAfter : anchorFen;
 
   const anyGamesFilter = (): boolean => hasAnyFilter(filters) || pinnedGameIds.length > 0;
+  const positionFilterActive = (): boolean => trackPosition && anchorFen !== '';
+  /** The game list opens for explicit filters/pins or the board-position toggle. */
+  const showsGames = (): boolean => anyGamesFilter() || positionFilterActive();
 
   const scopeFilters = (): Omit<ExplorerQuery, 'fen'> => {
     const query: Omit<ExplorerQuery, 'fen'> = {
@@ -640,6 +666,7 @@ export function initExplorerView(
 
   const gameQuery = (offset: number): GameQuery => ({
     ...scopeFilters(),
+    positionFen: positionFilterActive() ? anchorFen : null,
     sort: 'date',
     direction: 'desc',
     limit: GAME_LIMIT,
@@ -704,6 +731,10 @@ export function initExplorerView(
     countEl.textContent = String(total);
     filterRoot.classList.toggle('has-filters', total > 0);
   }
+
+  const renderPositionToggle = (): void => {
+    positionEl.setAttribute('aria-pressed', String(trackPosition));
+  };
 
   const openDialog = (): void => {
     draft = { ...filters, filterKeys: [...filters.filterKeys] };
@@ -773,7 +804,7 @@ export function initExplorerView(
   };
 
   const renderGames = (): void => {
-    const filtered = anyGamesFilter();
+    const filtered = showsGames();
     gameSectionEl.hidden = !filtered;
     gameListEl.innerHTML = '';
     gameEmptyEl.hidden = true;
@@ -815,7 +846,7 @@ export function initExplorerView(
   };
 
   const loadGames = async (append = false): Promise<void> => {
-    if (!anyGamesFilter()) {
+    if (!showsGames()) {
       resetGames();
       return;
     }
@@ -1030,6 +1061,16 @@ export function initExplorerView(
   };
 
   openEl.addEventListener('click', openDialog);
+  positionEl.addEventListener('click', () => {
+    trackPosition = !trackPosition;
+    store?.setItem(LS_KEYS.analysisPositionFilter, String(trackPosition));
+    renderPositionToggle();
+    // The position toggle only narrows the Library list; the explorer's
+    // filters and totals stay untouched.
+    if (showsGames()) void loadGames();
+    else resetGames();
+  });
+  renderPositionToggle();
   gameMoreEl.addEventListener('click', () => void loadGames(true));
   cancelEl.addEventListener('click', () => {
     closeDialog();
@@ -1094,11 +1135,14 @@ export function initExplorerView(
       if (fen === anchorFen) return;
       anchorFen = fen;
       steps = [];
-      await query();
+      await Promise.all([
+        query(),
+        trackPosition && showsGames() ? loadGames() : Promise.resolve(),
+      ]);
     },
     async refresh(): Promise<void> {
       await loadOptions();
-      await Promise.all([query(), anyGamesFilter() ? loadGames() : Promise.resolve(resetGames())]);
+      await Promise.all([query(), showsGames() ? loadGames() : Promise.resolve(resetGames())]);
     },
     setStudyMode(on: boolean): void {
       if (studyMode === on) return;

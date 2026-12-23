@@ -19,6 +19,7 @@ import {
   type PlayerWithStats,
 } from '../src/libraryDb';
 import { initExplorerView, type ExplorerView } from '../src/explorerView';
+import { LS_KEYS } from '../src/settings';
 
 const htmlPath = join(process.cwd(), 'index.html');
 assert.ok(existsSync(htmlPath), `index.html missing at ${htmlPath}`);
@@ -221,6 +222,8 @@ class ExplorerBackend {
   games: GameQueryRow[] = [];
   gameTotal: number | null = null;
   lastGameInput: Record<string, unknown> | null = null;
+  /** When set, positionFen queries only return the mapped game ids. */
+  positionMatches: Map<string, string[]> | null = null;
 
   invoke: Invoke = (async (cmd: string, args: Record<string, unknown> = {}) => {
     this.calls.push({ cmd, args });
@@ -253,9 +256,15 @@ class ExplorerBackend {
         this.lastGameInput = input;
         const limit = (input.limit as number | undefined) ?? 50;
         const offset = (input.offset as number | undefined) ?? 0;
+        const positionFen =
+          typeof input.positionFen === 'string' && input.positionFen ? input.positionFen : null;
+        const matched =
+          positionFen && this.positionMatches
+            ? this.games.filter(game => this.positionMatches!.get(positionFen)?.includes(game.id))
+            : this.games;
         return {
-          items: this.games.slice(offset, offset + limit).map(row => ({ ...row })),
-          total: this.gameTotal ?? this.games.length,
+          items: matched.slice(offset, offset + limit).map(row => ({ ...row })),
+          total: this.gameTotal ?? matched.length,
           limit,
           offset,
         };
@@ -286,6 +295,7 @@ interface Harness {
   advancedEl: HTMLButtonElement;
   clearFiltersEl: HTMLButtonElement;
   openEl: HTMLButtonElement;
+  positionEl: HTMLButtonElement;
   dialogEl: HTMLElement;
   applyEl: HTMLButtonElement;
   cancelEl: HTMLButtonElement;
@@ -348,6 +358,7 @@ const harness = (backend = new ExplorerBackend(), withAnalyze = true): Harness =
     advancedEl: filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__advanced')!,
     clearFiltersEl: filterRoot.querySelector<HTMLButtonElement>('.explorer__clear-filters')!,
     openEl: filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__open')!,
+    positionEl: filterRoot.querySelector<HTMLButtonElement>('.analysis-filter__position')!,
     dialogEl: filterRoot.querySelector<HTMLElement>('.analysis-filter__dialog')!,
     applyEl: filterRoot.querySelector<HTMLButtonElement>('.explorer__apply')!,
     cancelEl: filterRoot.querySelector<HTMLButtonElement>('.explorer__cancel')!,
@@ -815,6 +826,125 @@ test('explorer: showGames loads a specific set of library games', async () => {
   assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
   h.shell.remove();
   h.filterShell.remove();
+});
+
+test('explorer: the position toggle persists and narrows only the library list', async () => {
+  const key = LS_KEYS.analysisPositionFilter;
+  win.localStorage.removeItem(key);
+  const h = harness();
+  h.backend.tree = collectionTree(['Club games']);
+  h.backend.players = [player('p1', 'Alice')];
+  h.backend.games = [
+    gameRow(),
+    gameRow({ id: 'g2', whiteName: 'Carol', blackName: 'Dave', result: '0-1', date: '2023.05.05' }),
+  ];
+  h.backend.positionMatches = new Map([
+    [INITIAL_FEN, ['g1']],
+    [AFTER_E4, ['g2']],
+  ]);
+  await h.view.refresh();
+  await h.view.onAnalysisMoved(INITIAL_FEN);
+
+  assert.equal(
+    h.positionEl.nextElementSibling,
+    h.openEl,
+    'the position toggle sits immediately left of the funnel button',
+  );
+  assert.equal(h.positionEl.getAttribute('aria-pressed'), 'false');
+  assert.ok(h.positionEl.querySelector('.analysis-filter__loop'));
+
+  openFilters(h);
+  await typePlayer(h, 'Alice');
+  await applyFilters(h);
+  assert.equal(h.backend.lastGameInput?.positionFen, null);
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
+  const explorerCalls = h.backend.called('db_explorer_query').length;
+  const explorerInput = { ...(h.backend.lastInput ?? {}) };
+
+  h.positionEl.click();
+  await flush();
+  assert.equal(h.positionEl.getAttribute('aria-pressed'), 'true');
+  assert.equal(win.localStorage.getItem(key), 'true');
+  assert.equal(h.backend.lastGameInput?.positionFen, INITIAL_FEN);
+  assert.deepEqual(
+    [...h.gameListEl.querySelectorAll<HTMLElement>('.analysis-filter__game')].map(
+      row => row.dataset.id,
+    ),
+    ['g1'],
+  );
+  assert.equal(h.backend.called('db_explorer_query').length, explorerCalls);
+  assert.deepEqual(h.backend.lastInput, explorerInput, 'the explorer query is untouched');
+  assert.equal('positionFen' in (h.backend.lastInput ?? {}), false);
+  assert.equal(h.filtersSummaryEl.textContent, '1 filter active');
+  assert.equal(h.countEl.textContent, '1', 'the applied filter count is unchanged');
+
+  await h.view.onAnalysisMoved(AFTER_E4);
+  assert.equal(h.backend.lastGameInput?.positionFen, AFTER_E4);
+  assert.equal(h.backend.lastInput?.fen, AFTER_E4);
+  assert.deepEqual(
+    [...h.gameListEl.querySelectorAll<HTMLElement>('.analysis-filter__game')].map(
+      row => row.dataset.id,
+    ),
+    ['g2'],
+    'playing a move refreshes the position-filtered list',
+  );
+
+  h.positionEl.click();
+  await flush();
+  assert.equal(h.positionEl.getAttribute('aria-pressed'), 'false');
+  assert.equal(win.localStorage.getItem(key), 'false');
+  assert.equal(h.backend.lastGameInput?.positionFen, null);
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
+  h.shell.remove();
+  h.filterShell.remove();
+
+  // A fresh view restores the persisted toggle state for the next session.
+  h.positionEl.click();
+  assert.equal(win.localStorage.getItem(key), 'true');
+  const next = harness();
+  assert.equal(next.positionEl.getAttribute('aria-pressed'), 'true');
+  next.positionEl.click();
+  assert.equal(win.localStorage.getItem(key), 'false');
+  next.shell.remove();
+  next.filterShell.remove();
+  win.localStorage.removeItem(key);
+});
+
+test('explorer: the position toggle alone lists games at the board position', async () => {
+  const key = LS_KEYS.analysisPositionFilter;
+  win.localStorage.removeItem(key);
+  const h = harness();
+  h.backend.games = [gameRow(), gameRow({ id: 'g2', whiteName: 'Carol', blackName: 'Dave' })];
+  h.backend.positionMatches = new Map([[AFTER_E4, ['g2']]]);
+  await h.view.refresh();
+  await h.view.onAnalysisMoved(INITIAL_FEN);
+  assert.equal(h.gameSectionEl.hidden, true);
+
+  h.positionEl.click();
+  await flush();
+  await h.view.onAnalysisMoved(AFTER_E4);
+  await flush();
+  assert.equal(h.gameSectionEl.hidden, false);
+  assert.equal(h.backend.lastGameInput?.positionFen, AFTER_E4);
+  assert.deepEqual(
+    [...h.gameListEl.querySelectorAll<HTMLElement>('.analysis-filter__game')].map(
+      row => row.dataset.id,
+    ),
+    ['g2'],
+  );
+  assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
+  assert.equal(
+    h.backend.called('db_explorer_query').length,
+    0,
+    'the position toggle never seeds the explorer by itself',
+  );
+
+  h.positionEl.click();
+  await flush();
+  assert.equal(h.gameSectionEl.hidden, true, 'turning it off hides the position-only list');
+  h.shell.remove();
+  h.filterShell.remove();
+  win.localStorage.removeItem(key);
 });
 
 test('explorer: the funnel opens a dialog and only Apply commits filters', async () => {

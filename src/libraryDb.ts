@@ -383,6 +383,8 @@ export interface GameQuery {
   result?: string | null;
   opening?: string | null;
   eco?: string | null;
+  /** Keep only games whose mainline reaches this position. */
+  positionFen?: string | null;
   dateFrom?: string | null;
   dateTo?: string | null;
   includeUndated?: boolean;
@@ -1320,6 +1322,7 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
           color: input.color ?? null,
           opponentPlayerId: input.opponentPlayerId ?? null,
           result: input.result ?? null,
+          positionFen: input.positionFen ?? null,
           dateFrom: input.dateFrom ?? null,
           dateTo: input.dateTo ?? null,
           includeUndated: input.includeUndated ?? true,

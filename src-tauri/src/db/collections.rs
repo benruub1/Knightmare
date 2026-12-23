@@ -1286,7 +1286,43 @@ fn row_to_game_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameQueryR
 /// sort, LIMIT/OFFSET pagination with a total count — the frontend never
 /// holds more than one page. Rows carry metadata only; the PGN loads
 /// through `get_game` when a row is opened.
+///
+/// An optional `position_fen` narrows the result by replaying candidate
+/// PGNs (the same canonical EPD match as the explorer) before the SQL page
+/// and total are computed.
 pub fn query(conn: &Connection, input: &GameQueryInput) -> Result<GameQueryResult, String> {
+    let position_fen = input
+        .position_fen
+        .as_deref()
+        .map(str::trim)
+        .filter(|fen| !fen.is_empty());
+    let Some(position_fen) = position_fen else {
+        return query_sql(conn, input);
+    };
+    let target = super::explorer::position_key(position_fen)?;
+    let limit = input.limit.unwrap_or(50).clamp(1, 500);
+    let offset = input.offset.unwrap_or(0).max(0);
+    let candidates = pgns_matching(conn, input)?;
+    let matching_ids: Vec<String> = candidates
+        .into_iter()
+        .filter(|(_, pgn, _)| super::explorer::reaches_position(pgn, &target))
+        .map(|(id, _, _)| id)
+        .collect();
+    if matching_ids.is_empty() {
+        return Ok(GameQueryResult {
+            items: Vec::new(),
+            total: 0,
+            limit,
+            offset,
+        });
+    }
+    let mut scoped = input.clone();
+    scoped.position_fen = None;
+    scoped.game_ids = Some(matching_ids);
+    query_sql(conn, &scoped)
+}
+
+fn query_sql(conn: &Connection, input: &GameQueryInput) -> Result<GameQueryResult, String> {
     let limit = input.limit.unwrap_or(50).clamp(1, 500);
     let offset = input.offset.unwrap_or(0).max(0);
     // Whitelisted ORDER BY fragments only — sort/direction never reach SQL as
@@ -4958,6 +4994,78 @@ mod tests {
         assert_eq!(
             blank.total, 5,
             "empty source filter does not constrain the query"
+        );
+    }
+
+    #[test]
+    fn game_query_filters_by_reached_position() {
+        let conn = open_test_db();
+        let e4_e5 = create_game(&conn, None, &input("1. e4 e5 2. Nf3 *"))
+            .expect("e4 e5")
+            .id;
+        let e4_c5 = create_game(&conn, None, &input("1. e4 c5 2. Nf3 *"))
+            .expect("e4 c5")
+            .id;
+        let d4_d5 = create_game(&conn, None, &input("1. d4 d5 2. c4 *"))
+            .expect("d4 d5")
+            .id;
+
+        const INITIAL: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        const AFTER_E4: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+        const AFTER_E4_E5: &str = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
+        const AFTER_D4: &str = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1";
+        let at = |fen: &str, limit: Option<i64>, offset: Option<i64>| {
+            query(
+                &conn,
+                &GameQueryInput {
+                    position_fen: Some(fen.into()),
+                    limit,
+                    offset,
+                    ..GameQueryInput::default()
+                },
+            )
+        };
+
+        let initial = at(INITIAL, Some(50), Some(0)).expect("initial position");
+        assert_eq!(initial.total, 3, "every mainline starts at the initial position");
+
+        let after_e4 = at(AFTER_E4, Some(50), Some(0)).expect("after e4");
+        let mut e4_ids: Vec<&str> = after_e4.items.iter().map(|row| row.id.as_str()).collect();
+        e4_ids.sort_unstable();
+        let mut expected = [e4_e5.as_str(), e4_c5.as_str()];
+        expected.sort_unstable();
+        assert_eq!(e4_ids, expected);
+        assert_eq!(after_e4.total, 2);
+
+        let after_e4_e5 = at(AFTER_E4_E5, Some(50), Some(0)).expect("after e4 e5");
+        assert_eq!(after_e4_e5.total, 1);
+        assert_eq!(after_e4_e5.items[0].id, e4_e5);
+
+        let after_d4 = at(AFTER_D4, Some(50), Some(0)).expect("after d4");
+        assert_eq!(after_d4.total, 1);
+        assert_eq!(after_d4.items[0].id, d4_d5);
+
+        // The position filter paginates and counts after matching, not before.
+        let first = at(AFTER_E4, Some(1), Some(0)).expect("first page");
+        let second = at(AFTER_E4, Some(1), Some(1)).expect("second page");
+        assert_eq!(first.total, 2);
+        assert_eq!(second.total, 2);
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(second.items.len(), 1);
+        assert_ne!(first.items[0].id, second.items[0].id);
+
+        // No mainline reaches a move that was never played.
+        let unreachable = at(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+            None,
+            None,
+        )
+        .expect("different side to move");
+        assert_eq!(unreachable.total, 0);
+
+        assert!(
+            at("not a fen", None, None).is_err(),
+            "an invalid position filter is rejected"
         );
     }
 
