@@ -13,6 +13,7 @@ import type {
   EngineConfigInput,
   EngineConfigUpdate,
 } from '../src/engineConfigRepository';
+import type { EngineOptionSchema } from '../src/engineConfiguration/types';
 
 const html = readFileSync(`${process.cwd()}/index.html`, 'utf8');
 
@@ -526,6 +527,7 @@ const setupEngines = (
   initial: EngineConfig[] = [engineConfig()],
   testError?: string,
   browse: () => Promise<string | null> = async () => '/picked/engine',
+  optionsImpl?: (engine: EngineConfig) => Promise<EngineOptionSchema>,
 ) => {
   const dom = new JSDOM(html, { url: 'http://localhost/' });
   const document = dom.window.document;
@@ -567,8 +569,50 @@ const setupEngines = (
         test: async path => {
           calls.push(`test:${path}`);
           if (testError) throw new Error(testError);
-          return { name: 'TestFish 19', version: '19', author: 'Test Author' };
+          return {
+            name: 'TestFish 19',
+            version: '19',
+            author: 'Test Author',
+            options: [
+              { name: 'Threads', type: 'spin', default: 1, min: 1, max: 8 },
+              { name: 'Ponder', type: 'check', default: false },
+            ],
+          };
         },
+        options: async engineDef => {
+          calls.push(`options:${engineDef.id}`);
+          if (optionsImpl) return optionsImpl(engineDef);
+          return {
+            path: engineDef.executablePath,
+            name: engineDef.detectedName,
+            author: engineDef.detectedAuthor,
+            version: engineDef.detectedVersion,
+            options: [
+              { name: 'Threads', type: 'spin', default: 1, min: 1, max: 8 },
+              { name: 'Ponder', type: 'check', default: false },
+              { name: 'Backend', type: 'combo', default: 'cpu', vars: ['cpu', 'gpu'] },
+              { name: 'SyzygyPath', type: 'string', default: '' },
+              { name: 'Clear Hash', type: 'button' },
+            ],
+            savedValues: {},
+            activeValues: {},
+          };
+        },
+        configure: async (engineDef, values, actions, reset) => {
+          calls.push(
+            `configure:${engineDef.id}:${JSON.stringify(values)}:${actions.join(',')}:${reset}`,
+          );
+          return {
+            saved: values,
+            active: {},
+            applied: false,
+            restarted: false,
+            rejected: [],
+            path: engineDef.executablePath,
+            pathMatches: false,
+          };
+        },
+        systemLimits: () => ({ logicalCpus: 4, totalRamMb: 16384, gpuMemoryMb: 8192 }),
         browse,
         select: async id => {
           calls.push(`select:${id}`);
@@ -612,6 +656,85 @@ test('Engines settings lists configured engines and can test/select them', async
   await flush();
   assert.equal(selected.id, 'configured:e1');
   assert.ok(calls.includes('select:configured:e1'));
+});
+
+test('Configure opens the configuration window over the engine list', async () => {
+  const { document, root, calls } = setupEngines();
+  root.hidden = false; // the fixture starts with Settings closed; jsdom cannot focus inside it
+  await flush();
+  root.querySelector<HTMLButtonElement>('[data-settings-tab="engines"]')!.click();
+  const row = root.querySelector<HTMLElement>('.engine-row')!;
+  const configure = row.querySelector<HTMLButtonElement>('[data-engine-action="configure"]')!;
+  configure.click();
+  await flush();
+
+  assert.ok(calls.includes('options:e1'));
+  const dialog = document.querySelector<HTMLElement>('.engine-config-dialog')!;
+  assert.ok(dialog, 'a modal window opened');
+  assert.equal(root.querySelector<HTMLElement>('[data-engine-list]')!.hidden, false,
+    'the settings list stays in place behind the window');
+  assert.deepEqual(
+    [...dialog.querySelectorAll<HTMLElement>('.engine-option')].map(card => card.dataset.optionType),
+    ['spin', 'check', 'combo', 'string', 'button'],
+  );
+  assert.equal(dialog.querySelector<HTMLInputElement>('[data-option-name="Threads"] input')!.max, '4',
+    'the Threads range is capped at this system’s logical CPUs');
+  assert.equal(dialog.querySelector('[data-engine-config-filter]'), null, 'no search bar');
+
+  // Editing an option persists through the configure handler (debounced).
+  const threadsInput = dialog.querySelector<HTMLInputElement>(
+    '[data-option-name="Threads"] input[type="number"]',
+  )!;
+  threadsInput.value = '3';
+  threadsInput.dispatchEvent(new document.defaultView!.Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 350));
+  await flush();
+  assert.ok(
+    calls.includes('configure:e1:{"Threads":"3"}::false'),
+    `expected a configure call, got: ${calls.join(' | ')}`,
+  );
+
+  dialog.querySelector<HTMLButtonElement>('[data-engine-config-close]')!.click();
+  await flush();
+  assert.equal(document.querySelector('.engine-config-dialog'), null);
+  assert.equal(document.activeElement, configure, 'focus returns to the Configure button');
+});
+
+test('a late option response never reopens a closed configuration window', async () => {
+  let release = (): void => undefined;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const { document, root } = setupEngines(
+    [engineConfig()],
+    undefined,
+    async () => null,
+    async engineDef => {
+      await gate;
+      return {
+        path: engineDef.executablePath,
+        name: engineDef.detectedName,
+        author: engineDef.detectedAuthor,
+        version: engineDef.detectedVersion,
+        options: [{ name: 'Threads', type: 'spin', default: 1, min: 1, max: 8 }],
+        savedValues: {},
+        activeValues: {},
+      };
+    },
+  );
+  await flush();
+  root.querySelector<HTMLButtonElement>('[data-settings-tab="engines"]')!.click();
+  root.querySelector<HTMLButtonElement>('[data-engine-action="configure"]')!.click();
+  await flush();
+
+  const dialog = document.querySelector<HTMLElement>('.engine-config-dialog')!;
+  assert.ok(dialog, 'the loading window is open');
+  dialog.querySelector<HTMLButtonElement>('[data-engine-config-close]')!.click();
+
+  release();
+  await flush();
+  assert.equal(document.querySelector('.engine-config-dialog'), null);
+  assert.equal(document.querySelectorAll('.engine-option').length, 0);
 });
 
 test('Engines settings creates, edits and removes without deleting the file', async () => {

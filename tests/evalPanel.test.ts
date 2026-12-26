@@ -24,6 +24,8 @@ import {
   winningChances,
 } from '../src/evalPanel';
 import { setConfiguredEngines } from '../src/settings';
+import { resolveQuickSettings } from '../src/engineConfiguration/quickSettings';
+import type { EngineOptionSchema } from '../src/engineConfiguration/types';
 
 // --- jsdom environment (must be in place before chessground touches it) ---
 // The PV hover preview board creates a real chessground instance; mirror the
@@ -69,12 +71,14 @@ const makePanel = (wrap = false) => {
   }
   const toggled: boolean[] = [];
   const settings: { key: string; value: number | string }[] = [];
+  const quickSettings: { name: string; value: string }[] = [];
   const clicks: string[][] = [];
   const wraps: Set<number>[] = [];
   let retries = 0;
   const panel = new EvalPanel(host, gauge, {
     onToggle: e => toggled.push(e),
     onSetting: (key, value) => settings.push({ key, value }),
+    onQuickSetting: (name, value) => quickSettings.push({ name, value }),
     onPvClick: ucis => clicks.push(ucis),
     onLinesWrap: lines => wraps.push(new Set(lines)),
     onRetry: () => {
@@ -88,6 +92,7 @@ const makePanel = (wrap = false) => {
     panel,
     toggled,
     settings,
+    quickSettings,
     clicks,
     wraps,
     retryCount: () => retries,
@@ -478,7 +483,8 @@ test('gear opens settings; sliders/select/number changes report new values', () 
     const box = host.querySelector<HTMLElement>('.ceval__settings')!;
     assert.equal(box.hidden, false);
     assert.equal(gear.getAttribute('aria-expanded'), 'true');
-    // engine select (1), sliders: time/lines/arrows/threads/hash (5), number input (1)
+    // engine select (1), sliders: time/lines/arrows + threads/hash in the
+    // quick-settings section (5), number input (1)
     const selects = box.querySelectorAll('select');
     const ranges = box.querySelectorAll('input[type="range"]');
     const nums = box.querySelectorAll('input[type="number"]');
@@ -490,25 +496,30 @@ test('gear opens settings; sliders/select/number changes report new values', () 
     (selects[0] as HTMLSelectElement).value = 'configured:engine-1';
     (selects[0] as HTMLSelectElement).dispatchEvent(new dom.window.Event('change'));
 
+    // Sliders are addressed by data-setting (order: Engine, Analysis, then
+    // Engine Quick Settings with Threads/Hash).
+    const range = (key: string): HTMLInputElement =>
+      box.querySelector<HTMLInputElement>(`input[type="range"][data-setting="${key}"]`)!;
+
     // time slider: slot index 7 = 20 s
-    (ranges[0] as HTMLInputElement).value = '7';
-    (ranges[0] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+    range('movetimeMs').value = '7';
+    range('movetimeMs').dispatchEvent(new dom.window.Event('change'));
 
     // lines slider → multipleLines = 2
-    (ranges[1] as HTMLInputElement).value = '2';
-    (ranges[1] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+    range('multipleLines').value = '2';
+    range('multipleLines').dispatchEvent(new dom.window.Event('change'));
 
     // arrows slider → multipleArrows = 4
-    (ranges[2] as HTMLInputElement).value = '4';
-    (ranges[2] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+    range('multipleArrows').value = '4';
+    range('multipleArrows').dispatchEvent(new dom.window.Event('change'));
 
     // threads slider → threads = 3
-    (ranges[3] as HTMLInputElement).value = '3';
-    (ranges[3] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+    range('threads').value = '3';
+    range('threads').dispatchEvent(new dom.window.Event('change'));
 
-    // hash slider: index 3 → HASH_VALUES[3] = 128
-    (ranges[4] as HTMLInputElement).value = '3';
-    (ranges[4] as HTMLInputElement).dispatchEvent(new dom.window.Event('change'));
+    // hash slider: logarithmic step index 3 → 128 MB (16·2³)
+    range('hashMb').value = '3';
+    range('hashMb').dispatchEvent(new dom.window.Event('change'));
 
     // custom seconds number input: 45 → 45000 ms
     (nums[0] as HTMLInputElement).value = '45';
@@ -526,6 +537,116 @@ test('gear opens settings; sliders/select/number changes report new values', () 
   } finally {
     setConfiguredEngines([]);
   }
+});
+
+test('dynamic quick settings render supported generic options only', () => {
+  const { host, panel, settings, quickSettings } = makePanel();
+  panel.update(state({ enabled: true }), 'white');
+
+  const lc0Schema: EngineOptionSchema = {
+    path: '/opt/lc0',
+    name: 'Lc0 v0.34.0',
+    author: 'LCZero',
+    version: '0.34.0',
+    savedValues: { MinibatchSize: '512' },
+    activeValues: {},
+    options: [
+      { name: 'Threads', type: 'spin', default: 0, min: 0, max: 128 },
+      { name: 'NNCacheSize', type: 'spin', default: 2000000, min: 0, max: 999999999 },
+      { name: 'MultiPV', type: 'spin', default: 1, min: 1, max: 500 },
+      { name: 'MinibatchSize', type: 'spin', default: 0, min: 0, max: 1024 },
+      { name: 'RamLimitMb', type: 'spin', default: 0, min: 0, max: 100_000_000 },
+      { name: 'Backend', type: 'combo', default: 'eigen', vars: ['eigen', 'cuda'] },
+    ],
+  };
+  const limits = { logicalCpus: 16, totalRamMb: 16384, gpuMemoryMb: null };
+  panel.applyLimits(limits);
+  const resolved = resolveQuickSettings(lc0Schema, limits);
+  panel.setQuickSettings(resolved.entries, {
+    threads: resolved.threadsSupported,
+    hash: resolved.hashSupported,
+  });
+
+  const section = host.querySelector<HTMLElement>('[data-quick-settings]')!;
+  assert.equal(section.hidden, false);
+  assert.deepEqual(
+    [...section.querySelectorAll<HTMLElement>('[data-quick-setting]')].map(
+      row => row.dataset.quickSetting,
+    ),
+    ['nnCache', 'minibatch'],
+    'Lc0 categorical rows are NNCacheSize and MinibatchSize',
+  );
+  // Threads keeps its slider; Lc0's RamLimitMb backs the Hash slot and is
+  // bounded by the lower of the engine max (100000000) and RAM (16384).
+  const threadsSlider = section.querySelector<HTMLInputElement>('input[data-setting="threads"]')!;
+  assert.equal(threadsSlider.type, 'range');
+  const hashSlider = section.querySelector<HTMLInputElement>('input[data-setting="hashMb"]')!;
+  const hashRow = hashSlider.closest<HTMLElement>('.ceval__setting')!;
+  assert.equal(hashRow.hidden, false);
+  assert.equal(hashRow.querySelector('.ceval__label')?.textContent, 'RamLimitMb');
+  assert.equal(hashSlider.max, '11', '0 plus powers of two through 16384');
+  hashSlider.value = '0';
+  hashSlider.dispatchEvent(new dom.window.Event('change'));
+  assert.deepEqual(settings[settings.length - 1], { key: 'hashMb', value: 0 });
+  hashSlider.value = hashSlider.max;
+  hashSlider.dispatchEvent(new dom.window.Event('change'));
+  assert.deepEqual(settings[settings.length - 1], { key: 'hashMb', value: 16384 });
+
+  const lowerEngine = resolveQuickSettings(
+    {
+      ...lc0Schema,
+      options: lc0Schema.options.map(option =>
+        option.name === 'RamLimitMb' && option.type === 'spin'
+          ? { ...option, max: 4096 }
+          : option,
+      ),
+    },
+    { logicalCpus: 16, totalRamMb: 16384, gpuMemoryMb: null },
+  );
+  panel.setQuickSettings(lowerEngine.entries, {
+    threads: lowerEngine.threadsSupported,
+    hash: lowerEngine.hashSupported,
+  });
+  hashSlider.value = hashSlider.max;
+  hashSlider.dispatchEvent(new dom.window.Event('change'));
+  assert.deepEqual(settings[settings.length - 1], { key: 'hashMb', value: 4096 });
+
+  // Categorical control: saved 512 selects the "Very large" preset and shows
+  // in the typable box.
+  const minibatchRow = section.querySelector<HTMLElement>('[data-quick-setting="minibatch"]')!;
+  const minibatchSelect = minibatchRow.querySelector<HTMLSelectElement>('select')!;
+  const minibatch = minibatchRow.querySelector<HTMLInputElement>('input.ceval__num')!;
+  assert.deepEqual(
+    [...minibatchSelect.options].map(option => option.value),
+    ['0', '64', '128', '256', '512', '__custom__'],
+  );
+  assert.equal(minibatchSelect.value, '512');
+  assert.equal(minibatch.value, '512');
+
+  // Choosing a preset fills the box and emits the value.
+  minibatchSelect.value = '128';
+  minibatchSelect.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(minibatch.value, '128');
+  assert.deepEqual(quickSettings, [{ name: 'MinibatchSize', value: '128' }]);
+
+  // Typing a non-preset value selects Custom live, then commits on change.
+  minibatch.value = '999';
+  minibatch.dispatchEvent(new dom.window.Event('input'));
+  assert.equal(minibatchSelect.value, '__custom__');
+  minibatch.dispatchEvent(new dom.window.Event('change'));
+  assert.deepEqual(quickSettings, [
+    { name: 'MinibatchSize', value: '128' },
+    { name: 'MinibatchSize', value: '999' },
+  ]);
+
+  // NNCacheSize defaults to its Medium preset (2,000,000).
+  const nnSelect = section
+    .querySelector<HTMLSelectElement>('[data-quick-setting="nnCache"] select')!;
+  assert.equal(nnSelect.value, '2000000');
+
+  panel.setQuickSettings([], { threads: true, hash: true });
+  const threadsRowAfter = threadsSlider.closest<HTMLElement>('.ceval__setting')!;
+  assert.equal(threadsRowAfter.hidden, false, 'sliders stay when supported');
 });
 
 test('no configured engine: switch disabled and the header says so', () => {
@@ -637,16 +758,15 @@ test('applyLimits re-bounds threads/hash sliders and re-syncs open settings', ()
   const gear = host.querySelector<HTMLButtonElement>('.ceval__gear')!;
   gear.click();
   const box = host.querySelector<HTMLElement>('.ceval__settings')!;
-  const ranges = box.querySelectorAll('input[type="range"]');
-  const threads = ranges[3] as HTMLInputElement;
-  const hash = ranges[4] as HTMLInputElement;
+  const threads = box.querySelector<HTMLInputElement>('input[type="range"][data-setting="threads"]')!;
+  const hash = box.querySelector<HTMLInputElement>('input[type="range"][data-setting="hashMb"]')!;
 
-  // detected hardware: 4 logical CPUs, 2 GB RAM → hash cap 512 (6 steps)
+  // detected hardware: 4 logical CPUs, 2 GB RAM → hash cap 512 (6 log steps)
   panel.applyLimits({ logicalCpus: 4, totalRamMb: 2048 });
   assert.equal(threads.max, '4');
   assert.equal(hash.max, '5');
   assert.equal(threads.value, '2'); // default threads within new max
-  assert.equal(hash.value, '0'); // default hash 16 → index 0
+  assert.equal(hash.value, '0'); // default hash 16 → step 0
   assert.equal(box.querySelector('[data-value="hashMb"]')?.textContent, '16');
 });
 

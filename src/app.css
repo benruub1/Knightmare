@@ -2345,6 +2345,37 @@ body[data-eval-bar='off'] .eval-gauge {
   width: 5.5rem;
 }
 
+.ceval__group-title {
+  margin-top: 0.55rem;
+  color: var(--c-font);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ceval__settings > .ceval__group-title:first-child {
+  margin-top: 0;
+}
+
+.ceval__quick-setting .engine-option__control {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ceval__quick-categorical {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ceval__quick-categorical select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .ceval__value {
   flex: none;
   min-width: 4.5em;
@@ -7149,6 +7180,215 @@ text.game-analysis__node--hover {
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
+}
+
+/* Generic engine configuration (Settings → Engines → Configure). Every card
+   is generated from the engine's announced option schema and laid out in
+   width-driven columns inside a modal window. */
+.engine-config-dialog {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(1600px, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  padding: 0.7rem 0.8rem;
+}
+
+/* While the configuration window is open the page behind the overlay must
+   not scroll (wheel over the backdrop included). */
+html.engine-config-scroll-lock,
+html.engine-config-scroll-lock body {
+  overflow: hidden;
+}
+
+.engine-config {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-height: 0;
+}
+
+.engine-config__dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.engine-config__header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+}
+
+.engine-config__close {
+  flex: none;
+}
+
+.engine-config__title {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.engine-config__title h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--c-font-bright);
+}
+
+.engine-config__version {
+  color: var(--c-font-dim);
+  font-size: 0.8rem;
+}
+
+.engine-config__path {
+  color: var(--c-font-dim);
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+
+.engine-config__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.engine-config__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.engine-config__summary {
+  margin-right: auto;
+  color: var(--c-font-dim);
+  font-size: 0.78rem;
+}
+
+.engine-config__list {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  column-gap: 0.6rem;
+  row-gap: 0.35rem;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 0.1rem;
+}
+
+.engine-option {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  min-width: 0;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--c-border);
+  border-left: 3px solid var(--c-border);
+  border-radius: 5px;
+  background: var(--c-bg-raised);
+}
+
+.engine-option.is-modified {
+  border-left-color: var(--c-primary);
+}
+
+.engine-option.is-pending {
+  border-left-color: var(--c-primary-strong);
+}
+
+.engine-option__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+}
+
+.engine-option__name {
+  color: var(--c-font);
+  font-size: 0.85rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.engine-option__type {
+  padding: 0.02rem 0.32rem;
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  color: var(--c-font-dim);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.engine-option__pending {
+  color: var(--c-primary);
+  font-size: 0.68rem;
+}
+
+.engine-option__meta {
+  margin: 0;
+  color: var(--c-font-dim);
+  font-size: 0.68rem;
+  overflow-wrap: anywhere;
+}
+
+.engine-option__control {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.engine-option__input,
+.engine-option__select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 0.14rem 0.4rem;
+  border: 1px solid var(--c-border-strong);
+  border-radius: 3px;
+  background: var(--c-bg-inset);
+  color: var(--c-font);
+  font-size: 0.85rem;
+  line-height: 1.25;
+}
+
+/* Numbers rarely need a full column; text fields stop at two thirds, and
+   combo selects stay short so they never force a column wider. */
+.engine-option__input[type='number'] {
+  max-width: 8rem;
+}
+
+.engine-option__select {
+  max-width: 10rem;
+}
+
+.engine-option__input[type='text'] {
+  width: 66.666%;
+}
+
+.engine-option__input:focus-visible,
+.engine-option__select:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 1px;
+}
+
+.engine-option__input.is-invalid {
+  border-color: var(--c-primary-strong);
+}
+
+.engine-option__check {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.85rem;
 }
 
 @media (max-width: 720px) {

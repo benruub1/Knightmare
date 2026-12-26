@@ -94,11 +94,111 @@ const versionMatches = (expected: string, actual: string | null): boolean => {
   );
 };
 
+/** Option keys (lowercased, as profiles store them) that never identify an
+ *  evaluation: resource tuning plus presentation/search limits. Mirrors the
+ *  backend's profile normalization in `db/engine_profiles.rs`. */
+const PRESENTATION_OR_RESOURCE_OPTIONS = new Set([
+  'multipv',
+  'multiplelines',
+  'multiplearrows',
+  'showlines',
+  'showarrows',
+  'lines',
+  'arrows',
+  'depth',
+  'movetime',
+  'nodes',
+  'searchmoves',
+  'wtime',
+  'btime',
+  'winc',
+  'binc',
+  'movestogo',
+  'infinite',
+  'ponder',
+  'threads',
+  'threadcount',
+  'hash',
+  'hashsize',
+  'ramlimit',
+  'ramlimitmb',
+  'memory',
+  'memorymb',
+  'ram',
+  'ramsize',
+  'cpucores',
+  'cores',
+]);
+
+const isPresentationOrResourceOption = (key: string): boolean =>
+  PRESENTATION_OR_RESOURCE_OPTIONS.has(key.trim().toLowerCase());
+
+interface EngineOptionsSnapshotLike {
+  pathMatches: boolean;
+  options: Array<{ name: string; type: string; default?: unknown }>;
+  active: Record<string, string>;
+}
+
 export class EngineProfileResolver {
   constructor(
     private readonly profiles: ProfileRepositoryPort,
     private readonly identity: EngineIdentityClient,
   ) {}
+
+  /**
+   * Effective option values the live process will run for this profile:
+   * engine defaults overlaid with confirmed active values. For a configured
+   * engine the saved values are applied first (the configure command is
+   * idempotent), so a freshly spawned process reports the user's settings
+   * rather than defaults. Returns null when the snapshot cannot be read;
+   * callers then fall back to the stored profile options.
+   */
+  private async effectiveOptions(
+    profile: EngineProfile,
+  ): Promise<Record<string, string> | null> {
+    try {
+      const snapshot = await invoke<EngineOptionsSnapshotLike>('engine_options', {
+        expectedPath: profile.executableRef,
+      });
+      if (!snapshot.pathMatches) return null;
+      const effective: Record<string, string> = {};
+      for (const option of snapshot.options) {
+        if (option.type !== 'button' && option.default !== undefined) {
+          effective[option.name.toLowerCase()] = String(option.default);
+        }
+      }
+      for (const [name, value] of Object.entries(snapshot.active ?? {})) {
+        effective[name.toLowerCase()] = value;
+      }
+      const configured = /^configured:(.+)$/.exec(profile.engineId);
+      if (configured) {
+        const saved = await invoke<Array<{ name: string; value: string }>>(
+          'db_engine_options_get',
+          { id: configured[1] },
+        );
+        const result = await invoke<{ active: Record<string, string>; applied: boolean }>(
+          'engine_configure',
+          {
+            input: {
+              engineId: configured[1],
+              expectedPath: profile.executableRef,
+              values: saved,
+              actions: [],
+              reset: false,
+            },
+          },
+        );
+        if (result.applied) {
+          for (const [name, value] of Object.entries(result.active)) {
+            effective[name.toLowerCase()] = value;
+          }
+        }
+      }
+      return effective;
+    } catch {
+      return null;
+    }
+  }
 
   async resolve(profileId: string): Promise<ResolvedEngineProfile> {
     let profile: EngineProfile;
@@ -151,18 +251,24 @@ export class EngineProfileResolver {
       );
     }
 
-    // Search-shaping options the generic UCI process understands. Other
-    // engines expose different option names; their own implementation owns
-    // those, so they are not rejected here.
-    if (profile.engineType === 'stockfish') {
-      const unsupported = Object.keys(profile.options).filter(
-        option => option !== 'threads' && option !== 'hash',
-      );
-      if (unsupported.length > 0) {
+    // Verify evaluation-affecting options against what the process will
+    // actually run (engine defaults overlaid with confirmed active values,
+    // after applying this configured engine's saved values). Resource
+    // options (threads/hash — already excluded from profile fingerprints)
+    // and presentation/search-limit options (MultiPV, lines, ...) do not
+    // identify an evaluation, so they are not compared. When the live
+    // snapshot cannot be read, fall back to the stored profile options.
+    const effective = await this.effectiveOptions(profile);
+    if (effective) {
+      const mismatched = Object.entries(profile.options)
+        .filter(([key]) => !isPresentationOrResourceOption(key))
+        .filter(([key, value]) => effective[key.toLowerCase()] !== value)
+        .map(([key]) => key);
+      if (mismatched.length > 0) {
         throw new EngineResolutionError(
-          'unsupported-option',
-          'the current engine process cannot verify all configured options',
-          unsupported.join(', '),
+          'identity-mismatch',
+          'running engine options do not match the configured profile',
+          mismatched.join(', '),
         );
       }
     }
@@ -174,7 +280,7 @@ export class EngineProfileResolver {
       engineVersion: profile.engineVersion ?? runtime.name,
       backend: null,
       networkIdentity: null,
-      options: profile.options,
+      options: effective ?? profile.options,
     };
     const observed = await this.profiles.observe(profile.id, observation);
     if (observed.availabilityStatus !== 'available') {
@@ -188,7 +294,7 @@ export class EngineProfileResolver {
     return {
       profile: observed,
       threads: integerOption(profile.options, 'threads', 1, 1, 1024),
-      hashMb: integerOption(profile.options, 'hash', 16, 16, 2048),
+      hashMb: integerOption(profile.options, 'hash', 16, 0, 100_000_000),
     };
   }
 }
@@ -208,8 +314,12 @@ export const isBuiltinEngineProfileId = (profileId: string): boolean =>
 const effectiveThreads = (settings: EngineSettings): number =>
   Math.max(1, Math.round(settings.threads));
 
-const effectiveHash = (settings: EngineSettings): number =>
-  Math.max(16, Math.round(settings.hashMb));
+const effectiveHash = (settings: EngineSettings): number => {
+  const rounded = Math.round(settings.hashMb);
+  if (!Number.isFinite(rounded) || rounded < 0) return 16;
+  // Lc0's RamLimitMb uses 0 for "unlimited"; keep it rather than forcing 16 MB.
+  return rounded === 0 ? 0 : Math.max(16, rounded);
+};
 
 export const builtinEngineProfile = (
   def: EngineDef,

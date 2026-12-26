@@ -359,6 +359,7 @@ struct StoredGame {
     white_elo: Option<i64>,
     black_elo: Option<i64>,
     opening_ply: Option<i64>,
+    comments: Option<String>,
     pgn: String,
     content_hash: String,
 }
@@ -449,6 +450,7 @@ fn normalize(
         white_elo: extracted.white_elo,
         black_elo: extracted.black_elo,
         opening_ply: extracted.opening_ply,
+        comments: extracted.comments.clone(),
         pgn: game.pgn.clone(),
         content_hash: content_hash(&game.pgn),
     })
@@ -692,10 +694,10 @@ fn import_games_chunk(
                                 metadata_extraction_error, time_control_raw,
                                 time_control_json, time_control_base_seconds,
                                 time_control_increment_seconds, time_control_category,
-                                white_elo, black_elo, opening_ply)
+                                white_elo, black_elo, opening_ply, comments)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                      ?17, ?18, ?19, ?20, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
-                     ?31, ?32, ?33)
+                     ?31, ?32, ?33, ?34)
              ON CONFLICT DO NOTHING
              RETURNING id",
         )
@@ -797,7 +799,8 @@ fn import_games_chunk(
                 game.time_control_category,
                 game.white_elo,
                 game.black_elo,
-                game.opening_ply
+                game.opening_ply,
+                game.comments
             ],
             |row| row.get::<_, String>(0),
         );
@@ -1193,9 +1196,24 @@ mod tests {
                     increment_seconds: 2,
                 }]
             );
-            assert_eq!(stored.metadata_extracted_version, 4);
+            assert_eq!(stored.metadata_extracted_version, 5);
             assert_eq!(stored.time_control_category.as_deref(), Some("blitz"));
         }
+    }
+
+    #[test]
+    fn online_imports_store_game_level_comments() {
+        let (conn, _, account) = setup();
+        let mut root = game("comment-root", Some("white"));
+        root.pgn = root.pgn.replacen("\n\n", "\n\n{ online idea } ", 1);
+        let mut header = game("comment-header", Some("white"));
+        header.pgn = format!("[comments \"header idea\"]\n{}", header.pgn);
+        let report = import(&conn, &account, vec![root, header]);
+        assert_eq!(report.imported_games, 2);
+        let root_stored = collections::get_game(&conn, &report.imported_ids[0]).unwrap();
+        let header_stored = collections::get_game(&conn, &report.imported_ids[1]).unwrap();
+        assert_eq!(root_stored.comments.as_deref(), Some("online idea"));
+        assert_eq!(header_stored.comments.as_deref(), Some("header idea"));
     }
 
     #[test]
@@ -1245,7 +1263,7 @@ mod tests {
         let stored = collections::get_game(&conn, &report.imported_ids[0]).unwrap();
         assert_eq!(stored.ply_count, Some(3));
         assert_eq!(stored.move_count, Some(2));
-        assert_eq!(stored.metadata_extracted_version, 4);
+        assert_eq!(stored.metadata_extracted_version, 5);
         assert_eq!(stored.metadata_extraction_error, None);
     }
 

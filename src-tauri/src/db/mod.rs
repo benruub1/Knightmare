@@ -49,7 +49,7 @@ mod advanced_filter;
 mod analysis_datasets;
 mod collections;
 mod engine_profiles;
-mod engines;
+pub(crate) mod engines;
 mod explorer;
 pub(crate) mod folder_ops;
 mod folders;
@@ -1980,6 +1980,32 @@ pub fn db_engine_delete(state: DbHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 pub fn db_engine_check(state: DbHandle, id: String) -> Result<EngineConfig, String> {
     state.with(|conn| engines::check(conn, &id))
+}
+
+/// Saved per-engine UCI option values (explicit user preferences only;
+/// absence of a row means "engine default").
+#[tauri::command]
+pub fn db_engine_options_get(
+    state: DbHandle,
+    id: String,
+) -> Result<Vec<EngineOptionValue>, String> {
+    state.with(|conn| engines::option_values(conn, &id))
+}
+
+#[tauri::command]
+pub fn db_engine_options_set(
+    state: DbHandle,
+    input: EngineOptionValuesInput,
+) -> Result<Vec<EngineOptionValue>, String> {
+    state.with(|conn| engines::set_option_values(conn, &input))
+}
+
+#[tauri::command]
+pub fn db_engine_options_reset(
+    state: DbHandle,
+    id: String,
+) -> Result<Vec<EngineOptionValue>, String> {
+    state.with(|conn| engines::reset_option_values(conn, &id))
 }
 
 // ------------------------------------------------------ analysis datasets

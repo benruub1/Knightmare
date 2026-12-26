@@ -914,6 +914,24 @@ mod tests {
     }
 
     #[test]
+    fn match_none_scope_matches_no_games() {
+        let conn = open_test_db();
+        add(&conn, "1. e4 e5 2. Nf3 Nc6", "1-0");
+        assert_eq!(query_at(&conn, INITIAL_FEN).total_games, 1);
+
+        let empty = scoped(&conn, INITIAL_FEN, |input| {
+            input.match_none = Some(true);
+        });
+        assert_eq!(empty.total_games, 0, "an empty folder selection is a filter");
+        assert!(empty.moves.is_empty());
+        assert_eq!(
+            scoped(&conn, INITIAL_FEN, |input| input.match_none = Some(false)).total_games,
+            1,
+            "explicit false keeps the unfiltered scope"
+        );
+    }
+
+    #[test]
     fn game_query_scope_only_carries_explorer_filters() {
         let input = ExplorerQueryInput {
             fen: INITIAL_FEN.into(),
@@ -943,6 +961,7 @@ mod tests {
             date_from: Some("2024-01-01".into()),
             date_to: Some("2024-12-31".into()),
             include_undated: Some(false),
+            match_none: Some(true),
             collection_id: Some("c".into()),
             collection_ids: Some(vec!["c".into(), "d".into()]),
             top_level: Some(true),
@@ -961,6 +980,7 @@ mod tests {
         assert_eq!(scope.date_from.as_deref(), Some("2024-01-01"));
         assert_eq!(scope.date_to.as_deref(), Some("2024-12-31"));
         assert_eq!(scope.include_undated, Some(false));
+        assert_eq!(scope.match_none, Some(true));
         assert_eq!(scope.collection_id.as_deref(), Some("c"));
         assert_eq!(scope.collection_ids, Some(vec!["c".into(), "d".into()]));
         assert_eq!(scope.top_level, Some(true));

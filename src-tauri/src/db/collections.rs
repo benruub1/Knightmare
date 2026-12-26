@@ -1565,12 +1565,25 @@ fn with_game_metadata(
         text = set_header(&text, key, &value.to_string());
     }
     let comment = comments.map(str::trim).filter(|text| !text.is_empty());
-    if let Some(comment) = comment {
-        if !text.contains(comment) {
-            text = insert_comment(&text, comment);
-        }
+    if comment_needs_sync(&text, comment) {
+        text = sync_pgn_comment(&text, comment);
     }
     text
+}
+
+/// True when the PGN's effective game comment differs from the stored value,
+/// an existing `[comments]` header still holds another value alongside a
+/// matching root brace comment, or a stored comment has no `[comments]`
+/// header at all (manually added games carry their comment only as a root
+/// brace comment, or only in the column, until one is written for them).
+fn comment_needs_sync(pgn: &str, comment: Option<&str>) -> bool {
+    if super::game_metadata::extract_game_comment(pgn).as_deref() != comment {
+        return true;
+    }
+    match super::game_metadata::comment_header(pgn) {
+        Some(header) => header.as_deref() != comment,
+        None => comment.is_some(),
+    }
 }
 
 /// Replace `[Key "..."]` in the header block, or append it at the end of the
@@ -1594,26 +1607,141 @@ fn set_header(pgn: &str, key: &str, value: &str) -> String {
     lines.join("\n")
 }
 
-/// Insert a `{comment}` before the first move of the movetext. Comments
-/// containing `}` are emitted as a sequence of comment blocks so the PGN stays
-/// parseable.
-fn insert_comment(pgn: &str, comment: &str) -> String {
-    let block: String = comment
+/// Insert/update/remove the stored PGN's game-level comment so the PGN and
+/// `games.comments` stay in sync. Leading root brace comments are rewritten
+/// (shape-only root comments are preserved), an existing `[comments "…"]` /
+/// `[comment "…"]` header is updated/removed in place, a `[Comments "…"]`
+/// header is invented when a comment exists but the PGN has none (manually
+/// added games), and per-move comments are untouched.
+fn sync_pgn_comment(pgn: &str, comment: Option<&str>) -> String {
+    let comment = comment.map(str::trim).filter(|text| !text.is_empty());
+    let header_style = super::game_metadata::comment_header(pgn).is_some()
+        && super::game_metadata::extract_root_comment(pgn).is_none();
+    let with_header = sync_comment_header(pgn, comment);
+    if header_style {
+        return with_header;
+    }
+    rewrite_root_comment(&with_header, comment)
+}
+
+fn comment_header_key(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('[')?;
+    let key_end = rest.find(|c: char| c.is_whitespace() || c == '"' || c == ']')?;
+    if key_end == 0 {
+        return None;
+    }
+    let key = &rest[..key_end];
+    if key.eq_ignore_ascii_case("comments") || key.eq_ignore_ascii_case("comment") {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+fn escape_comment_header(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\r', " ")
+        .replace('\n', " ")
+}
+
+fn sync_comment_header(pgn: &str, comment: Option<&str>) -> String {
+    let lines: Vec<&str> = pgn.split('\n').collect();
+    let header_end = lines
+        .iter()
+        .position(|line| !line.trim_start().starts_with('['))
+        .unwrap_or(lines.len());
+    let mut changed = false;
+    let mut other_headers = false;
+    let mut seen_comment_header = false;
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        if index < header_end {
+            if let Some(key) = comment_header_key(line) {
+                changed = true;
+                seen_comment_header = true;
+                if let Some(comment) = comment {
+                    out.push(format!("[{key} \"{}\"]", escape_comment_header(comment)));
+                }
+                continue;
+            }
+            if line.trim_start().starts_with('[') {
+                other_headers = true;
+            }
+        }
+        out.push((*line).to_string());
+    }
+    // Manually added games have no comment header to update in place;
+    // invent one so the exported/stored PGN carries the comment as a
+    // `[Comments "…"]` tag like an imported header-style game does.
+    if !seen_comment_header {
+        if let Some(comment) = comment {
+            let at = header_end.min(out.len());
+            out.insert(at, format!("[Comments \"{}\"]", escape_comment_header(comment)));
+            changed = true;
+            other_headers = true;
+        }
+    }
+    if !changed {
+        return pgn.to_string();
+    }
+    let joined = out.join("\n");
+    if other_headers {
+        joined
+    } else {
+        joined.trim_start_matches('\n').to_string()
+    }
+}
+
+fn comment_blocks(comment: &str) -> Vec<String> {
+    comment
         .split('}')
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .map(|part| format!("{{{part}}} "))
-        .collect();
-    if block.is_empty() {
-        return pgn.to_string();
-    }
-    match pgn.find("\n\n") {
-        Some(split) => {
-            let (headers, movetext) = pgn.split_at(split + 2);
-            format!("{headers}{block}{movetext}")
+        .map(|part| format!("{{{part}}}"))
+        .collect()
+}
+
+fn rewrite_root_comment(pgn: &str, comment: Option<&str>) -> String {
+    let start = super::game_metadata::movetext_start(pgn);
+    let (head, body) = pgn.split_at(start);
+    let bytes = body.as_bytes();
+    let mut index = 0usize;
+    let mut kept_shapes: Vec<String> = Vec::new();
+    loop {
+        let mut next = index;
+        while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+            next += 1;
         }
-        None => format!("{block}{pgn}"),
+        if next >= bytes.len() || bytes[next] != b'{' {
+            index = next;
+            break;
+        }
+        let Some(end) = bytes[next + 1..].iter().position(|&b| b == b'}') else {
+            index = next;
+            break;
+        };
+        let content = &body[next + 1..next + 1 + end];
+        let stripped = super::game_metadata::strip_shape_directives(content);
+        if stripped.is_empty() && !content.trim().is_empty() {
+            kept_shapes.push(format!("{{{content}}}"));
+        }
+        index = next + end + 2;
     }
+    let mut rebuilt = String::new();
+    if let Some(comment) = comment {
+        for block in comment_blocks(comment) {
+            rebuilt.push_str(&block);
+            rebuilt.push(' ');
+        }
+    }
+    for shape in &kept_shapes {
+        rebuilt.push_str(shape);
+        rebuilt.push(' ');
+    }
+    rebuilt.push_str(&body[index..]);
+    format!("{head}{rebuilt}")
 }
 
 /// Read one `[Tag "value"]` header out of a PGN text. The implementation
@@ -1786,6 +1914,7 @@ pub(crate) fn insert_game(
         eco: eco_header,
         opening: opening_header,
         opening_ply: opening_ply_header,
+        comments: comments_from_pgn,
         ply_count,
         time_control_raw,
         time_control,
@@ -1831,11 +1960,21 @@ pub(crate) fn insert_game(
     // over the PGN header, so a user edit is not overwritten by the raw game.
     let white_elo = input.white_elo.or(white_elo_header);
     let black_elo = input.black_elo.or(black_elo_header);
-    let comments = input
-        .comments
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty());
+    let comments = match input.comments.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => comments_from_pgn,
+    };
+    let mut pgn = input.pgn.clone();
+    if comment_needs_sync(&pgn, comments.as_deref()) {
+        pgn = sync_pgn_comment(&pgn, comments.as_deref());
+    }
     let (
         imported_at,
         source,
@@ -1898,7 +2037,7 @@ pub(crate) fn insert_game(
                 eco_header,
                 opening_header,
                 comments,
-                input.pgn,
+                pgn,
                 content_hash,
                 imported_at,
                 source,
@@ -2051,7 +2190,8 @@ pub(crate) fn update_game_in_tx(
         Some(patch) => *patch,
         None => game.black_elo,
     };
-    let comments = match &input.comments {
+    let explicit_comments = input.comments.is_some();
+    let mut comments = match &input.comments {
         Some(patch) => patch
             .as_deref()
             .map(str::trim)
@@ -2059,7 +2199,13 @@ pub(crate) fn update_game_in_tx(
             .map(str::to_string),
         None => game.comments.clone(),
     };
-    let pgn = input.pgn.clone().unwrap_or_else(|| game.pgn.clone());
+    let mut pgn = input.pgn.clone().unwrap_or_else(|| game.pgn.clone());
+    if !explicit_comments && comments.is_none() {
+        comments = super::game_metadata::extract_game_comment(&pgn);
+    }
+    if comment_needs_sync(&pgn, comments.as_deref()) {
+        pgn = sync_pgn_comment(&pgn, comments.as_deref());
+    }
     // Re-lifted from the final PGN exactly as before, via the shared
     // extraction so update and insert can never disagree.
     let extracted = super::game_metadata::extract(&pgn);
@@ -2805,7 +2951,7 @@ mod tests {
         )
         .expect("create");
         assert_eq!(created.time_control_category.as_deref(), Some("blitz"));
-        assert_eq!(created.metadata_extracted_version, 4);
+        assert_eq!(created.metadata_extracted_version, 5);
         // Ply/TC metadata from Stage 2/4 ride along untouched.
         assert_eq!(created.ply_count, Some(2));
         assert_eq!(created.time_control_base_seconds, Some(300));
@@ -2841,7 +2987,7 @@ mod tests {
         assert_eq!(created.time_control[1].moves, None);
         assert_eq!(created.time_control[1].base_seconds, 3600);
         assert_eq!(created.time_control[1].increment_seconds, 10);
-        assert_eq!(created.metadata_extracted_version, 4);
+        assert_eq!(created.metadata_extracted_version, 5);
         let json: Option<String> = conn
             .query_row("SELECT time_control_json FROM games WHERE id = ?1", rusqlite::params![created.id], |r| r.get(0))
             .unwrap();
@@ -2918,7 +3064,7 @@ mod tests {
             assert_eq!(game.time_control_increment_seconds, Some(0));
             assert_eq!(game.time_control.len(), 1);
             assert_eq!(game.time_control[0].moves, Some(1));
-            assert_eq!(game.metadata_extracted_version, 4);
+            assert_eq!(game.metadata_extracted_version, 5);
         }
     }
 
@@ -3124,6 +3270,58 @@ mod tests {
                 "expected rejection: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn advanced_game_comment_filter_searches_extracted_comments() {
+        use super::super::types::{AdvancedCondition, AdvancedFilterGroup};
+        let conn = open_test_db();
+        let cond = |operator: &str, value: serde_json::Value| {
+            Some(AdvancedFilterGroup {
+                logic: Some("and".into()),
+                conditions: vec![AdvancedCondition {
+                    field: "comments".into(),
+                    operator: operator.into(),
+                    value: Some(value),
+                }],
+            })
+        };
+        let root = create_game(&conn, None, &input("{ Queen pawn plan } 1. d4 d5 *"))
+            .expect("root comment");
+        let header = create_game(
+            &conn,
+            None,
+            &input("[comments \"Kingside attack\"]\n\n1. e4 e5 *"),
+        )
+        .expect("header comment");
+        create_game(&conn, None, &input("1. c4 c5 *")).expect("no comment");
+
+        let ids = |advanced| {
+            let mut found: Vec<String> = query(
+                &conn,
+                &GameQueryInput {
+                    advanced,
+                    limit: Some(50),
+                    ..GameQueryInput::default()
+                },
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(
+            ids(cond("contains", "queen pawn".into())),
+            vec![root.id.clone()]
+        );
+        assert_eq!(
+            ids(cond("contains", "KINGSIDE".into())),
+            vec![header.id.clone()]
+        );
+        assert_eq!(ids(cond("isNotEmpty", serde_json::Value::Null)).len(), 2);
     }
 
     #[test]
@@ -3408,7 +3606,7 @@ mod tests {
         // GAME mainline: e4 e5 Qh5 Nc6 Bc4 Nf6 Qxf7# = 7 ply.
         assert_eq!(created.ply_count, Some(7));
         assert_eq!(created.move_count, Some(4), "(7 + 1) / 2");
-        assert_eq!(created.metadata_extracted_version, 4);
+        assert_eq!(created.metadata_extracted_version, 5);
         assert_eq!(created.metadata_extraction_error, None);
 
         // Metadata-only edit: ply metadata preserved.
@@ -3423,7 +3621,7 @@ mod tests {
         let updated = update_game(&conn, &patch).expect("replace pgn");
         assert_eq!(updated.ply_count, Some(2));
         assert_eq!(updated.move_count, Some(1));
-        assert_eq!(updated.metadata_extracted_version, 4);
+        assert_eq!(updated.metadata_extracted_version, 5);
     }
 
     #[test]
@@ -3476,11 +3674,101 @@ mod tests {
         assert!(!exported.contains("[WhiteElo"), "cleared rating stays out");
         assert!(exported.contains("[BlackElo \"2800\"]"));
         assert!(exported.contains("{Updated note}"));
+        assert!(
+            exported.contains("[Comments \"Updated note\"]"),
+            "manual games export the comment as a header too: {exported}"
+        );
 
         // Ratings are validated rather than stored as zero or garbage.
         let mut bad = input(GAME);
         bad.white_elo = Some(0);
         assert!(create_game_with_options(&conn, &bad, &GameWriteOptions::default()).is_err());
+    }
+
+    #[test]
+    fn game_comments_stay_in_sync_with_the_stored_pgn() {
+        let conn = open_test_db();
+        let mut data = input("1. e4 { move note } e5 *");
+        data.comments = Some("Game note".into());
+        let created = create_game(&conn, None, &data).expect("create with comment");
+        assert_eq!(created.comments.as_deref(), Some("Game note"));
+        let stored: String = conn
+            .query_row(
+                "SELECT pgn FROM games WHERE id = ?1",
+                rusqlite::params![created.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            super::super::game_metadata::extract_game_comment(&stored).as_deref(),
+            Some("Game note")
+        );
+        assert!(stored.contains("{ move note }"), "per-move comment preserved");
+        assert!(
+            stored.contains("[Comments \"Game note\"]"),
+            "a comment with no header in the source PGN gains one: {stored}"
+        );
+        assert_eq!(created.pgn, stored, "the returned DTO reflects the synced PGN");
+
+        // Updating the comments column rewrites the PGN's game comment.
+        let mut patch = update_input(&created.id);
+        patch.comments = Some(Some("Edited note".into()));
+        let updated = update_game(&conn, &patch).expect("update comment");
+        assert_eq!(updated.comments.as_deref(), Some("Edited note"));
+        assert_eq!(
+            super::super::game_metadata::extract_game_comment(&updated.pgn).as_deref(),
+            Some("Edited note")
+        );
+        assert!(updated.pgn.contains("{ move note }"));
+        assert!(!updated.pgn.contains("Game note"));
+
+        // Clearing comments removes the root comment but keeps move comments.
+        let mut patch = update_input(&created.id);
+        patch.comments = Some(None);
+        let cleared = update_game(&conn, &patch).expect("clear comment");
+        assert_eq!(cleared.comments, None);
+        assert!(!cleared.pgn.contains("Edited note"));
+        assert!(!cleared.pgn.contains("Game note"));
+        assert!(cleared.pgn.contains("{ move note }"));
+
+        // Imported header-style comments are extracted and updated in place.
+        let header = create_game(
+            &conn,
+            None,
+            &input("[comments \"Header note\"]\n[White \"A\"]\n[Black \"B\"]\n\n1. d4 *"),
+        )
+        .expect("header comment");
+        assert_eq!(header.comments.as_deref(), Some("Header note"));
+        let mut patch = update_input(&header.id);
+        patch.comments = Some(Some("Updated header".into()));
+        let updated_header = update_game(&conn, &patch).expect("update header");
+        assert_eq!(
+            updated_header.comments.as_deref(),
+            Some("Updated header")
+        );
+        assert!(
+            updated_header.pgn.contains("[comments \"Updated header\"]"),
+            "{}",
+            updated_header.pgn
+        );
+        assert!(!updated_header.pgn.contains("Header note"));
+
+        // A stale header next to a matching root comment is still synced.
+        let mut both = input("[comments \"Stale\"]\n[White \"A\"]\n\n{ Root note } 1. e4 *");
+        both.comments = Some("Root note".into());
+        let synced = create_game(&conn, None, &both).expect("sync stale header");
+        assert!(synced.pgn.contains("[comments \"Root note\"]"), "{}", synced.pgn);
+        assert!(!synced.pgn.contains("Stale"));
+
+        // Clearing comments removes both the header and the root comment,
+        // leaving the movetext untouched.
+        let mut patch = update_input(&synced.id);
+        patch.comments = Some(None);
+        let cleared_both = update_game(&conn, &patch).expect("clear both");
+        assert_eq!(cleared_both.comments, None);
+        assert!(!cleared_both.pgn.contains("comments"), "{}", cleared_both.pgn);
+        assert!(!cleared_both.pgn.contains("Root note"));
+        assert!(cleared_both.pgn.contains("1. e4 *"), "{}", cleared_both.pgn);
     }
 
     #[test]
@@ -5062,6 +5350,20 @@ mod tests {
         )
         .expect("different side to move");
         assert_eq!(unreachable.total, 0);
+
+        // An empty folder selection intersects with the position filter and
+        // still matches nothing.
+        let match_none = query(
+            &conn,
+            &GameQueryInput {
+                position_fen: Some(AFTER_E4.into()),
+                match_none: Some(true),
+                ..GameQueryInput::default()
+            },
+        )
+        .expect("position with match-none");
+        assert_eq!(match_none.total, 0);
+        assert!(match_none.items.is_empty());
 
         assert!(
             at("not a fen", None, None).is_err(),

@@ -1281,6 +1281,8 @@ pub struct ExplorerQueryInput {
     pub date_from: Option<String>,
     pub date_to: Option<String>,
     pub include_undated: Option<bool>,
+    /// Explicit empty folder selection: match no games instead of all.
+    pub match_none: Option<bool>,
 }
 
 impl ExplorerQueryInput {
@@ -1299,6 +1301,7 @@ impl ExplorerQueryInput {
             date_from: self.date_from.clone(),
             date_to: self.date_to.clone(),
             include_undated: self.include_undated,
+            match_none: self.match_none,
             collection_id: self.collection_id.clone(),
             collection_ids: self.collection_ids.clone(),
             unfiled: self.unfiled,
@@ -1742,6 +1745,30 @@ pub struct EngineConfig {
     pub availability_detail: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// One saved UCI option value for a configured engine. Values are stored as
+/// the exact strings the configuration window validated; schema-aware
+/// validation (ranges, choices) happens at apply time against the discovered
+/// options, because the database does not know the engine's current schema.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineOptionValue {
+    pub name: String,
+    pub value: String,
+}
+
+/// Merge-upsert payload for saved option values. Names not present keep their
+/// saved rows (an engine may temporarily not announce them); `reset` clears
+/// every row for the engine instead.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineOptionValuesInput {
+    pub engine_id: String,
+    #[serde(default)]
+    pub values: Vec<EngineOptionValue>,
+    #[serde(default)]
+    pub reset: bool,
 }
 
 /// A configured engine identity. Profiles are created explicitly; nothing in

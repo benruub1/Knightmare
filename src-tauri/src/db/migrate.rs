@@ -1008,10 +1008,28 @@ ALTER TABLE games ADD COLUMN move_count INTEGER
   GENERATED ALWAYS AS ((ply_count + 1) / 2) VIRTUAL;
 "#;
 
+/// Saved per-engine UCI option values (Phase 3 configuration persistence).
+///
+/// One row per explicitly-set option on a configured engine. Absence of a row
+/// means "use the engine's announced default"; rows are kept when an option
+/// is temporarily unavailable so a later engine build/backend cannot silently
+/// discard the user's preference. Keyed by the configured engine, never by
+/// path (two display names may share one executable).
+const V27: &str = r#"
+CREATE TABLE engine_option_values (
+  engine_id    TEXT NOT NULL REFERENCES engines(id) ON DELETE CASCADE,
+  option_name  TEXT NOT NULL CHECK (length(trim(option_name)) > 0),
+  value        TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (engine_id, option_name)
+);
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24,
-    V25, V26,
+    V25, V26, V27,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

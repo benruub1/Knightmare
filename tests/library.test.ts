@@ -350,6 +350,28 @@ test('parsePgnGames keeps variations, comments, and NAGs across games', () => {
   assert.ok(games[0].pgn.includes('$1'));
 });
 
+test('gamesFromPgn fills GameInput.comments from root braces or [comments] headers', () => {
+  const root = gamesFromPgn('[White "A"]\n[Black "B"]\n\n{ opening idea } 1. e4 *');
+  assert.equal(root.games[0]!.comments, 'opening idea');
+  const header = gamesFromPgn('[Comments "Header idea"]\n[White "A"]\n\n1. d4 *');
+  assert.equal(header.games[0]!.comments, 'Header idea');
+  const multiple = gamesFromPgn('{ first } { second } 1. c4 *');
+  assert.equal(multiple.games[0]!.comments, 'first\nsecond');
+  const shapeOnly = gamesFromPgn('{ [%cal Ge2e4] } 1. e4 *');
+  assert.equal(shapeOnly.games[0]!.comments, null);
+  const none = gamesFromPgn('1. e4 *');
+  assert.equal(none.games[0]!.comments, null);
+});
+
+test('setGameComment updates the exported PGN root comment', () => {
+  const { app } = makeApp('a', '[White "A"]\n\n{ old note } 1. e4 *');
+  app.setGameComment('new note');
+  assert.ok(app.exportPgn().includes('{ new note }'));
+  assert.ok(!app.exportPgn().includes('old note'));
+  app.setGameComment('');
+  assert.ok(!app.exportPgn().includes('new note'));
+});
+
 test('parsePgnGames isolates a malformed game between two valid ones', () => {
   const { games, failed } = gamesFromPgn(THREE_GAME_FILE);
   assert.equal(games.length, 2);

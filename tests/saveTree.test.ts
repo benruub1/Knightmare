@@ -224,6 +224,32 @@ test('save-game defaults: today, empty names, Unknown on save and event suggesti
   assert.equal(values.blackName, null);
 });
 
+test('save-game dialog prefills and returns the game comments field', async () => {
+  const pending = gameFormDialog(
+    {
+      whiteName: 'Alice',
+      blackName: 'Bob',
+      result: '*',
+      date: '',
+      event: '',
+      comments: 'Existing game note',
+      providerId: null,
+    },
+    tree(),
+  );
+  const overlay = document.querySelector<HTMLElement>('.cm-overlay')!;
+  const comments = overlay.querySelector<HTMLTextAreaElement>('[data-field="comments"]')!;
+  assert.equal(comments.value, 'Existing game note');
+  comments.value = '  Updated line one\nline two  ';
+  const save = [...overlay.querySelectorAll<HTMLButtonElement>('.cm-btn')].find(
+    button => button.textContent === 'Save game',
+  )!;
+  save.click();
+  const values = await pending;
+  assert.ok(values);
+  assert.equal(values.comments, 'Updated line one\nline two');
+});
+
 test('an absent saved name reopens as an empty field', async () => {
   // The library passes a null name as '' (game.whiteName ?? '').
   const pending = gameFormDialog(
@@ -256,4 +282,6 @@ test('withPgnHeaders upserts names and removes an absent player header', () => {
     'a null name removes the header instead of storing a fake player',
   );
   assert.equal(withPgnHeaders(pgn, { White: null }), '[Event "Test"]\n[Black "Magnus"]\n\n1. e4 *');
+  const escaped = withPgnHeaders(pgn, { Comments: 'line one\n"quoted"' });
+  assert.equal(escaped, '[Event "Test"]\n[White "?"]\n[Black "Magnus"]\n[Comments "line one \\"quoted\\""]\n\n1. e4 *');
 });

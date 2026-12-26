@@ -77,6 +77,8 @@ fn is_resource_option(key: &str) -> bool {
             | "threadcount"
             | "hash"
             | "hashsize"
+            | "ramlimit"
+            | "ramlimitmb"
             | "memory"
             | "memorymb"
             | "ram"
@@ -539,6 +541,9 @@ mod tests {
         let mut hash = input();
         hash.options.insert("hash".into(), "512".into());
         assert_eq!(base, profile_fingerprint(&hash).unwrap());
+        let mut ram_limit = input();
+        ram_limit.options.insert("ramlimitmb".into(), "4096".into());
+        assert_eq!(base, profile_fingerprint(&ram_limit).unwrap());
 
         let mut version = input();
         version.engine_version = Some("18".into());

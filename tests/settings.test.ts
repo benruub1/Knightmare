@@ -106,6 +106,17 @@ test('hashSliderValues: prefix of HASH_VALUES up to the cap', () => {
   assert.deepEqual([...hashSliderValues(16)], [16]);
 });
 
+test('hashSliderValues: extends past 2048 and ends at a non-power-of-two cap', () => {
+  assert.deepEqual(
+    [...hashSliderValues(4096)],
+    [16, 32, 64, 128, 256, 512, 1024, 2048, 4096],
+  );
+  assert.deepEqual(
+    [...hashSliderValues(5000)],
+    [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 5000],
+  );
+});
+
 test('hashSliderIndex: exact match, else nearest offered step at or below', () => {
   const all = hashSliderValues(2048);
   assert.equal(hashSliderIndex(16, all), 0);
@@ -186,6 +197,24 @@ test('loadEngineSettings: hash below 16 or above 2048 falls back to 16', () => {
   assert.equal(low.settings.hashMb, 16);
   const high = loadEngineSettings(makeStore({ [LS_KEYS.hash]: '4096' }), LIMITS);
   assert.equal(high.settings.hashMb, 16);
+});
+
+test('loadEngineSettings: memory hash option accepts 0 and values above 2048', () => {
+  const zero = loadEngineSettings(
+    makeStore({ [LS_KEYS.hashOption]: 'RamLimitMb', [LS_KEYS.hash]: '0' }),
+    LIMITS,
+  );
+  assert.equal(zero.settings.hashMb, 0);
+  const large = loadEngineSettings(
+    makeStore({ [LS_KEYS.hashOption]: 'RamLimitMb', [LS_KEYS.hash]: '16384' }),
+    LIMITS,
+  );
+  assert.equal(large.settings.hashMb, 16384);
+  const invalid = loadEngineSettings(
+    makeStore({ [LS_KEYS.hashOption]: 'RamLimitMb', [LS_KEYS.hash]: '-1' }),
+    LIMITS,
+  );
+  assert.equal(invalid.settings.hashMb, 16);
 });
 
 test('loadEngineSettings: Infinity movetimeMs round-trips', () => {

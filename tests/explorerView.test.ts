@@ -246,6 +246,9 @@ class ExplorerBackend {
       case 'db_explorer_query': {
         const input = (args.input as Record<string, unknown> | undefined) ?? {};
         this.lastInput = input;
+        if (input.matchNone === true) {
+          return { position: '', totalGames: 0, skippedGames: 0, moves: [] };
+        }
         const fen = String(input.fen);
         const found = this.responses.get(fen) ?? this.fallback;
         if (found instanceof Error) throw found;
@@ -259,9 +262,11 @@ class ExplorerBackend {
         const positionFen =
           typeof input.positionFen === 'string' && input.positionFen ? input.positionFen : null;
         const matched =
-          positionFen && this.positionMatches
-            ? this.games.filter(game => this.positionMatches!.get(positionFen)?.includes(game.id))
-            : this.games;
+          input.matchNone === true
+            ? []
+            : positionFen && this.positionMatches
+              ? this.games.filter(game => this.positionMatches!.get(positionFen)?.includes(game.id))
+              : this.games;
         return {
           items: matched.slice(offset, offset + limit).map(row => ({ ...row })),
           total: this.gameTotal ?? matched.length,
@@ -404,6 +409,8 @@ const typePlayer = async (h: Harness, text: string): Promise<void> => {
 
 const applyCollectionFilter = (h: Harness, key: string): void => {
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
+  // Start from "all folders" and narrow to just the requested leaf.
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="hierarchy-all"]')!.click();
   h.locationEl.querySelector<HTMLButtonElement>(`[data-node-key="${key}"]`)!.click();
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-apply"]')!.click();
 };
@@ -655,7 +662,13 @@ test('explorer: basic filters are sent and reset the line', async () => {
   assert.ok(h.locationEl.textContent?.includes('All folders'));
   const toggle = h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!;
   assert.ok(toggle.textContent?.includes('Club games'));
-  assert.equal(toggle.dataset.state, 'empty');
+  assert.equal(toggle.dataset.state, 'full', 'all folders are selected by default');
+  // Clear every folder, then choose just Club games.
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="hierarchy-all"]')!.click();
+  assert.equal(
+    h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!.dataset.state,
+    'empty',
+  );
   toggle.click();
   assert.equal(
     h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!.dataset.state,
@@ -731,6 +744,7 @@ test('explorer: clicking outside the open folder picker applies the staged folde
   await h.view.refresh();
   openFilters(h);
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="hierarchy-all"]')!.click();
   h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!.click();
   assert.equal(
     h.locationEl.querySelector<HTMLButtonElement>('[data-node-key="collection:c1"]')!.dataset.state,
@@ -942,6 +956,78 @@ test('explorer: the position toggle alone lists games at the board position', as
   h.positionEl.click();
   await flush();
   assert.equal(h.gameSectionEl.hidden, true, 'turning it off hides the position-only list');
+  h.shell.remove();
+  h.filterShell.remove();
+  win.localStorage.removeItem(key);
+});
+
+test('explorer: no folders selected matches no games even with the position toggle on', async () => {
+  const key = LS_KEYS.analysisPositionFilter;
+  win.localStorage.removeItem(key);
+  const h = harness();
+  h.backend.tree = collectionTree(['Club games']);
+  h.backend.games = [
+    gameRow(),
+    gameRow({ id: 'g2', whiteName: 'Carol', blackName: 'Dave', result: '0-1', date: '2023.05.05' }),
+  ];
+  h.backend.positionMatches = new Map([
+    [INITIAL_FEN, ['g1']],
+    [AFTER_E4, ['g2']],
+  ]);
+  await h.view.refresh();
+  await h.view.onAnalysisMoved(INITIAL_FEN);
+  assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
+  assert.equal(h.gameSectionEl.hidden, true, 'all folders selected is no location filter');
+
+  // Clear every folder: an empty folder selection is itself an active filter.
+  openFilters(h);
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
+  const all = () => h.locationEl.querySelector<HTMLButtonElement>('[data-action="hierarchy-all"]')!;
+  assert.equal(all().dataset.state, 'full', 'all folders start selected');
+  all().click();
+  assert.equal(all().dataset.state, 'empty');
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-apply"]')!.click();
+  await applyFilters(h);
+  assert.equal(h.filtersSummaryEl.textContent, '1 filter active');
+  assert.equal(h.backend.lastInput?.matchNone, true, 'the explorer also matches no games');
+  assert.equal(h.backend.lastGameInput?.matchNone, true);
+  assert.equal(h.gameSectionEl.hidden, false);
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 0);
+
+  // Turning the position filter on and playing moves cannot bypass the empty
+  // folder selection: it stays an intersection with zero matches.
+  h.positionEl.click();
+  await flush();
+  assert.equal(h.positionEl.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.backend.lastGameInput?.matchNone, true);
+  assert.equal(h.backend.lastGameInput?.positionFen, INITIAL_FEN);
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 0);
+  await h.view.onAnalysisMoved(AFTER_E4);
+  await flush();
+  assert.equal(h.backend.lastGameInput?.matchNone, true);
+  assert.equal(h.backend.lastGameInput?.positionFen, AFTER_E4);
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 0);
+
+  // Selecting all folders again removes the location filter; the position
+  // toggle alone then lists the games that reached the board.
+  openFilters(h);
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
+  all().click();
+  assert.equal(all().dataset.state, 'full');
+  h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-apply"]')!.click();
+  await applyFilters(h);
+  assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
+  assert.equal(h.backend.lastGameInput?.matchNone, null);
+  assert.equal(h.backend.lastGameInput?.positionFen, AFTER_E4);
+  assert.deepEqual(
+    [...h.gameListEl.querySelectorAll<HTMLElement>('.analysis-filter__game')].map(
+      row => row.dataset.id,
+    ),
+    ['g2'],
+  );
+
+  h.positionEl.click();
+  await flush();
   h.shell.remove();
   h.filterShell.remove();
   win.localStorage.removeItem(key);

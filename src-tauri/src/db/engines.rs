@@ -17,7 +17,10 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::now_ms;
-use super::types::{EngineAvailabilityStatus, EngineConfig, EngineConfigInput, EngineConfigUpdate};
+use super::types::{
+    EngineAvailabilityStatus, EngineConfig, EngineConfigInput, EngineConfigUpdate,
+    EngineOptionValue, EngineOptionValuesInput,
+};
 
 pub const UNKNOWN_VERSION_KEY: &str = "unknown";
 
@@ -321,6 +324,14 @@ pub fn delete(conn: &Connection, id: &str) -> Result<(), String> {
         params![format!("{CONFIGURED_PROFILE_PREFIX}{id}")],
     )
     .map_err(|e| e.to_string())?;
+    // Saved option values go with the engine (the FK cascade would also take
+    // them; deleting explicitly keeps this true even on connections where
+    // foreign-key enforcement is off, e.g. in tests).
+    tx.execute(
+        "DELETE FROM engine_option_values WHERE engine_id = ?1",
+        params![id],
+    )
+    .map_err(|e| e.to_string())?;
     let changed = tx
         .execute("DELETE FROM engines WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
@@ -334,6 +345,125 @@ pub fn delete(conn: &Connection, id: &str) -> Result<(), String> {
 
 pub fn check(conn: &Connection, id: &str) -> Result<EngineConfig, String> {
     get(conn, id)
+}
+
+// ------------------------------------------------- saved UCI option values
+//
+// Explicit user preferences per configured engine, keyed by option name as
+// the engine announced it. Only shape is validated here (names/values that
+// could inject UCI lines are rejected); range/choice validation belongs to
+// the apply path, which knows the discovered schema.
+
+const MAX_OPTION_VALUES: usize = 512;
+const MAX_OPTION_VALUE_LEN: usize = 4096;
+
+fn validated_option_values(
+    values: &[EngineOptionValue],
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    if values.len() > MAX_OPTION_VALUES {
+        return Err(format!(
+            "too many engine option values (max {MAX_OPTION_VALUES})"
+        ));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for entry in values {
+        let name = entry.name.trim();
+        if name.is_empty() {
+            return Err("engine option name is required".into());
+        }
+        if name.chars().any(char::is_control) {
+            return Err("engine option name must not contain control characters".into());
+        }
+        if entry.value.chars().any(char::is_control) {
+            return Err("engine option value must not contain control characters".into());
+        }
+        if entry.value.len() > MAX_OPTION_VALUE_LEN {
+            return Err("engine option value is too long".into());
+        }
+        out.insert(name.to_string(), entry.value.clone());
+    }
+    Ok(out)
+}
+
+fn option_values_query(
+    conn: &Connection,
+    engine_id: &str,
+) -> Result<Vec<EngineOptionValue>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT option_name, value FROM engine_option_values
+              WHERE engine_id = ?1 ORDER BY option_name",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![engine_id], |row| {
+            Ok(EngineOptionValue {
+                name: row.get(0)?,
+                value: row.get(1)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// Every saved option value for a configured engine, including ones for
+/// options the engine does not currently announce.
+pub fn option_values(
+    conn: &Connection,
+    engine_id: &str,
+) -> Result<Vec<EngineOptionValue>, String> {
+    get_raw(conn, engine_id)?;
+    option_values_query(conn, engine_id)
+}
+
+/// Merge-upsert saved option values, or clear them all when `reset` is set.
+/// Returns the full saved set afterwards.
+pub fn set_option_values(
+    conn: &Connection,
+    input: &EngineOptionValuesInput,
+) -> Result<Vec<EngineOptionValue>, String> {
+    get_raw(conn, &input.engine_id)?;
+    let validated = validated_option_values(&input.values)?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start engine options save: {e}"))?;
+    if input.reset {
+        tx.execute(
+            "DELETE FROM engine_option_values WHERE engine_id = ?1",
+            params![input.engine_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let now = now_ms();
+    for (name, value) in &validated {
+        tx.execute(
+            "INSERT INTO engine_option_values
+               (engine_id, option_name, value, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(engine_id, option_name)
+             DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![input.engine_id, name, value, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit()
+        .map_err(|e| format!("cannot commit engine options save: {e}"))?;
+    option_values_query(conn, &input.engine_id)
+}
+
+/// Clear every saved option value for a configured engine.
+pub fn reset_option_values(
+    conn: &Connection,
+    engine_id: &str,
+) -> Result<Vec<EngineOptionValue>, String> {
+    set_option_values(
+        conn,
+        &EngineOptionValuesInput {
+            engine_id: engine_id.to_string(),
+            values: Vec::new(),
+            reset: true,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -623,6 +753,72 @@ mod tests {
             assert_eq!(listed[0].display_name, "TestFish");
             assert_eq!(listed[0].executable_path, engine);
         }
+    }
+
+    #[test]
+    fn saved_option_values_merge_reset_and_validate() {
+        let conn = open_test_db();
+        let dir = temp_dir("options");
+        let engine = fake_engine(&dir, "a", Some("TestFish"), Some("1.2"));
+        let created = create(&conn, &input("TestFish", &engine)).unwrap();
+        let value = |name: &str, value: &str| EngineOptionValue {
+            name: name.into(),
+            value: value.into(),
+        };
+        let set = |values: Vec<EngineOptionValue>| EngineOptionValuesInput {
+            engine_id: created.id.clone(),
+            values,
+            reset: false,
+        };
+
+        assert!(option_values(&conn, &created.id).unwrap().is_empty());
+
+        let saved = set_option_values(
+            &conn,
+            &set(vec![value("Threads", "4"), value("Hash", "256")]),
+        )
+        .unwrap();
+        assert_eq!(
+            saved,
+            vec![value("Hash", "256"), value("Threads", "4")],
+            "returned ordered by option name"
+        );
+
+        // Merge: updating one option keeps the others (including ones an
+        // engine may temporarily not announce).
+        let saved = set_option_values(&conn, &set(vec![value("Threads", "8")])).unwrap();
+        assert_eq!(saved, vec![value("Hash", "256"), value("Threads", "8")]);
+
+        // Duplicates in one payload: last wins.
+        let saved =
+            set_option_values(&conn, &set(vec![value("Hash", "64"), value("Hash", "128")])).unwrap();
+        assert_eq!(saved[0], value("Hash", "128"));
+
+        // Validation: control characters would inject UCI lines.
+        assert!(set_option_values(&conn, &set(vec![value("Threads", "4\nquit")]))
+            .unwrap_err()
+            .contains("control"));
+        assert!(set_option_values(&conn, &set(vec![value("", "1")]))
+            .unwrap_err()
+            .contains("required"));
+        assert!(option_values(&conn, "missing").unwrap_err().contains("not found"));
+
+        // Reset clears everything.
+        assert!(reset_option_values(&conn, &created.id).unwrap().is_empty());
+
+        // Deleting the engine removes its saved values with it.
+        set_option_values(&conn, &set(vec![value("Threads", "2")])).unwrap();
+        delete(&conn, &created.id).unwrap();
+        assert!(option_values(&conn, &created.id).is_err());
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM engine_option_values WHERE engine_id = ?1",
+                params![created.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

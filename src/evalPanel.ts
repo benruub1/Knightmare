@@ -29,6 +29,12 @@ import {
   threadsMax,
   type SystemLimits,
 } from './settings';
+import { createOptionControl } from './engineConfiguration/controls';
+import { applySystemLimits, normalizeOptionValue } from './engineConfiguration/types';
+import {
+  isMemoryHashOptionName,
+  type ResolvedQuickSetting,
+} from './engineConfiguration/quickSettings';
 
 /** Decimal places in evaluation text (1 = "0.1", 2 = "0.10"). */
 let evalDecimals = 1;
@@ -143,6 +149,10 @@ export function pvSans(fen: string, uciMoves: string[], limit = MAX_PV_MOVES): s
 export interface EvalPanelActions {
   onToggle(enabled: boolean): void;
   onSetting(key: keyof EngineSettings, value: number | string): void;
+  /** A dynamic engine quick setting changed (engine option name + value). */
+  onQuickSetting?(optionName: string, value: string): void;
+  /** The settings popover was opened; refresh engine-derived rows. */
+  onSettingsOpened?(): void;
   /** A PV move was clicked: play the line's moves up to and including it. */
   onPvClick(ucis: string[]): void;
   /** A line's wrap toggle flipped: persist the new expanded-index set. */
@@ -171,6 +181,15 @@ export class EvalPanel {
   private gaugeFill!: HTMLElement;
   private inputs: Partial<Record<keyof EngineSettings, HTMLInputElement | HTMLSelectElement>> = {};
   private valueEls: Partial<Record<keyof EngineSettings, HTMLElement>> = {};
+  private quickSettingsEl!: HTMLElement;
+  private quickEntriesEl!: HTMLElement;
+  private threadsRowEl?: HTMLElement;
+  private hashRowEl?: HTMLElement;
+  private hashLabelEl?: HTMLElement;
+  /** Slider-backed option metadata from the selected engine's quick settings;
+   *  absent for the built-in/unknown-engine fallback. */
+  private threadsEntry?: ResolvedQuickSetting;
+  private hashEntry?: ResolvedQuickSetting;
   private timeValueEl!: HTMLElement;
   private timeNumEl!: HTMLInputElement;
   private lastState?: ClientState;
@@ -327,16 +346,193 @@ export class EvalPanel {
     }
   }
 
+  /** Current Threads slider ceiling: the lower of the engine's announced
+   *  maximum and this machine's logical processors. */
+  private currentThreadsMax(): number {
+    const limit = threadsMax(this.limits);
+    const declared = this.threadsEntry?.declaredOption;
+    if (!declared) return limit;
+    const effective = applySystemLimits([declared], this.limits)[0];
+    return effective?.type === 'spin' ? Math.max(1, Math.min(limit, effective.max)) : limit;
+  }
+
+  /** Current Hash/RamLimitMb slider steps. The option's effective range is
+   *  always the lower of the engine's announced maximum and the system cap
+   *  (safe Hash cap for Hash, total RAM for Lc0's RamLimitMb). Its minimum is
+   *  kept when non-zero, and 0 (Lc0's "unlimited") is an explicit first step. */
+  private currentHashValues(): readonly number[] {
+    const declared = this.hashEntry?.declaredOption;
+    if (!declared || declared.type !== 'spin') {
+      return hashSliderValues(hashCapMb(this.limits));
+    }
+    const effective = applySystemLimits([declared], this.limits)[0];
+    if (!effective || effective.type !== 'spin') {
+      return hashSliderValues(hashCapMb(this.limits));
+    }
+    const max = Math.max(effective.min, effective.max);
+    if (max <= 0) return [max];
+    let values = hashSliderValues(max);
+    if (effective.min > 1) values = values.filter(value => value >= effective.min);
+    if (values.length === 0) values = [max];
+    if (effective.min <= 0 && values[0] !== 0) values = [0, ...values];
+    return values;
+  }
+
+  /** Rebind the dedicated Threads/Hash sliders to their current engine and
+   *  system ranges. */
+  private refreshQuickSliderBounds(): void {
+    const threads = this.inputs.threads as HTMLInputElement | undefined;
+    if (threads) {
+      threads.min = '1';
+      threads.max = String(this.currentThreadsMax());
+    }
+    const hash = this.inputs.hashMb as HTMLInputElement | undefined;
+    if (hash) {
+      hash.min = '0';
+      hash.max = String(Math.max(0, this.currentHashValues().length - 1));
+    }
+    const hashName = this.hashEntry?.option.name;
+    if (this.hashLabelEl) {
+      this.hashLabelEl.textContent =
+        hashName && isMemoryHashOptionName(hashName) ? hashName : 'Hash (MB)';
+    }
+  }
+
   /** Rebound the threads/hash sliders to the detected hardware and re-sync
    *  the open panel (or next open) against the new ranges. */
   applyLimits(limits: SystemLimits): void {
     this.limits = limits;
-    // threads/hash are always range inputs (only engineId is a select)
-    const threads = this.inputs.threads as HTMLInputElement | undefined;
-    const hash = this.inputs.hashMb as HTMLInputElement | undefined;
-    if (threads) threads.max = String(threadsMax(limits));
-    if (hash) hash.max = String(hashSliderValues(hashCapMb(limits)).length - 1);
+    this.refreshQuickSliderBounds();
     if (!this.settingsEl.hidden && this.lastState) this.syncSettings(this.lastState.settings);
+  }
+
+  /**
+   * Render the dynamic engine quick settings from the definitions the
+   * selected engine supports (NN Cache, Minibatch, …; Threads/Hash keep their
+   * sliders in this section, MultiPV binds to Multiple lines above).
+   * Entries come from `resolveQuickSettings`, so ranges and values match the
+   * extensive configuration window exactly — including system caps.
+   */
+  setQuickSettings(
+    entries: readonly ResolvedQuickSetting[],
+    supported: { threads: boolean; hash: boolean },
+  ): void {
+    if (this.threadsRowEl) this.threadsRowEl.hidden = !supported.threads;
+    if (this.hashRowEl) this.hashRowEl.hidden = !supported.hash;
+    this.threadsEntry = entries.find(entry => entry.definition.id === 'threads');
+    this.hashEntry = entries.find(entry => entry.definition.id === 'hash');
+    const genericEntries = entries.filter(entry => entry.definition.binding === 'generic');
+    this.refreshQuickSliderBounds();
+    const host = this.quickSettingsEl;
+    const entriesHost = this.quickEntriesEl;
+    if (!host || !entriesHost) return;
+    entriesHost.replaceChildren();
+    genericEntries.forEach((entry, index) => {
+      const rowEl = this.doc.createElement('div');
+      rowEl.className = 'ceval__setting ceval__quick-setting';
+      rowEl.dataset.quickSetting = entry.definition.id;
+      const label = this.doc.createElement('span');
+      label.className = 'ceval__label';
+      label.textContent = entry.definition.label;
+      const valueEl = this.doc.createElement('span');
+      valueEl.className = 'ceval__value';
+      valueEl.textContent = entry.activeValue ?? '';
+      if (entry.activeValue !== entry.value) {
+        valueEl.title = `Active: ${entry.activeValue ?? ''}`;
+      }
+      if (entry.definition.presets && entry.definition.presets.length > 0) {
+        rowEl.append(label, this.categoricalQuickControl(entry), valueEl);
+      } else {
+        const control = createOptionControl(this.doc, {
+          option: entry.option,
+          value: entry.value,
+          id: `quick-option-${index}`,
+          handlers: {
+            onValueChange: raw => {
+              const valid = normalizeOptionValue(entry.option, raw);
+              if (valid !== null) this.actions.onQuickSetting?.(entry.option.name, valid);
+              return valid !== null;
+            },
+            onButtonAction: () => undefined,
+          },
+        });
+        rowEl.append(label, control, valueEl);
+      }
+      entriesHost.append(rowEl);
+    });
+    host.hidden = genericEntries.length === 0 && !supported.threads && !supported.hash;
+    if (!this.settingsEl.hidden) {
+      if (this.lastState) this.syncSettings(this.lastState.settings);
+      this.positionSettings();
+    }
+  }
+
+  /**
+   * Categorical quick control in the shape of the search-time row: a preset
+   * select plus a typable numeric box showing the current value. Choosing a
+   * preset fills the box; typing a preset value selects that preset, typing
+   * anything else selects Custom. Commits through `onQuickSetting`.
+   */
+  private categoricalQuickControl(entry: ResolvedQuickSetting): HTMLElement {
+    const presets = entry.definition.presets!;
+    const wrap = this.doc.createElement('div');
+    wrap.className = 'ceval__quick-categorical';
+    let committed = entry.value ?? '';
+
+    const presetFor = (value: string) =>
+      presets.find(preset => String(preset.value) === value);
+    const select = this.doc.createElement('select');
+    select.setAttribute('aria-label', entry.definition.label);
+    for (const preset of presets) {
+      const item = this.doc.createElement('option');
+      item.value = String(preset.value);
+      item.textContent = preset.label;
+      select.append(item);
+    }
+    const customItem = this.doc.createElement('option');
+    customItem.value = '__custom__';
+    customItem.textContent = 'Custom';
+    select.append(customItem);
+    select.value = presetFor(committed) ? committed : '__custom__';
+
+    const input = this.doc.createElement('input');
+    input.type = 'number';
+    input.className = 'ceval__num';
+    input.min = '0';
+    input.step = '1';
+    input.value = committed;
+    input.setAttribute('aria-label', `${entry.definition.label} value`);
+
+    select.addEventListener('change', () => {
+      if (select.value === '__custom__') {
+        input.focus();
+        input.select();
+        return;
+      }
+      input.value = select.value;
+      committed = select.value;
+      this.actions.onQuickSetting?.(entry.option.name, select.value);
+    });
+    input.addEventListener('input', () => {
+      // Live position feedback like the time slider: a typed preset selects
+      // itself, anything else is Custom. Commits happen on change.
+      select.value = presetFor(input.value.trim()) ? input.value.trim() : '__custom__';
+    });
+    input.addEventListener('change', () => {
+      const valid = normalizeOptionValue(entry.option, input.value);
+      if (valid === null) {
+        input.value = committed;
+        select.value = presetFor(committed) ? committed : '__custom__';
+        return;
+      }
+      committed = valid;
+      input.value = valid;
+      select.value = presetFor(valid) ? valid : '__custom__';
+      this.actions.onQuickSetting?.(entry.option.name, valid);
+    });
+
+    wrap.append(select, input);
+    return wrap;
   }
 
   /** Install the persisted wrap-toggle state (loaded from settings) and
@@ -460,6 +656,12 @@ export class EvalPanel {
       span.textContent = text;
       return span;
     };
+    const groupTitle = (text: string): HTMLElement => {
+      const title = this.doc.createElement('div');
+      title.className = 'ceval__group-title';
+      title.textContent = text;
+      return title;
+    };
     const row = (labelText: string, ...controls: HTMLElement[]): HTMLElement => {
       const rowEl = this.doc.createElement('label');
       rowEl.className = 'ceval__setting';
@@ -567,6 +769,11 @@ export class EvalPanel {
     });
     this.inputs.multipleArrows = arrows;
 
+    const linesRow = row('Multiple lines', lines, valueSpan('multipleLines'));
+    const arrowsRow = row('Multiple arrows', arrows, valueSpan('multipleArrows'));
+
+    // Threads slider, bounded by the lower of the engine maximum and the
+    // machine's logical CPUs.
     const threads = slider('threads', 1, threadsMax(this.limits));
     threads.addEventListener('input', () => showValue('threads', threads.value));
     threads.addEventListener('change', () => {
@@ -575,27 +782,49 @@ export class EvalPanel {
     });
     this.inputs.threads = threads;
 
-    // Hash as a slider over the power-of-two intervals up to the machine's
-    // RAM-based cap (index → hashSliderValues(cap)[index]).
-    const hashValues = (): readonly number[] => hashSliderValues(hashCapMb(this.limits));
-    const hash = slider('hashMb', 0, hashValues().length - 1);
+    // Hash as a slider over logarithmic (power-of-two) steps — position 1 is
+    // 16 MB, 2 is 32 MB, … — up to the lower of the engine maximum and the
+    // machine's cap (safe Hash cap, or total RAM for Lc0's RamLimitMb).
+    const hash = slider('hashMb', 0, this.currentHashValues().length - 1);
     hash.addEventListener('input', () =>
-      showValue('hashMb', String(hashValues()[Number(hash.value)] ?? 16)),
+      showValue('hashMb', String(this.currentHashValues()[Number(hash.value)] ?? 16)),
     );
     hash.addEventListener('change', () => {
-      const mb = hashValues()[Number(hash.value)] ?? 16;
+      const mb = this.currentHashValues()[Number(hash.value)] ?? 16;
       showValue('hashMb', String(mb));
       this.actions.onSetting('hashMb', mb);
     });
     this.inputs.hashMb = hash;
 
+    const threadsRow = row('Threads', threads, valueSpan('threads'));
+    this.threadsRowEl = threadsRow;
+    const hashRow = row('Hash (MB)', hash, valueSpan('hashMb'));
+    this.hashRowEl = hashRow;
+    this.hashLabelEl = hashRow.querySelector<HTMLElement>('.ceval__label') ?? undefined;
+
+    // Engine quick settings: the Threads/Hash sliders above plus the
+    // dynamic entries filled in by setQuickSettings (categorical NN Cache /
+    // Minibatch controls). The whole section hides while the selected engine
+    // supports none of it.
+    this.quickSettingsEl = this.doc.createElement('div');
+    this.quickSettingsEl.className = 'ceval__quick-settings';
+    this.quickSettingsEl.dataset.quickSettings = '';
+    this.quickSettingsEl.hidden = true;
+    const quickTitle = this.doc.createElement('div');
+    quickTitle.className = 'ceval__group-title';
+    quickTitle.textContent = 'Engine Quick Settings';
+    this.quickEntriesEl = this.doc.createElement('div');
+    this.quickSettingsEl.append(quickTitle, threadsRow, hashRow, this.quickEntriesEl);
+    this.refreshQuickSliderBounds();
+
     el.append(
+      groupTitle('Engine'),
       row('Engine', engineSel),
+      groupTitle('Analysis'),
       timeRow,
-      row('Multiple lines', lines, valueSpan('multipleLines')),
-      row('Multiple arrows', arrows, valueSpan('multipleArrows')),
-      row('Threads', threads, valueSpan('threads')),
-      row('Hash (MB)', hash, valueSpan('hashMb')),
+      linesRow,
+      arrowsRow,
+      this.quickSettingsEl,
     );
   }
 
@@ -607,6 +836,7 @@ export class EvalPanel {
     if (open) {
       if (this.lastState) this.syncSettings(this.lastState.settings);
       this.positionSettings();
+      this.actions.onSettingsOpened?.();
     }
     this.syncOverlay();
   }
@@ -670,11 +900,8 @@ export class EvalPanel {
     this.syncTime(s);
     sync(this.inputs.multipleLines, String(s.multipleLines));
     sync(this.inputs.multipleArrows, String(s.multipleArrows));
-    sync(this.inputs.threads, String(Math.min(s.threads, threadsMax(this.limits))));
-    sync(
-      this.inputs.hashMb,
-      String(hashSliderIndex(s.hashMb, hashSliderValues(hashCapMb(this.limits)))),
-    );
+    sync(this.inputs.threads, String(Math.min(s.threads, this.currentThreadsMax())));
+    sync(this.inputs.hashMb, String(hashSliderIndex(s.hashMb, this.currentHashValues())));
     show('multipleLines', String(s.multipleLines));
     show('multipleArrows', String(s.multipleArrows));
     show('threads', String(s.threads));

@@ -160,7 +160,12 @@ export const withPgnHeaders = (pgn: string, patch: Record<string, string | null>
       if (at >= 0) lines.splice(at, 1);
       continue;
     }
-    const line = `[${key} "${value.replace(/"/g, '\\"')}"]`;
+    const escaped = value
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/\r/g, ' ')
+      .replace(/\n/g, ' ');
+    const line = `[${key} "${escaped}"]`;
     if (at >= 0) lines[at] = line;
     else lines.push(line);
   }

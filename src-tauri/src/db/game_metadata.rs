@@ -22,7 +22,7 @@
 /// extracted (the reason lands in `ExtractedMetadata::errors` /
 /// `games.metadata_extraction_error`); NULL fields alone never mean
 /// "unprocessed".
-pub(crate) const METADATA_EXTRACTED_VERSION: i64 = 4;
+pub(crate) const METADATA_EXTRACTED_VERSION: i64 = 5;
 
 /// The header-derived metadata of one PGN document, exactly as previously
 /// lifted per call site: raw quoted tag values, with Elo and OpeningPly
@@ -41,6 +41,10 @@ pub struct ExtractedMetadata {
     pub eco: Option<String>,
     pub opening: Option<String>,
     pub opening_ply: Option<i64>,
+    /// Game-level comment: leading movetext `{ ... }` comment(s) (shape
+    /// directives stripped), or a `[comments "..."]` / `[comment "..."]`
+    /// header when no leading comment is present.
+    pub comments: Option<String>,
     /// Mainline half-moves (depth-0 SAN tokens). `None` when the PGN has
     /// no countable movetext; a movetext containing only a result token
     /// counts as 0.
@@ -88,6 +92,181 @@ pub(crate) fn extract_header(pgn: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Parse one tag line into its key and raw quoted value. Tolerant of stray
+/// whitespace; returns `None` for lines that are not tag pairs.
+fn parse_tag_line(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim().strip_prefix('[')?.trim_start();
+    let key_end = rest.find(|c: char| c.is_whitespace() || c == '"' || c == ']')?;
+    if key_end == 0 {
+        return None;
+    }
+    let key = &rest[..key_end];
+    let rest = rest[key_end..].trim_start().strip_prefix('"')?;
+    let end = rest.rfind('"')?;
+    Some((key, &rest[..end]))
+}
+
+/// Decode the standard PGN tag escapes (`\"`, `\\`, `\n`, `\r`).
+fn unescape_tag_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Locate a `[comments "…"]` / `[comment "…"]` header (case-insensitive).
+/// The outer `Some` means such a header line exists; the inner value is its
+/// decoded, trimmed text (empty -> `None`).
+pub(crate) fn comment_header(pgn: &str) -> Option<Option<String>> {
+    let mut saw_tag = false;
+    for line in pgn.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if saw_tag {
+                break;
+            }
+            continue;
+        }
+        let Some((key, raw)) = parse_tag_line(trimmed) else {
+            if saw_tag {
+                break;
+            }
+            continue;
+        };
+        saw_tag = true;
+        if !key.eq_ignore_ascii_case("comments") && !key.eq_ignore_ascii_case("comment") {
+            continue;
+        }
+        let value = unescape_tag_value(raw);
+        let trimmed = value.trim();
+        return Some(if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        });
+    }
+    None
+}
+
+/// Read a `[comments "…"]` / `[comment "…"]` header (case-insensitive).
+fn extract_comments_header(pgn: &str) -> Option<String> {
+    comment_header(pgn).flatten()
+}
+
+/// Remove `[%csl ...]` / `[%cal ...]` shape directives from a comment text,
+/// mirroring the frontend parser (malformed directives stay in the text).
+pub(crate) fn strip_shape_directives(text: &str) -> String {
+    fn valid_directive(directive: &str) -> bool {
+        let Some(rest) = directive
+            .strip_prefix("[%csl")
+            .or_else(|| directive.strip_prefix("[%cal"))
+        else {
+            return false;
+        };
+        let Some(rest) = rest.strip_suffix(']') else {
+            return false;
+        };
+        let Some(rest) = rest.strip_prefix(' ') else {
+            return false;
+        };
+        if rest.is_empty() {
+            return false;
+        }
+        for spec in rest.split(',') {
+            let bytes = spec.as_bytes();
+            if bytes.len() != 3 && bytes.len() != 5 {
+                return false;
+            }
+            if !matches!(bytes[0], b'R' | b'G' | b'Y' | b'B') {
+                return false;
+            }
+            if !(b'a'..=b'h').contains(&bytes[1]) || !(b'1'..=b'8').contains(&bytes[2]) {
+                return false;
+            }
+            if bytes.len() == 5
+                && (!(b'a'..=b'h').contains(&bytes[3]) || !(b'1'..=b'8').contains(&bytes[4]))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[%") {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        if let Some(end) = tail.find(']') {
+            let directive = &tail[..=end];
+            if valid_directive(directive) {
+                rest = &tail[end + 1..];
+                continue;
+            }
+        }
+        out.push_str("[%");
+        rest = &tail[2..];
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// Extract the leading root brace comment(s) of the movetext, if any.
+pub(crate) fn extract_root_comment(pgn: &str) -> Option<String> {
+    let movetext = &pgn[movetext_start(pgn)..];
+    let bytes = movetext.as_bytes();
+    let mut index = 0usize;
+    let mut texts = Vec::new();
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index < bytes.len() && bytes[index] == b'%' {
+            index = skip_line(bytes, index + 1);
+            continue;
+        }
+        if index >= bytes.len() || bytes[index] != b'{' {
+            break;
+        }
+        let Some(end) = bytes[index + 1..].iter().position(|&b| b == b'}') else {
+            break;
+        };
+        let raw = &movetext[index + 1..index + 1 + end];
+        let text = strip_shape_directives(raw);
+        if !text.is_empty() {
+            texts.push(text);
+        }
+        index += end + 2;
+    }
+    if texts.is_empty() {
+        None
+    } else {
+        Some(texts.join("\n"))
+    }
+}
+
+/// Extract the game-level comment from leading root brace comments, falling
+/// back to a `[comments "…"]` / `[comment "…"]` header.
+pub(crate) fn extract_game_comment(pgn: &str) -> Option<String> {
+    extract_root_comment(pgn).or_else(|| extract_comments_header(pgn))
+}
+
 /// Parse an Elo rating header. Empty, non-numeric and out-of-range values are
 /// "not recorded" rather than errors: imported PGNs commonly carry `?` or `-`.
 pub(crate) fn parse_elo(value: &str) -> Option<i64> {
@@ -111,6 +290,7 @@ pub(crate) fn extract(pgn: &str) -> ExtractedMetadata {
         opening: extract_header(pgn, "Opening"),
         opening_ply: extract_header(pgn, "OpeningPly")
             .and_then(|value| value.trim().parse::<i64>().ok()),
+        comments: extract_game_comment(pgn),
         ply_count: None,
         time_control_raw: None,
         time_control: None,
@@ -417,6 +597,7 @@ pub(crate) struct StoredBackfillRow {
     pub site: Option<String>,
     pub round: Option<String>,
     pub result: Option<String>,
+    pub comments: Option<String>,
     pub time_control_raw: Option<String>,
     pub time_control_json: Option<String>,
     pub time_control_base_seconds: Option<i64>,
@@ -478,6 +659,12 @@ fn plan_record(stored: &StoredBackfillRow) -> RecordPlan {
     let user_text = |stored_v: &Option<String>, new: &Option<String>| {
         ProposedValue::Text(stored_v.clone().or_else(|| new.clone()))
     };
+    let stored_comments = stored
+        .comments
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
     let values = vec![
         ("ply_count", derived_int(&stored.ply_count, extracted.ply_count)),
         ("eco", derived_text(&stored.eco, &extracted.eco)),
@@ -492,6 +679,7 @@ fn plan_record(stored: &StoredBackfillRow) -> RecordPlan {
         ("event", user_text(&stored.event, &extracted.event)),
         ("site", user_text(&stored.site, &extracted.site)),
         ("round", user_text(&stored.round, &extracted.round)),
+        ("comments", user_text(&stored_comments, &extracted.comments)),
         (
             "time_control_raw",
             derived_text(&stored.time_control_raw, &extracted.time_control_raw),
@@ -549,6 +737,14 @@ fn stored_value<'a>(stored: &'a StoredBackfillRow, field: &str) -> ProposedValue
         "event" => ProposedValue::Text(stored.event.clone()),
         "site" => ProposedValue::Text(stored.site.clone()),
         "round" => ProposedValue::Text(stored.round.clone()),
+        "comments" => ProposedValue::Text(
+            stored
+                .comments
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
+        ),
         "time_control_raw" => ProposedValue::Text(stored.time_control_raw.clone()),
         "time_control_json" => ProposedValue::Text(stored.time_control_json.clone()),
         "time_control_base_seconds" => ProposedValue::Int(stored.time_control_base_seconds),
@@ -572,7 +768,7 @@ fn select_backfill_batch(
             "SELECT id, pgn, ply_count, eco, opening, opening_ply, white_elo, black_elo, \
              date, event, site, round, result, time_control_raw, time_control_json, \
              time_control_base_seconds, time_control_increment_seconds, \
-             time_control_category, metadata_extraction_error FROM games \
+             time_control_category, metadata_extraction_error, comments FROM games \
              WHERE metadata_extracted_version < ?1 AND (?2 IS NULL OR id > ?2) \
              ORDER BY id LIMIT ?3",
         )
@@ -601,6 +797,7 @@ fn select_backfill_batch(
                     time_control_increment_seconds: row.get(16)?,
                     time_control_category: row.get(17)?,
                     metadata_extraction_error: row.get(18)?,
+                    comments: row.get(19)?,
                 })
             },
         )
@@ -701,6 +898,7 @@ pub(crate) fn metadata_backfill_dry_run(
         "site",
         "round",
         "result",
+        "comments",
         "time_control_raw",
         "time_control_json",
         "time_control_base_seconds",
@@ -859,6 +1057,16 @@ pub(crate) fn metadata_backfill_dry_run(
                 "result",
                 stored.result.clone(),
                 extracted.result.clone(),
+            ),
+            (
+                "comments",
+                stored
+                    .comments
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string),
+                extracted.comments.clone(),
             ),
         ];
         for (field, existing, header) in &protected {
@@ -1148,7 +1356,7 @@ pub(crate) fn validate_san_token(token: &str) -> Result<(), String> {
 /// Byte index where movetext begins: after the tag block and its separating
 /// blank line, or the start of the text when there are no tags. (Same rule
 /// the explorer's replay uses.)
-fn movetext_start(pgn: &str) -> usize {
+pub(crate) fn movetext_start(pgn: &str) -> usize {
     let mut pos = 0;
     let mut saw_tag = false;
     for line in pgn.split_inclusive('\n') {
@@ -1311,8 +1519,9 @@ pub(crate) struct BackfillReport {
 /// carry the current version afterwards, values are only written when they
 /// differ (otherwise just the version stamp), and already-processed rows
 /// are never selected again. A failed ply extraction keeps the stored
-/// count, and user-managed data (comments, memberships, participants) is
-/// out of reach here.
+/// count, and existing user data (non-empty comments, memberships,
+/// participants) is preserved; an empty comments column recovers the PGN's
+/// game comment once.
 pub(crate) fn backfill_metadata(
     conn: &rusqlite::Connection,
 ) -> Result<BackfillReport, String> {
@@ -1324,8 +1533,8 @@ pub(crate) fn backfill_metadata(
             .prepare(
                 "SELECT id, pgn, ply_count, metadata_extraction_error, \
                  time_control_raw, time_control_json, time_control_base_seconds, \
-                 time_control_increment_seconds, time_control_category FROM games \
-                 WHERE metadata_extracted_version < ?1 AND (?2 IS NULL OR id > ?2) \
+                 time_control_increment_seconds, time_control_category, comments \
+                 FROM games WHERE metadata_extracted_version < ?1 AND (?2 IS NULL OR id > ?2) \
                  ORDER BY id LIMIT 500",
             )
             .map_err(|e| e.to_string())?;
@@ -1339,6 +1548,7 @@ pub(crate) fn backfill_metadata(
             Option<String>,
             Option<i64>,
             Option<i64>,
+            Option<String>,
             Option<String>,
         )> = stmt
             .query_map(
@@ -1354,6 +1564,7 @@ pub(crate) fn backfill_metadata(
                         row.get(6)?,
                         row.get(7)?,
                         row.get(8)?,
+                        row.get(9)?,
                     ))
                 },
             )
@@ -1365,7 +1576,7 @@ pub(crate) fn backfill_metadata(
             break;
         }
         let mut tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        for (id, pgn, stored_ply, stored_error, stored_raw, stored_json, stored_base, stored_inc, stored_category) in
+        for (id, pgn, stored_ply, stored_error, stored_raw, stored_json, stored_base, stored_inc, stored_category, stored_comments) in
             &rows
         {
             report.processed += 1;
@@ -1378,13 +1589,22 @@ pub(crate) fn backfill_metadata(
             let json = time_control_json(&extracted.time_control);
             // A failed ply extraction never erases a stored valid count.
             let new_ply = extracted.ply_count.or(*stored_ply);
+            // Existing user comments always win; only null/empty comments
+            // are recovered from the PGN's game comment.
+            let new_comments = stored_comments
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+                .or_else(|| extracted.comments.clone());
             let changed = *stored_ply != new_ply
                 || *stored_error != error
                 || *stored_raw != extracted.time_control_raw
                 || *stored_json != json
                 || *stored_base != extracted.time_control_base_seconds
                 || *stored_inc != extracted.time_control_increment_seconds
-                || *stored_category != extracted.time_control_category;
+                || *stored_category != extracted.time_control_category
+                || *stored_comments != new_comments;
             // One savepoint per row so a single bad row cannot abort the pass.
             let mut savepoint = tx.savepoint().map_err(|e| e.to_string())?;
             // Unchanged metadata gets the version stamp only, so a data
@@ -1394,8 +1614,9 @@ pub(crate) fn backfill_metadata(
                     "UPDATE games SET ply_count = ?1, metadata_extracted_version = ?2, \
                      metadata_extraction_error = ?3, time_control_raw = ?4, \
                      time_control_json = ?5, time_control_base_seconds = ?6, \
-                     time_control_increment_seconds = ?7, time_control_category = ?8 \
-                     WHERE id = ?9",
+                     time_control_increment_seconds = ?7, time_control_category = ?8, \
+                     comments = ?9 \
+                     WHERE id = ?10",
                     params![
                         new_ply,
                         METADATA_EXTRACTED_VERSION,
@@ -1405,6 +1626,7 @@ pub(crate) fn backfill_metadata(
                         extracted.time_control_base_seconds,
                         extracted.time_control_increment_seconds,
                         extracted.time_control_category,
+                        new_comments,
                         id
                     ],
                 )
@@ -1511,6 +1733,25 @@ mod tests {
     }
 
     #[test]
+    fn extract_reads_game_comments_from_root_braces_and_comment_headers() {
+        let root = extract("[White \"A\"]\n\n{ opening note } 1. e4 { move note } e5 *");
+        assert_eq!(root.comments.as_deref(), Some("opening note"));
+        let multiple = extract("{ first idea } { second idea } 1. e4 *");
+        assert_eq!(multiple.comments.as_deref(), Some("first idea\nsecond idea"));
+        let shape_only = extract("{ [%cal Ge2e4] } 1. e4 *");
+        assert_eq!(shape_only.comments, None);
+        let header = extract("[comments \"Header note\"]\n\n1. e4 *");
+        assert_eq!(header.comments.as_deref(), Some("Header note"));
+        let mixed_case = extract("[Comment \"Case note\"]\n\n1. e4 *");
+        assert_eq!(mixed_case.comments.as_deref(), Some("Case note"));
+        let escaped = extract("[comments \"say \\\"hi\\\"\"]\n\n1. e4 *");
+        assert_eq!(escaped.comments.as_deref(), Some("say \"hi\""));
+        let both = extract("[comments \"Header\"]\n\n{ Root } 1. e4 *");
+        assert_eq!(both.comments.as_deref(), Some("Root"));
+        assert_eq!(extract("1. e4 *").comments, None);
+    }
+
+    #[test]
     fn extract_treats_absent_and_garbage_headers_as_not_recorded() {
         let extracted = extract("[White \"?\"]\n[WhiteElo \"-\"]\n[OpeningPly \"soon\"]\n\n1. e4 *");
         assert_eq!(extracted.white_name.as_deref(), Some("?"));
@@ -1569,7 +1810,7 @@ mod tests {
         .expect("legacy game");
         conn.execute(
             "INSERT INTO games (id, pgn, provider_id, classification, ply_count, metadata_extracted_version, created_at, modified_at) \
-             VALUES ('g-done', '1. d4 *', 'provider-system-otb', 'otb', 1, 4, 1, 1)",
+             VALUES ('g-done', '1. d4 *', 'provider-system-otb', 'otb', 1, 5, 1, 1)",
             [],
         )
         .expect("processed game");
@@ -1592,6 +1833,64 @@ mod tests {
         let second = backfill_ply_counts(&conn).expect("backfill again");
         assert_eq!(second.processed, 0, "processed rows are never selected again");
         assert_eq!(second.updated, 0);
+    }
+
+    #[test]
+    fn backfill_recovers_pgn_comments_without_overwriting_existing_ones() {
+        let conn = crate::db::open_test_db();
+        for (id, pgn, comments, version) in [
+            (
+                "g-root",
+                "{ recovered from root } 1. e4 *",
+                None::<&str>,
+                0,
+            ),
+            (
+                "g-header",
+                "[comments \"recovered from header\"]\n\n1. d4 *",
+                None,
+                4,
+            ),
+            ("g-empty", "{ recovered from empty } 1. b3 *", Some(""), 4),
+            ("g-keep", "{ from pgn } 1. c4 *", Some("keep me"), 4),
+        ] {
+            conn.execute(
+                "INSERT INTO games (id, pgn, provider_id, classification, comments, \
+                 metadata_extracted_version, created_at, modified_at) \
+                 VALUES (?1, ?2, 'provider-system-otb', 'otb', ?3, ?4, 1, 1)",
+                rusqlite::params![id, pgn, comments, version],
+            )
+            .expect("legacy game");
+        }
+
+        let report = backfill_metadata(&conn).expect("backfill");
+        assert_eq!(report.processed, 4);
+        assert_eq!(report.failed, 0);
+        let comments = |id: &str| -> (Option<String>, i64) {
+            conn.query_row(
+                "SELECT comments, metadata_extracted_version FROM games WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            comments("g-root"),
+            (Some("recovered from root".into()), METADATA_EXTRACTED_VERSION)
+        );
+        assert_eq!(
+            comments("g-header"),
+            (Some("recovered from header".into()), METADATA_EXTRACTED_VERSION)
+        );
+        assert_eq!(
+            comments("g-empty"),
+            (Some("recovered from empty".into()), METADATA_EXTRACTED_VERSION)
+        );
+        assert_eq!(
+            comments("g-keep"),
+            (Some("keep me".into()), METADATA_EXTRACTED_VERSION)
+        );
+        assert_eq!(backfill_metadata(&conn).expect("again").processed, 0);
     }
 
     #[test]

@@ -164,6 +164,23 @@ export class App {
     else this.jump(this.path);
   }
 
+  /** Replace (or clear) the game-level root comment without moving the
+   *  board or firing navigation events. Used to keep the save dialog's
+   *  Comments field — and a reopened library game — in sync with the PGN's
+   *  game comment. */
+  setGameComment(text: string, options: { dirty?: boolean } = {}): void {
+    const trimmed = text.trim();
+    const previous = [...(this.tree.root.comments ?? [])];
+    if (!trimmed) {
+      for (const c of previous) this.tree.deleteCommentAt(c.id, '');
+    } else {
+      const keep = previous[0] ?? { id: `u${++commentSeq}`, by: 'me', text: trimmed };
+      this.tree.setCommentAt({ ...keep, text: trimmed }, '');
+      for (const c of previous.slice(1)) this.tree.deleteCommentAt(c.id, '');
+    }
+    if (options.dirty ?? true) this.dirty = true;
+  }
+
   // Context-menu comment editor: the dialog owns one text field per node, so
   // saving folds the node's comments into a single one (keeping the first
   // comment's identity) and empty text clears them all.

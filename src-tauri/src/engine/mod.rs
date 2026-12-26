@@ -7,7 +7,10 @@
 // change / stop / quit, and any event whose gen is no longer current must be
 // dropped (the frontend also drops, belt and braces).
 
-use std::collections::VecDeque;
+pub mod configuration;
+pub mod uci;
+
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -20,7 +23,15 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::handle::EngineHandle;
+use crate::engine::configuration::apply::{
+    changed_restart_options, validate_actions, validate_values, ConfigureOptionsInput,
+    ConfigureOptionsResult, RejectedOption,
+};
+use crate::engine::configuration::discovery::{DiscoveredOptions, EngineOptionsSnapshot};
+use crate::engine::configuration::models::{UciOption, UciOptionKind};
+use crate::engine::uci::commands::{go_command_limits, setoption, setoption_button};
+use crate::engine::uci::parser::{parse_line, ParsedLine, Score};
+use crate::handle::{DbHandle, EngineHandle};
 
 pub const ENGINE_EVENT: &str = "engine://update";
 
@@ -152,14 +163,6 @@ fn engine_bin_candidates() -> &'static [&'static str] {
     CANDIDATES
 }
 
-/// UCI score, side-to-move perspective as the engine reports it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum Score {
-    Cp { cp: i32 },
-    Mate { mate: i32 },
-}
-
 /// Payload of `engine://update`. Frontend matches on `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -213,134 +216,6 @@ struct SearchToken {
     gen: u64,
     fen: String,
     epoch: u64,
-}
-
-#[derive(Debug, PartialEq)]
-pub struct InfoLine {
-    pub depth: u32,
-    pub multipv: u32,
-    pub score: Score,
-    pub nodes: u64,
-    pub millis: u64,
-    pub pv: Vec<String>,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum ParsedLine {
-    UciOk,
-    ReadyOk,
-    Id {
-        kind: String,
-        value: String,
-    },
-    Info(InfoLine),
-    InfoString(String),
-    Bestmove {
-        bestmove: Option<String>,
-        ponder: Option<String>,
-    },
-}
-
-/// Parse one stdout line. Returns None for anything uninteresting
-/// (option dumps, info lines without a score, unknown noise).
-pub fn parse_line(line: &str) -> Option<ParsedLine> {
-    let line = line.trim_end();
-    if line == "uciok" {
-        return Some(ParsedLine::UciOk);
-    }
-    if line == "readyok" {
-        return Some(ParsedLine::ReadyOk);
-    }
-    if let Some(rest) = line.strip_prefix("id ") {
-        if let Some((kind, value)) = rest.split_once(' ') {
-            if !value.trim().is_empty() {
-                return Some(ParsedLine::Id {
-                    kind: kind.to_string(),
-                    value: value.trim().to_string(),
-                });
-            }
-        }
-    }
-    if let Some(rest) = line.strip_prefix("info string ") {
-        return Some(ParsedLine::InfoString(rest.to_string()));
-    }
-    if let Some(rest) = line.strip_prefix("info ") {
-        return parse_info(rest);
-    }
-    if let Some(rest) = line.strip_prefix("bestmove ") {
-        let mut tokens = rest.split_whitespace();
-        let first = tokens.next().unwrap_or("");
-        let bestmove = if first == "(none)" {
-            None
-        } else {
-            Some(first.to_string())
-        };
-        let ponder = if tokens.next() == Some("ponder") {
-            tokens.next().map(|s| s.to_string())
-        } else {
-            None
-        };
-        return Some(ParsedLine::Bestmove { bestmove, ponder });
-    }
-    None
-}
-
-fn parse_info(rest: &str) -> Option<ParsedLine> {
-    let tokens: Vec<&str> = rest.split_whitespace().collect();
-    let mut depth = None;
-    let mut multipv = 1u32;
-    let mut nodes = 0u64;
-    let mut millis = 0u64;
-    let mut score = None;
-    let mut pv: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        match tokens[i] {
-            "depth" if i + 1 < tokens.len() => {
-                depth = tokens[i + 1].parse().ok();
-                i += 2;
-            }
-            "multipv" if i + 1 < tokens.len() => {
-                multipv = tokens[i + 1].parse().unwrap_or(1);
-                i += 2;
-            }
-            "nodes" if i + 1 < tokens.len() => {
-                nodes = tokens[i + 1].parse().unwrap_or(0);
-                i += 2;
-            }
-            "time" if i + 1 < tokens.len() => {
-                millis = tokens[i + 1].parse().unwrap_or(0);
-                i += 2;
-            }
-            "score" if i + 2 < tokens.len() => {
-                let kind = tokens[i + 1];
-                let value: i32 = tokens[i + 2].parse().ok()?;
-                score = match kind {
-                    "cp" => Some(Score::Cp { cp: value }),
-                    "mate" => Some(Score::Mate { mate: value }),
-                    _ => None,
-                };
-                i += 3;
-                // skip an optional lowerbound/upperbound token
-                if i < tokens.len() && (tokens[i] == "lowerbound" || tokens[i] == "upperbound") {
-                    i += 1;
-                }
-            }
-            "pv" => {
-                pv = tokens[i + 1..].iter().map(|s| s.to_string()).collect();
-                break;
-            }
-            _ => i += 1,
-        }
-    }
-    Some(ParsedLine::Info(InfoLine {
-        depth: depth?,
-        multipv,
-        score: score?,
-        nodes,
-        millis,
-        pv,
-    }))
 }
 
 /// Locate the configured UCI engine executable.
@@ -426,6 +301,8 @@ pub struct EngineProbe {
     pub name: Option<String>,
     pub version: Option<String>,
     pub author: Option<String>,
+    /// Every option the engine announced during the handshake, in order.
+    pub options: Vec<UciOption>,
 }
 
 /// An example of a complete absolute executable path for this platform.
@@ -639,6 +516,7 @@ fn probe_engine_with_timeout(raw_path: &str, timeout: Duration) -> Result<Engine
             let slice = (deadline - now).min(Duration::from_millis(50));
             match line_rx.recv_timeout(slice) {
                 Ok(line) => match parse_line(&line) {
+                    Some(ParsedLine::Option(option)) => probe.options.push(option),
                     Some(ParsedLine::Id { kind, value }) => match kind.as_str() {
                         "name" => {
                             probe.version = detect_version(&value);
@@ -827,6 +705,20 @@ pub struct EngineShared {
     lifecycle: Mutex<()>,
     /// The authoritative search whose output is currently being emitted.
     active: Mutex<Option<SearchToken>>,
+    /// Options announced by the current process's `uci` handshake. Cleared on
+    /// every spawn: the set can change with backend, network, or engine build.
+    options: Mutex<DiscoveredOptions>,
+    /// Explicit user values for the selected engine (the saved preferences).
+    /// Survives respawns so a fresh process reapplies them; cleared when the
+    /// selected executable changes.
+    desired_options: Mutex<std::collections::BTreeMap<String, String>>,
+    /// Values the current process has confirmed via an `isready` sync.
+    /// Reset on every spawn — until then this process runs engine defaults.
+    active_options: Mutex<std::collections::BTreeMap<String, String>>,
+    /// Spawn epoch the last successful apply belonged to, and the desired
+    /// snapshot it applied. Together they make re-applying idempotent.
+    applied_epoch: AtomicU64,
+    applied_snapshot: Mutex<std::collections::BTreeMap<String, String>>,
     /// Set when a `stop` was not acknowledged. The process cannot be reused
     /// safely because its late `bestmove` could be attributed to the next
     /// search; the next analyse restarts it.
@@ -877,6 +769,82 @@ impl EngineShared {
         // never stall the reader or another command.
         self.debug(&format!(">> {cmd}"));
         Ok(())
+    }
+
+    /// Write a per-search slider value under the engine's own spelling of
+    /// the option (matched by normalized alias), or skip it entirely when
+    /// the engine does not announce any alias. Engines ignore unknown
+    /// `setoption` names, but writing a wrong name would silently lose the
+    /// setting — resolving against discovery avoids that.
+    fn write_option_for_aliases(&self, aliases: &[&str], value: &str) -> Result<(), String> {
+        let normalize = |name: &str| -> String {
+            name.chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .map(|ch| ch.to_ascii_lowercase())
+                .collect()
+        };
+        let wanted: Vec<String> = aliases.iter().map(|alias| normalize(alias)).collect();
+        let schema = self.options.lock().unwrap().snapshot();
+        if let Some(option) = schema
+            .iter()
+            .find(|option| wanted.iter().any(|alias| alias == &normalize(&option.name)))
+        {
+            self.write(&setoption(&option.name, value)?)?;
+        }
+        Ok(())
+    }
+
+    /// Write the slider-backed hash/memory value to whichever spelling the
+    /// engine announced. Lc0 has no Hash option; its RamLimitMb is the
+    /// equivalent and can be zero ("unlimited") or above Stockfish's 2048 MB
+    /// range, so it is clamped against its announced engine bounds and total
+    /// system RAM instead of the Stockfish Hash ceiling.
+    fn write_hash_option(&self, requested: u32) -> Result<(), String> {
+        let normalize = |name: &str| -> String {
+            name.chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .map(|ch| ch.to_ascii_lowercase())
+                .collect()
+        };
+        let classic = ["hash", "hashsize", "hashmb", "transpositiontablesize"]
+            .iter()
+            .map(|alias| normalize(alias))
+            .collect::<Vec<_>>();
+        let memory = ["ramlimitmb", "ramlimit"]
+            .iter()
+            .map(|alias| normalize(alias))
+            .collect::<Vec<_>>();
+        let schema = self.options.lock().unwrap().snapshot();
+        let Some(option) = schema.iter().find(|option| {
+            let key = normalize(&option.name);
+            classic.iter().chain(memory.iter()).any(|alias| alias == &key)
+        }) else {
+            return Ok(());
+        };
+        let is_memory = memory.iter().any(|alias| alias == &normalize(&option.name));
+        let value = match &option.kind {
+            UciOptionKind::Spin { min, max, .. } => {
+                let low = (*min).max(0) as u32;
+                let high = (*max).max(0) as u32;
+                let base = if is_memory {
+                    requested
+                } else {
+                    effective_hash(requested)
+                };
+                let mut clamped = base.clamp(low.min(high), high);
+                if is_memory {
+                    if let Some(ram) = read_total_ram_mb() {
+                        let cap = ram.min(u32::MAX as u64) as u32;
+                        if cap > 0 {
+                            clamped = clamped.min(cap.max(low));
+                        }
+                    }
+                }
+                clamped
+            }
+            _ => requested,
+        };
+        self.write(&setoption(&option.name, &value.to_string())?)
     }
 
     fn emit(&self, event: EngineEvent) {
@@ -1086,6 +1054,12 @@ impl EngineShared {
             inner.new_game_sent = false;
         }
         *shared.identity.lock().unwrap() = IdentityState::default();
+        shared.options.lock().unwrap().clear();
+        // A fresh process runs engine defaults until desired values are
+        // re-applied; desired itself survives the respawn on purpose.
+        shared.active_options.lock().unwrap().clear();
+        shared.applied_snapshot.lock().unwrap().clear();
+        shared.applied_epoch.store(0, Ordering::SeqCst);
         *shared.identity_ready.lock().unwrap() = false;
         *shared.handshake_ready.lock().unwrap() = false;
         *shared.active.lock().unwrap() = None;
@@ -1258,10 +1232,12 @@ impl EngineShared {
 
         let multipv = effective_multipv(multipv);
         let threads = effective_threads(threads);
-        let hash_mb = effective_hash(hash_mb);
-        self.write(&format!("setoption name Threads value {threads}"))?;
-        self.write(&format!("setoption name Hash value {hash_mb}"))?;
-        self.write(&format!("setoption name MultiPV value {multipv}"))?;
+        self.write_option_for_aliases(
+            &["Threads", "ThreadCount", "NumThreads", "Cores", "CpuCores"],
+            &threads.to_string(),
+        )?;
+        self.write_hash_option(hash_mb)?;
+        self.write_option_for_aliases(&["MultiPV"], &multipv.to_string())?;
         let need_new_game = !self.inner.lock().unwrap().new_game_sent;
         if need_new_game {
             // Clear before writing: a fast `readyok` must not be overwritten.
@@ -1348,6 +1324,14 @@ fn reader_loop(shared: Arc<EngineShared>, stdout: ChildStdout, epoch: u64) {
                     gen: shared.gen.load(Ordering::SeqCst),
                     status: "ready".into(),
                 });
+            }
+            Some(ParsedLine::Option(option)) => {
+                shared.debug(&format!(
+                    "<< option name {} type {}",
+                    option.name,
+                    option.type_name()
+                ));
+                shared.options.lock().unwrap().push(option);
             }
             Some(ParsedLine::Id { kind, value }) => {
                 shared.debug(&format!("<< id {kind} {value}"));
@@ -1547,6 +1531,11 @@ impl EngineState {
             command_lock: Mutex::new(()),
             lifecycle: Mutex::new(()),
             active: Mutex::new(None),
+            options: Mutex::new(DiscoveredOptions::default()),
+            desired_options: Mutex::new(std::collections::BTreeMap::new()),
+            active_options: Mutex::new(std::collections::BTreeMap::new()),
+            applied_epoch: AtomicU64::new(0),
+            applied_snapshot: Mutex::new(std::collections::BTreeMap::new()),
             needs_restart: AtomicBool::new(false),
             identity: Mutex::new(IdentityState::default()),
             identity_ready: Mutex::new(false),
@@ -1636,6 +1625,13 @@ impl EngineState {
                 path.as_ref().map(|p| p.display().to_string())
             ));
             *shared.selected_path.lock().unwrap() = path;
+            // Desired/active values belonged to the previous executable;
+            // carrying them over would apply one engine's preferences to
+            // another. The next selection re-seeds desired from the DB.
+            shared.desired_options.lock().unwrap().clear();
+            shared.active_options.lock().unwrap().clear();
+            shared.applied_snapshot.lock().unwrap().clear();
+            shared.applied_epoch.store(0, Ordering::SeqCst);
             shared.shutdown_process(RESTART_WAIT);
         }
     }
@@ -1647,33 +1643,6 @@ impl EngineState {
 /// the backend clamps too — it is the last gate before the engine.
 pub fn effective_multipv(requested: u32) -> u32 {
     requested.clamp(1, 5)
-}
-
-/// `go movetime N` for a positive limit, plain `go` (infinite) otherwise —
-/// `None` from the frontend (`movetimeMs: null` when the user picked
-/// Infinite) and `Some(0)` both map to infinite.
-pub fn go_command(movetime_ms: Option<u64>) -> String {
-    match movetime_ms {
-        Some(ms) if ms > 0 => format!("go movetime {ms}"),
-        _ => "go".to_string(),
-    }
-}
-
-/// `go` limits for batch analysis. Depth takes precedence over nodes, which
-/// takes precedence over movetime, matching the Milestone 4 policy acceptance
-/// order. A non-positive limit is ignored.
-pub fn go_command_limits(
-    movetime_ms: Option<u64>,
-    depth: Option<u32>,
-    nodes: Option<u64>,
-) -> String {
-    if let Some(depth) = depth.filter(|depth| *depth > 0) {
-        return format!("go depth {depth}");
-    }
-    if let Some(nodes) = nodes.filter(|nodes| *nodes > 0) {
-        return format!("go nodes {nodes}");
-    }
-    go_command(movetime_ms)
 }
 
 /// Threads is bounded to the UI's slider range (the slider itself tops out
@@ -1693,21 +1662,134 @@ pub fn effective_hash(requested: u32) -> u32 {
 pub struct SystemInfo {
     /// Logical processors (hyperthreads included) — what Stockfish wants.
     pub logical_cpus: usize,
-    /// Total system RAM in MB, from /proc/meminfo (WSL reports the VM's
-    /// allocation, which is the right number for a cap inside WSL).
+    /// Total system RAM in MB. On Linux this is the VM's allocation (the
+    /// right cap inside WSL); other platforms read their native total.
     pub total_ram_mb: u64,
+    /// Total GPU memory in MB (largest device), or None when no probe tool
+    /// or GPU driver reported one. Best-effort: absence means "no cap known".
+    pub gpu_memory_mb: Option<u64>,
 }
 
-/// Total RAM in MB from /proc/meminfo; None when unreadable/unparsable
-/// (non-Linux). Callers fall back to a permissive default.
+/// Total RAM in MB; None when unreadable/unparsable on this platform.
+/// Callers fall back to a permissive default. Probed once and cached: the
+/// per-search Lc0 RamLimitMb clamp must not spawn a probe command every move.
 pub fn read_total_ram_mb() -> Option<u64> {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = meminfo.lines().find(|l| l.starts_with("MemTotal:"))?;
-    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb / 1024)
+    static CACHE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(probe_total_ram_mb)
 }
 
-/// Hardware facts for the settings sliders (threads max, hash safe cap).
+fn probe_total_ram_mb() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = meminfo.lines().find(|l| l.starts_with("MemTotal:"))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb / 1024)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let bytes: u64 = text.trim().parse().ok()?;
+        Some(bytes / (1024 * 1024))
+    }
+    #[cfg(windows)]
+    {
+        let output = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
+            ])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let bytes: u64 = text.trim().parse().ok()?;
+        Some(bytes / (1024 * 1024))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
+fn parse_nvidia_gpu_memory_mb(text: &str) -> Option<u64> {
+    text.lines()
+        .filter_map(|line| line.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .max()
+}
+
+/// `rocm-smi --showmeminfo vram` prints byte counts per device; the largest
+/// digit run on a "VRAM Total Memory" line is that device's total in bytes.
+fn parse_rocm_gpu_memory_mb(text: &str) -> Option<u64> {
+    let mut best: Option<u64> = None;
+    for line in text.lines() {
+        if !line.to_lowercase().contains("vram total") {
+            continue;
+        }
+        let mut run = String::new();
+        let mut runs: Vec<u64> = Vec::new();
+        for ch in line.chars().chain(std::iter::once(' ')) {
+            if ch.is_ascii_digit() {
+                run.push(ch);
+            } else if !run.is_empty() {
+                if let Ok(value) = run.parse::<u64>() {
+                    runs.push(value);
+                }
+                run.clear();
+            }
+        }
+        if let Some(bytes) = runs.into_iter().max().filter(|value| *value > 0) {
+            let mb = bytes / (1024 * 1024);
+            best = Some(best.map_or(mb, |current: u64| current.max(mb)));
+        }
+    }
+    best
+}
+
+fn probe_gpu_memory_mb() -> Option<u64> {
+    if let Ok(output) = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(mb) = parse_nvidia_gpu_memory_mb(&text) {
+                return Some(mb);
+            }
+        }
+    }
+    if let Ok(output) = Command::new("rocm-smi")
+        .args(["--showmeminfo", "vram"])
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(mb) = parse_rocm_gpu_memory_mb(&text) {
+                return Some(mb);
+            }
+        }
+    }
+    None
+}
+
+/// Total GPU memory in MB (largest device), probed once per process: the
+/// external tools are only consulted on the first `system_info` call.
+pub fn read_gpu_memory_mb() -> Option<u64> {
+    static CACHE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(probe_gpu_memory_mb)
+}
+
+/// Hardware facts for the settings sliders and option caps (threads max,
+/// hash safe cap, GPU-memory-aware spin ranges).
 #[tauri::command]
 pub fn system_info() -> SystemInfo {
     SystemInfo {
@@ -1715,6 +1797,7 @@ pub fn system_info() -> SystemInfo {
             .map(|n| n.get())
             .unwrap_or(2),
         total_ram_mb: read_total_ram_mb().unwrap_or(8192),
+        gpu_memory_mb: read_gpu_memory_mb(),
     }
 }
 
@@ -1760,6 +1843,12 @@ pub fn analyse_blocking(
         shared.debug(&format!("!! analyse handshake failed: {error}"));
         format!("analyse stage=handshake: {error}")
     })?;
+    // Saved user preferences belong to the selected engine, not the process:
+    // (re)apply them whenever this spawn has not confirmed them yet. The
+    // per-search Threads/Hash/MultiPV slider writes in start_search remain
+    // the transitional override for those three analysis settings.
+    ensure_desired_applied(&shared, &fallback)
+        .map_err(|error| format!("analyse stage=apply: {error}"))?;
 
     let search = |shared: &Arc<EngineShared>| -> Result<(), String> {
         shared.start_search(
@@ -1970,7 +2059,224 @@ fn restart_engine(app: &AppHandle, shared: &Arc<EngineShared>) -> Result<(), Str
     shared.wait_ready(STARTUP_TIMEOUT).map_err(|error| {
         shared.debug(&format!("!! restart handshake failed: {error}"));
         format!("restart stage=handshake: {error}")
+    })?;
+    // A fresh process runs engine defaults; desired user values belong to the
+    // selected engine, not the process, so re-apply them before returning.
+    apply_desired_shared(shared, &fallback, &[]).map(|_| ())
+}
+
+/// Result of applying desired values to the live process.
+struct ApplyOutcome {
+    restarted: bool,
+    rejected: Vec<RejectedOption>,
+    active: BTreeMap<String, String>,
+}
+
+/// Engine-default values of the current process, by option name.
+fn engine_defaults(shared: &EngineShared) -> BTreeMap<String, String> {
+    shared
+        .options
+        .lock()
+        .unwrap()
+        .snapshot()
+        .iter()
+        .filter_map(|option| option.default_value().map(|value| (option.name.clone(), value)))
+        .collect()
+}
+
+/// `isready` sync: clears the ready flag first (the `ucinewgame` pattern) so
+/// a fast `readyok` cannot be overwritten, then waits for the engine to
+/// confirm it processed everything sent before it.
+fn sync_engine_ready(shared: &EngineShared) -> Result<(), String> {
+    {
+        let mut ready = shared.handshake_ready.lock().unwrap();
+        *ready = false;
+    }
+    shared.write("isready")?;
+    shared.wait_ready(Duration::from_secs(5))
+}
+
+/// Apply the shared `desired_options` (and any button actions) to the live
+/// process. The caller must hold `command_lock` and the handshake must be
+/// complete. Stops a running search first; replaces the process when the
+/// stop is not acknowledged or a restart-required option changed on an
+/// already-configured process. Active values only advance after the
+/// `isready` sync confirms the engine consumed the writes.
+fn apply_desired_shared(
+    shared: &Arc<EngineShared>,
+    fallback: &Path,
+    actions: &[String],
+) -> Result<ApplyOutcome, String> {
+    let schema = shared.options.lock().unwrap().snapshot();
+    let desired = shared.desired_options.lock().unwrap().clone();
+    let validated = validate_values(&schema, &desired);
+    let (action_names, mut rejected) = validate_actions(&schema, actions);
+    rejected.extend(validated.rejected.iter().cloned());
+
+    let epoch = shared.spawn_epoch.load(Ordering::SeqCst);
+    let previously_applied = shared.applied_epoch.load(Ordering::SeqCst) == epoch;
+    let mut current = engine_defaults(shared);
+    current.extend(shared.active_options.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())));
+    let wants_restart = previously_applied
+        && !changed_restart_options(&validated.accepted, &current).is_empty();
+
+    let mut restarted = false;
+    if shared.stop_search() == StopOutcome::TimedOut || wants_restart {
+        shared.debug("apply: replacing the process before applying options");
+        EngineShared::respawn(shared, fallback, RESTART_WAIT)
+            .map_err(|error| format!("apply stage=spawn: {error}"))?;
+        shared
+            .wait_ready(STARTUP_TIMEOUT)
+            .map_err(|error| format!("apply stage=handshake: {error}"))?;
+        restarted = true;
+    }
+
+    // Recompute what this process is running after any respawn.
+    let mut running = engine_defaults(shared);
+    running.extend(shared.active_options.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())));
+
+    let mut writes = 0usize;
+    for (name, value) in &validated.accepted {
+        if running.get(name) != Some(value) {
+            shared.write(&setoption(name, value)?)?;
+            writes += 1;
+        }
+    }
+    for name in &action_names {
+        shared.write(&setoption_button(name)?)?;
+        writes += 1;
+    }
+    if writes > 0 {
+        if let Err(error) = sync_engine_ready(shared) {
+            // The process may or may not have consumed the writes; only a
+            // fresh process is a safe next step.
+            shared.needs_restart.store(true, Ordering::SeqCst);
+            return Err(format!("apply stage=sync: {error}"));
+        }
+    }
+
+    let mut active = engine_defaults(shared);
+    active.extend(validated.accepted.iter().map(|(k, v)| (k.clone(), v.clone())));
+    *shared.active_options.lock().unwrap() = active.clone();
+    *shared.applied_snapshot.lock().unwrap() = validated.accepted.clone();
+    shared
+        .applied_epoch
+        .store(shared.spawn_epoch.load(Ordering::SeqCst), Ordering::SeqCst);
+    Ok(ApplyOutcome {
+        restarted,
+        rejected,
+        active,
     })
+}
+
+/// Apply desired values unless this exact set was already confirmed on the
+/// current process. Called before searches so respawns pick preferences up
+/// without rewriting anything on the common path.
+fn ensure_desired_applied(shared: &Arc<EngineShared>, fallback: &Path) -> Result<(), String> {
+    let epoch = shared.spawn_epoch.load(Ordering::SeqCst);
+    if shared.applied_epoch.load(Ordering::SeqCst) == epoch {
+        let schema = shared.options.lock().unwrap().snapshot();
+        let desired = shared.desired_options.lock().unwrap().clone();
+        let accepted = validate_values(&schema, &desired).accepted;
+        if *shared.applied_snapshot.lock().unwrap() == accepted {
+            return Ok(());
+        }
+    }
+    apply_desired_shared(shared, fallback, &[]).map(|_| ())
+}
+
+/// Persist explicit user values for a configured engine and, when that
+/// engine is the live selected one, apply them to its process.
+///
+/// Persistence happens first and independently: saved values whose options
+/// the engine does not currently announce are retained, and a failed apply
+/// simply leaves them pending for the next spawn. Applying stops a running
+/// search, restarts the process only when a stop goes unacknowledged or a
+/// restart-required option changed, and reports active values only after
+/// the engine's `readyok` sync.
+pub fn configure_blocking(
+    app: &AppHandle,
+    state: &EngineHandle,
+    db: &DbHandle,
+    input: ConfigureOptionsInput,
+) -> Result<ConfigureOptionsResult, String> {
+    if input.engine_id.trim().is_empty() {
+        return Err("engine id is required".into());
+    }
+    let saved_list = db.with(|conn| {
+        crate::db::engines::set_option_values(
+            conn,
+            &crate::db::EngineOptionValuesInput {
+                engine_id: input.engine_id.clone(),
+                values: input
+                    .values
+                    .iter()
+                    .map(|value| crate::db::EngineOptionValue {
+                        name: value.name.clone(),
+                        value: value.value.clone(),
+                    })
+                    .collect(),
+                reset: input.reset,
+            },
+        )
+    })?;
+    let saved: BTreeMap<String, String> = saved_list
+        .iter()
+        .map(|value| (value.name.clone(), value.value.clone()))
+        .collect();
+
+    let fallback = resolve_engine_path_from(Some(app));
+    let selected = state.selected_path.lock().unwrap().clone();
+    let target = selected.clone().unwrap_or_else(|| fallback.clone());
+    let matches = path_matches_expected(input.expected_path.as_deref(), &target);
+    if !matches {
+        return Ok(ConfigureOptionsResult {
+            saved,
+            active: BTreeMap::new(),
+            applied: false,
+            restarted: false,
+            rejected: Vec::new(),
+            path: Some(target.display().to_string()),
+            path_matches: false,
+        });
+    }
+
+    let sink = app_event_sink(app);
+    let shared = state.get_or_create(sink, &fallback)?;
+    shared
+        .wait_identity(STARTUP_TIMEOUT)
+        .map_err(|error| format!("configure stage=handshake: {error}"))?;
+    shared
+        .wait_ready(STARTUP_TIMEOUT)
+        .map_err(|error| format!("configure stage=handshake: {error}"))?;
+    let _command = shared.command_lock.lock().unwrap();
+    *shared.desired_options.lock().unwrap() = saved.clone();
+    let outcome = apply_desired_shared(&shared, &fallback, &input.actions)
+        .map_err(|error| format!("configure stage=apply: {error}"))?;
+    Ok(ConfigureOptionsResult {
+        saved,
+        active: outcome.active,
+        applied: true,
+        restarted: outcome.restarted,
+        rejected: outcome.rejected,
+        path: Some(configured_engine_path(app, &shared).display().to_string()),
+        path_matches: true,
+    })
+}
+
+/// Persist and apply configured options on the blocking pool.
+#[tauri::command]
+pub async fn engine_configure(
+    app: AppHandle,
+    state: EngineHandle,
+    db: DbHandle,
+    input: ConfigureOptionsInput,
+) -> Result<ConfigureOptionsResult, String> {
+    run_blocking(
+        move || configure_blocking(&app, &state, &db, input),
+        "engine configure",
+    )
+    .await
 }
 
 /// Graceful shutdown; a later analyse respawns the engine.
@@ -2079,6 +2385,24 @@ pub async fn engine_probe(path: String) -> Result<EngineProbe, String> {
     run_blocking(move || probe_blocking(path), "engine probe").await
 }
 
+/// The executable the live process was started from.
+fn configured_engine_path(app: &AppHandle, shared: &EngineShared) -> PathBuf {
+    shared
+        .selected_path
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| resolve_engine_path_from(Some(app)))
+}
+
+/// Does the running executable match the path the caller expected?
+fn path_matches_expected(expected_path: Option<&str>, path: &Path) -> bool {
+    match expected_path {
+        Some(expected) if !expected.trim().is_empty() => paths_match(Path::new(expected), path),
+        _ => true,
+    }
+}
+
 /// Facts reported by the currently configured UCI engine. The engine process
 /// is shared with live analysis; this command only waits for the existing
 /// `uci` handshake and never starts a replacement engine.
@@ -2093,18 +2417,13 @@ pub fn identity_blocking(
     // A cold first launch may still be scanning a large executable; wait for
     // the full startup budget instead of reporting a false identity failure.
     shared.wait_identity(STARTUP_TIMEOUT)?;
-    let selected = shared.selected_path.lock().unwrap().clone();
-    let path = selected.unwrap_or_else(|| resolve_engine_path_from(Some(app)));
-    let path_matches = match expected_path.as_deref() {
-        Some(expected) if !expected.trim().is_empty() => paths_match(Path::new(expected), &path),
-        _ => true,
-    };
+    let path = configured_engine_path(app, &shared);
     let identity = shared.identity.lock().unwrap().clone();
     Ok(EngineRuntimeIdentity {
         path: path.display().to_string(),
         name: identity.name,
         author: identity.author,
-        path_matches,
+        path_matches: path_matches_expected(expected_path.as_deref(), &path),
     })
 }
 
@@ -2122,6 +2441,53 @@ pub async fn engine_identity(
     .await
 }
 
+/// Every configuration option the running engine announced during its UCI
+/// handshake, together with the identity they belong to. Options are only
+/// valid for the process that announced them; a respawn rediscovers them.
+pub fn options_blocking(
+    app: &AppHandle,
+    state: &EngineHandle,
+    expected_path: Option<String>,
+) -> Result<EngineOptionsSnapshot, String> {
+    let sink = app_event_sink(app);
+    let fallback = resolve_engine_path_from(Some(app));
+    let shared = state.get_or_create(sink, &fallback)?;
+    // Options precede `uciok`, so once the identity is ready the announced
+    // list is complete. This never disturbs a running search.
+    shared.wait_identity(STARTUP_TIMEOUT)?;
+    let path = configured_engine_path(app, &shared);
+    let identity = shared.identity.lock().unwrap().clone();
+    let options = shared.options.lock().unwrap().snapshot();
+    let active = if path_matches_expected(expected_path.as_deref(), &path) {
+        shared.active_options.lock().unwrap().clone()
+    } else {
+        BTreeMap::new()
+    };
+    Ok(EngineOptionsSnapshot {
+        path: path.display().to_string(),
+        version: identity.name.as_deref().and_then(detect_version),
+        name: identity.name,
+        author: identity.author,
+        path_matches: path_matches_expected(expected_path.as_deref(), &path),
+        options,
+        active,
+    })
+}
+
+/// Read the running engine's announced options on the blocking pool.
+#[tauri::command]
+pub async fn engine_options(
+    app: AppHandle,
+    state: EngineHandle,
+    expected_path: Option<String>,
+) -> Result<EngineOptionsSnapshot, String> {
+    run_blocking(
+        move || options_blocking(&app, &state, expected_path),
+        "engine options",
+    )
+    .await
+}
+
 fn paths_match(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
@@ -2132,6 +2498,7 @@ fn paths_match(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::configuration::models::UciOptionKind;
 
     /// Tests that write a mock engine and then execute it must not run
     /// concurrently. On Linux a `fork` in another test can inherit a script's
@@ -2146,103 +2513,6 @@ mod tests {
         SPAWN_SERIAL
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    #[test]
-    fn parses_verified_info_lines() {
-        let line = "info depth 10 seldepth 19 multipv 1 score cp 22 nodes 36561 nps 1218700 hashfull 10 tbhits 0 time 30 pv g1f3 b8c6 b1c3 g8f6 f1b5 f8b4 c3d5 f6d5 e4d5 c6d4 f3d4 e5d4 e1g1";
-        assert_eq!(
-            parse_line(line),
-            Some(ParsedLine::Info(InfoLine {
-                depth: 10,
-                multipv: 1,
-                score: Score::Cp { cp: 22 },
-                nodes: 36561,
-                millis: 30,
-                pv: "g1f3 b8c6 b1c3 g8f6 f1b5 f8b4 c3d5 f6d5 e4d5 c6d4 f3d4 e5d4 e1g1"
-                    .split_whitespace()
-                    .map(String::from)
-                    .collect(),
-            }))
-        );
-    }
-
-    #[test]
-    fn parses_negative_mate_and_bounds() {
-        let line = "info depth 7 multipv 2 score mate -3 upperbound nodes 9671 time 7 pv e2e4 e7e5";
-        assert_eq!(
-            parse_line(line),
-            Some(ParsedLine::Info(InfoLine {
-                depth: 7,
-                multipv: 2,
-                score: Score::Mate { mate: -3 },
-                nodes: 9671,
-                millis: 7,
-                pv: vec!["e2e4".into(), "e7e5".into()],
-            }))
-        );
-    }
-
-    #[test]
-    fn skips_scoreless_info_and_defaults_multipv() {
-        // currmove lines carry no score and must be dropped entirely
-        assert_eq!(
-            parse_line("info depth 5 seldepth 8 currmove e2e4 currmovenumber 1"),
-            None
-        );
-        assert_eq!(
-            parse_line("info depth 4 score cp 13 nodes 100 time 1 pv e2e4"),
-            Some(ParsedLine::Info(InfoLine {
-                depth: 4,
-                multipv: 1,
-                score: Score::Cp { cp: 13 },
-                nodes: 100,
-                millis: 1,
-                pv: vec!["e2e4".into()],
-            }))
-        );
-    }
-
-    #[test]
-    fn parses_bestmove_with_and_without_ponder_and_none() {
-        assert_eq!(
-            parse_line("bestmove g1f3 ponder b8c6"),
-            Some(ParsedLine::Bestmove {
-                bestmove: Some("g1f3".into()),
-                ponder: Some("b8c6".into()),
-            })
-        );
-        assert_eq!(
-            parse_line("bestmove (none)"),
-            Some(ParsedLine::Bestmove {
-                bestmove: None,
-                ponder: None,
-            })
-        );
-    }
-
-    #[test]
-    fn recognizes_handshake_and_info_string() {
-        assert_eq!(parse_line("uciok"), Some(ParsedLine::UciOk));
-        assert_eq!(parse_line("readyok"), Some(ParsedLine::ReadyOk));
-        assert_eq!(
-            parse_line("info string Available processors: 0-15"),
-            Some(ParsedLine::InfoString("Available processors: 0-15".into()))
-        );
-        assert_eq!(
-            parse_line("id name Stockfish 19"),
-            Some(ParsedLine::Id {
-                kind: "name".into(),
-                value: "Stockfish 19".into(),
-            })
-        );
-        assert_eq!(
-            parse_line("id author the Stockfish developers"),
-            Some(ParsedLine::Id {
-                kind: "author".into(),
-                value: "the Stockfish developers".into(),
-            })
-        );
     }
 
     #[test]
@@ -2455,31 +2725,6 @@ mod tests {
     }
 
     #[test]
-    fn go_command_maps_movetime_to_correct_go() {
-        assert_eq!(go_command(None), "go");
-        assert_eq!(go_command(Some(0)), "go");
-        assert_eq!(go_command(Some(2000)), "go movetime 2000");
-    }
-
-    #[test]
-    fn go_command_limits_prefer_depth_then_nodes_then_movetime() {
-        assert_eq!(go_command_limits(None, None, None), "go");
-        assert_eq!(
-            go_command_limits(Some(2000), None, None),
-            "go movetime 2000"
-        );
-        assert_eq!(go_command_limits(Some(2000), Some(20), None), "go depth 20");
-        assert_eq!(
-            go_command_limits(None, None, Some(500000)),
-            "go nodes 500000"
-        );
-        assert_eq!(
-            go_command_limits(Some(2000), Some(0), None),
-            "go movetime 2000"
-        );
-    }
-
-    #[test]
     fn effective_threads_and_hash_clamp_to_ui_ranges() {
         assert_eq!(effective_threads(0), 1);
         assert_eq!(effective_threads(16), 16);
@@ -2505,6 +2750,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gpu_memory_parsers_read_tool_output() {
+        assert_eq!(
+            parse_nvidia_gpu_memory_mb("24576\n8192\n"),
+            Some(24576),
+            "the largest device wins"
+        );
+        assert_eq!(parse_nvidia_gpu_memory_mb(""), None);
+        assert_eq!(parse_nvidia_gpu_memory_mb("n/a\n"), None);
+
+        let rocm = "GPU[0] : VRAM Total Memory (B): 17179869184\n\
+                    GPU[0] : VRAM Total Used Memory (B): 1073741824\n\
+                    GPU[1] : VRAM Total Memory (B): 8589934592\n";
+        assert_eq!(
+            parse_rocm_gpu_memory_mb(rocm),
+            Some(17179869184 / (1024 * 1024)),
+            "used-memory lines and device indices must not win"
+        );
+        assert_eq!(parse_rocm_gpu_memory_mb("no devices"), None);
+    }
+
     // ---------------------------------------------------- mock UCI engine
     //
     // These tests launch a real child process through the same code path the
@@ -2512,6 +2778,68 @@ mod tests {
     // is Unix-only; Windows behaviour (console suppression, real Stockfish)
     // still needs manual verification on Windows.
 
+        #[test]
+        fn real_stockfish_options_are_discovered_generically() {
+            // CI does not ship the engine binary; the developer checkout does.
+            let path = resolve_engine_path();
+            if !path.exists() {
+                return;
+            }
+            let probe = probe_engine(&path.display().to_string()).expect("stockfish probe");
+            let find = |name: &str| probe.options.iter().find(|option| option.name == name);
+
+            assert!(
+                matches!(find("Threads").map(|o| &o.kind), Some(UciOptionKind::Spin { min: 1, .. })),
+                "Threads must be a bounded spin: {:?}",
+                probe.options
+            );
+            assert!(matches!(find("Hash").map(|o| &o.kind), Some(UciOptionKind::Spin { .. })));
+            assert!(matches!(find("MultiPV").map(|o| &o.kind), Some(UciOptionKind::Spin { .. })));
+            assert!(matches!(find("Skill Level").map(|o| &o.kind), Some(UciOptionKind::Spin { .. })));
+            assert!(matches!(find("Ponder").map(|o| &o.kind), Some(UciOptionKind::Check { .. })));
+            assert!(matches!(find("UCI_Chess960").map(|o| &o.kind), Some(UciOptionKind::Check { .. })));
+            assert!(matches!(find("EvalFile").map(|o| &o.kind), Some(UciOptionKind::String { .. })));
+            assert!(matches!(find("SyzygyPath").map(|o| &o.kind), Some(UciOptionKind::String { .. })));
+            assert_eq!(find("Clear Hash").map(|o| &o.kind), Some(&UciOptionKind::Button));
+            // A name containing spaces proves the parser does not split on
+            // whitespace counts.
+            assert!(find("Move Overhead").is_some());
+        }
+
+        #[test]
+        fn real_lc0_options_are_discovered_when_available() {
+            // Lc0 is large and machine-specific: opt in with its path.
+            let Ok(path) = std::env::var("KNIGHTMARE_LC0") else {
+                return;
+            };
+            if path.trim().is_empty() || !Path::new(&path).exists() {
+                return;
+            }
+            // The handshake alone needs no network; only `isready` loads one.
+            let probe = probe_engine(&path).expect("lc0 probe");
+            let find = |name: &str| probe.options.iter().find(|option| option.name == name);
+
+            assert!(
+                probe.options.len() > 20,
+                "Lc0 announces dozens of options, got {}",
+                probe.options.len()
+            );
+            match find("Backend").map(|o| &o.kind) {
+                Some(UciOptionKind::Combo { vars, .. }) => {
+                    assert!(vars.len() > 1, "backend choices: {vars:?}");
+                }
+                other => panic!("Backend must be a combo, got {other:?}"),
+            }
+            assert!(matches!(find("NNCacheSize").map(|o| &o.kind), Some(UciOptionKind::Spin { .. })));
+            assert!(matches!(find("Threads").map(|o| &o.kind), Some(UciOptionKind::Spin { .. })));
+            assert!(matches!(find("Ponder").map(|o| &o.kind), Some(UciOptionKind::Check { .. })));
+            assert!(matches!(find("WeightsFile").map(|o| &o.kind), Some(UciOptionKind::String { .. })));
+            // Negative spin bounds (TaskWorkers default -1) must survive.
+            match find("TaskWorkers").map(|o| &o.kind) {
+                Some(UciOptionKind::Spin { min, .. }) => assert_eq!(*min, -1),
+                other => panic!("TaskWorkers must be a spin, got {other:?}"),
+            }
+        }
     #[cfg(unix)]
     mod process_tests {
         use super::*;
@@ -2562,6 +2890,11 @@ mod tests {
                 command_lock: Mutex::new(()),
                 lifecycle: Mutex::new(()),
                 active: Mutex::new(None),
+                options: Mutex::new(DiscoveredOptions::default()),
+            desired_options: Mutex::new(std::collections::BTreeMap::new()),
+            active_options: Mutex::new(std::collections::BTreeMap::new()),
+            applied_epoch: AtomicU64::new(0),
+            applied_snapshot: Mutex::new(std::collections::BTreeMap::new()),
                 needs_restart: AtomicBool::new(false),
                 identity: Mutex::new(IdentityState::default()),
                 identity_ready: Mutex::new(false),
@@ -2621,6 +2954,72 @@ done
             assert_eq!(probe.name.as_deref(), Some("Mockfish 1.0"));
             assert_eq!(probe.version.as_deref(), Some("1.0"));
             assert_eq!(probe.author.as_deref(), Some("Knightmare tests"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn probe_collects_every_announced_option() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("probe-options");
+            let path = mock_engine(
+                &dir,
+                r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci)
+      echo "id name OptionFish 1.0"
+      echo "option name Threads type spin default 2 min 1 max 64"
+      echo "option name Move Overhead type spin default 10 min 0 max 5000"
+      echo "option name Ponder type check default false"
+      echo "option name Backend type combo default cudnn var cudnn var blas"
+      echo "option name SyzygyPath type string default <empty>"
+      echo "option name Clear Hash type button"
+      echo "option name Weird type frobnicator default x"
+      echo "uciok"
+      ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+            );
+            let probe = probe_engine(path.to_str().unwrap()).expect("probe");
+            let names: Vec<_> = probe.options.iter().map(|o| o.name.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    "Threads",
+                    "Move Overhead",
+                    "Ponder",
+                    "Backend",
+                    "SyzygyPath",
+                    "Clear Hash"
+                ],
+                "unknown types are skipped without failing the handshake"
+            );
+            assert_eq!(
+                probe.options[0].kind,
+                UciOptionKind::Spin {
+                    default: 2,
+                    min: 1,
+                    max: 64,
+                }
+            );
+            assert_eq!(probe.options[1].name, "Move Overhead");
+            assert_eq!(probe.options[2].kind, UciOptionKind::Check { default: false });
+            assert_eq!(
+                probe.options[3].kind,
+                UciOptionKind::Combo {
+                    default: "cudnn".into(),
+                    vars: vec!["cudnn".into(), "blas".into()],
+                }
+            );
+            assert_eq!(
+                probe.options[4].kind,
+                UciOptionKind::String {
+                    default: "<empty>".into(),
+                }
+            );
+            assert_eq!(probe.options[5].kind, UciOptionKind::Button);
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -3034,6 +3433,278 @@ done
         }
 
         #[test]
+        fn apply_writes_desired_options_and_buttons_once() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("apply-options");
+            let log = dir.join("lines.log");
+            let body = format!(
+                r#"
+while IFS= read -r line; do
+  echo "$line" >> '{}'
+  case "$line" in
+    uci) echo "option name Threads type spin default 1 min 1 max 64"; echo "option name Backend type combo default cpu var cpu var gpu"; echo "option name Clear Hash type button"; echo uciok ;;
+    isready) echo readyok ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+                log.display()
+            );
+            let path = mock_engine(&dir, &body);
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+
+            shared
+                .desired_options
+                .lock()
+                .unwrap()
+                .insert("Threads".into(), "4".into());
+            let outcome = apply_desired_shared(&shared, &path, &["Clear Hash".to_string()])
+                .expect("apply");
+            assert_eq!(outcome.active.get("Threads").map(String::as_str), Some("4"));
+            assert_eq!(outcome.active.get("Backend").map(String::as_str), Some("cpu"));
+            assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
+
+            // Idempotent: ensuring again writes nothing more.
+            ensure_desired_applied(&shared, &path).expect("ensure");
+            let text = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(
+                text.matches("setoption name Threads value 4").count(),
+                1,
+                "log:\n{text}"
+            );
+            assert_eq!(text.matches("setoption name Clear Hash").count(), 1);
+
+            // Out-of-range desired values are rejected, never written.
+            shared
+                .desired_options
+                .lock()
+                .unwrap()
+                .insert("Threads".into(), "999".into());
+            let outcome = apply_desired_shared(&shared, &path, &[]).expect("apply invalid");
+            assert_eq!(outcome.rejected.len(), 1);
+            assert_eq!(outcome.rejected[0].name, "Threads");
+            let text = std::fs::read_to_string(&log).unwrap();
+            assert!(!text.contains("value 999"), "log:\n{text}");
+
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn changing_a_restart_required_option_replaces_the_process() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("apply-restart");
+            let log = dir.join("lines.log");
+            let pids = dir.join("pids");
+            let body = format!(
+                r#"
+echo "$$" >> '{}'
+while IFS= read -r line; do
+  echo "$line" >> '{}'
+  case "$line" in
+    uci) echo "option name Backend type combo default cpu var cpu var gpu"; echo uciok ;;
+    isready) echo readyok ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+                pids.display(),
+                log.display()
+            );
+            let path = mock_engine(&dir, &body);
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+
+            let pid_count = || {
+                std::fs::read_to_string(&pids)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .count()
+            };
+
+            // First apply on a fresh process: setoption only, no restart.
+            shared
+                .desired_options
+                .lock()
+                .unwrap()
+                .insert("Backend".into(), "cpu".into());
+            apply_desired_shared(&shared, &path, &[]).expect("first apply");
+            assert_eq!(pid_count(), 1);
+
+            // Changing Backend afterwards replaces the process, then applies.
+            shared
+                .desired_options
+                .lock()
+                .unwrap()
+                .insert("Backend".into(), "gpu".into());
+            let outcome = apply_desired_shared(&shared, &path, &[]).expect("backend change");
+            assert!(outcome.restarted, "backend change must respawn");
+            assert_eq!(outcome.active.get("Backend").map(String::as_str), Some("gpu"));
+            assert_eq!(pid_count(), 2, "exactly one replacement process");
+            let text = std::fs::read_to_string(&log).unwrap();
+            assert!(text.contains("setoption name Backend value gpu"), "log:\n{text}");
+
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn real_stockfish_accepts_applied_options_and_searches() {
+            // CI does not ship the engine binary; the developer checkout does.
+            let path = resolve_engine_path();
+            if !path.exists() {
+                return;
+            }
+            let _serial = serialize_spawns();
+            let (sink, rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+
+            {
+                let mut desired = shared.desired_options.lock().unwrap();
+                desired.insert("Threads".into(), "2".into());
+                desired.insert("Hash".into(), "64".into());
+            }
+            let outcome = apply_desired_shared(&shared, &path, &[]).expect("real apply");
+            assert_eq!(outcome.active.get("Threads").map(String::as_str), Some("2"));
+            assert_eq!(outcome.active.get("Hash").map(String::as_str), Some("64"));
+
+            shared
+                .start_search(1, START_FEN, 1, Some(200), None, None, 2, 64)
+                .expect("search starts");
+            let _bestmove = recv_until(
+                &rx,
+                |event| matches!(event, EngineEvent::Bestmove { gen: 1, .. }),
+                Duration::from_secs(10),
+            );
+            shared.quit_now();
+        }
+
+        #[test]
+        fn per_search_writes_use_the_engines_announced_option_names() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("alias-writes");
+            let log = dir.join("lines.log");
+            let body = format!(
+                r#"
+while IFS= read -r line; do
+  echo "$line" >> '{}'
+  case "$line" in
+    uci) echo "option name Threads type spin default 1 min 1 max 64"; echo "option name HashSize type spin default 16 min 1 max 1024"; echo "option name MultiPV type spin default 1 min 1 max 256"; echo uciok ;;
+    isready) echo readyok ;;
+    go*) echo "bestmove e2e4" ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+                log.display()
+            );
+            let path = mock_engine(&dir, &body);
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+
+            shared
+                .start_search(1, START_FEN, 2, Some(100), None, None, 2, 64)
+                .expect("search starts");
+            let text = std::fs::read_to_string(&log).unwrap();
+            assert!(text.contains("setoption name Threads value 2"), "log:\n{text}");
+            assert!(
+                text.contains("setoption name HashSize value 64"),
+                "the Hash slider value must use the announced alias: {text}"
+            );
+            assert!(
+                !text.contains("setoption name Hash value"),
+                "the unannounced spelling must never be written: {text}"
+            );
+            assert!(text.contains("setoption name MultiPV value 2"), "log:\n{text}");
+
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn per_search_hash_uses_lc0_ram_limit_option() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("lc0-ram-limit-writes");
+            let log = dir.join("lines.log");
+            let body = format!(
+                r#"
+while IFS= read -r line; do
+  echo "$line" >> '{}'
+  case "$line" in
+    uci) echo "option name Threads type spin default 0 min 0 max 128"; echo "option name RamLimitMb type spin default 0 min 0 max 100000000"; echo "option name MultiPV type spin default 1 min 1 max 500"; echo uciok ;;
+    isready) echo readyok ;;
+    go*) echo "bestmove e2e4" ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+                log.display()
+            );
+            let path = mock_engine(&dir, &body);
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+
+            shared
+                .start_search(1, START_FEN, 1, Some(100), None, None, 2, 4096)
+                .expect("search starts");
+            let text = std::fs::read_to_string(&log).unwrap();
+            assert!(
+                text.contains("setoption name RamLimitMb value 4096"),
+                "Lc0's RamLimitMb is the hash equivalent and must accept >2048 MB: {text}"
+            );
+            assert!(
+                !text.contains("setoption name Hash"),
+                "no nonexistent Hash option may be written for Lc0: {text}"
+            );
+
+            let wait_for_log = |needle: &str| -> String {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    let text = std::fs::read_to_string(&log).unwrap_or_default();
+                    if text.contains(needle) || Instant::now() >= deadline {
+                        return text;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+
+            // 0 means "unlimited" for Lc0 and must be preserved, not forced to
+            // Stockfish's 16 MB floor.
+            shared
+                .start_search(2, START_FEN, 1, Some(100), None, None, 2, 0)
+                .expect("search starts with unlimited RAM");
+            let text = wait_for_log("setoption name RamLimitMb value 0");
+            assert!(
+                text.contains("setoption name RamLimitMb value 0"),
+                "Lc0's RamLimitMb=0 must be written as-is: {text}"
+            );
+
+            // A request above total system RAM is capped at the system limit.
+            if let Some(ram) = read_total_ram_mb() {
+                let cap = ram.min(u32::MAX as u64) as u32;
+                shared
+                    .start_search(3, START_FEN, 1, Some(100), None, None, 2, u32::MAX)
+                    .expect("search starts with huge RAM request");
+                let needle = format!("setoption name RamLimitMb value {cap}");
+                let text = wait_for_log(&needle);
+                assert!(
+                    text.contains(&needle),
+                    "Lc0's RamLimitMb must be capped at total system RAM ({cap} MB): {text}"
+                );
+            }
+
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
         fn stderr_tail_is_bounded_and_included_in_failure_text() {
             let dir = temp_dir("stderr-tail");
             let path = mock_engine(&dir, "exit 0\n");
@@ -3051,5 +3722,53 @@ done
             assert!(!suffix.contains("line 0"), "{suffix}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+
+        #[test]
+        fn live_process_discovers_options_and_clears_them_on_respawn() {
+            let _serial = serialize_spawns();
+            let dir = temp_dir("shared-options");
+            let marker = dir.join("announced");
+            let body = format!(
+                r#"
+if [ ! -f '{marker}' ]; then
+  echo "option name Threads type spin default 1 min 1 max 8"
+  echo "option name Backend type combo default cpu var cpu var gpu"
+  touch '{marker}'
+fi
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo uciok ;;
+    isready) echo readyok ;;
+    quit) exit 0 ;;
+  esac
+done
+"#,
+                marker = marker.display()
+            );
+            let path = mock_engine(&dir, &body);
+            let (sink, _rx) = channel_sink();
+            let shared = shared_for(&path, sink);
+            spawn_ready(&shared, &path);
+
+            let options = shared.options.lock().unwrap().snapshot();
+            assert_eq!(options.len(), 2);
+            assert_eq!(options[0].name, "Threads");
+            assert_eq!(options[1].name, "Backend");
+
+            // The replacement announces nothing: the old process's schema must
+            // never leak into the new process's configuration.
+            EngineShared::respawn(&shared, &path, RESTART_WAIT).expect("respawn");
+            shared
+                .wait_ready(Duration::from_secs(5))
+                .expect("handshake after respawn");
+            assert!(
+                shared.options.lock().unwrap().snapshot().is_empty(),
+                "options are per-process and must be rediscovered"
+            );
+
+            shared.quit_now();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
     }
 }

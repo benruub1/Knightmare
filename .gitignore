@@ -70,7 +70,7 @@ Database/
 chess.db.backup-v*
 
 # Local Stockfish engine binary (99MB, not committed)
-engine/
+/engine/
 
 # Lichess reference checkout (~196MB): read-only source for adapted code and
 # reporting assets; never committed.

@@ -21,7 +21,7 @@ import { Chess, IllegalSetup } from 'chessops/chess';
 import { parseFen } from 'chessops/fen';
 
 import type { App } from './app';
-import { parsePgnGames } from './tree/pgnImport';
+import { gameCommentFromTree, parsePgnGames } from './tree/pgnImport';
 import { renderFullPgn } from './tree/pgnExport';
 import { nagsToGlyphs } from './tree/glyphs';
 import type { TreeNode, TreePath } from './tree/types';
@@ -457,6 +457,8 @@ export interface ExplorerQuery {
   dateFrom?: string | null;
   dateTo?: string | null;
   includeUndated?: boolean;
+  /** Explicit empty folder selection: match no games instead of all. */
+  matchNone?: boolean | null;
 }
 
 /**
@@ -746,6 +748,7 @@ function splitPgnGames(pgn: string): {
       event: headers.get('Event') ?? null,
       site: headers.get('Site') ?? null,
       round: headers.get('Round') ?? null,
+      comments: gameCommentFromTree(result.game.root, result.game.headers),
       pgn: renderFullPgn(result.game.root, result.game.initialFen, result.game.variant, result.game.headers),
     });
     okIndices.push(result.index);
@@ -1436,6 +1439,7 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
           dateFrom: input.dateFrom ?? null,
           dateTo: input.dateTo ?? null,
           includeUndated: input.includeUndated ?? true,
+          matchNone: input.matchNone ?? null,
         },
       }),
     updateGame: input =>

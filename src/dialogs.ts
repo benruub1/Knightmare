@@ -5,15 +5,15 @@
 // confirm flow live here because both the move context menu and the
 // position library dialogs use them; text-specific dialogs stay with
 // their callers.
-export function dialogShell(): { overlay: HTMLElement; panel: HTMLElement } {
-  const overlay = document.createElement('div');
+export function dialogShell(doc: Document = document): { overlay: HTMLElement; panel: HTMLElement } {
+  const overlay = doc.createElement('div');
   overlay.className = 'cm-overlay';
-  const panel = document.createElement('div');
+  const panel = doc.createElement('div');
   panel.className = 'cm-dialog';
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-modal', 'true');
   overlay.appendChild(panel);
-  document.body.appendChild(overlay);
+  doc.body.appendChild(overlay);
   return { overlay, panel };
 }
 

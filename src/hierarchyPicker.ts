@@ -153,8 +153,12 @@ export function renderHierarchyPicker(
     label.textContent = node.label;
     button.append(bullet, label);
     button.addEventListener('click', () => {
+      // "All folders" is represented by `allSelected` with an empty backing
+      // set, so materialize the effective full selection before toggling one.
+      const base = selectedForRender();
       allSelected = false;
-      toggleNode(node, selected);
+      toggleNode(node, base);
+      selected = base;
       render();
       emit();
     });

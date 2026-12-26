@@ -793,14 +793,15 @@ test('profile resolution rejects mismatched or unsupported registered profiles',
     checkAvailability: async () => ({ ...profile, engineType: 'lc0', engineVersion: '0.31.2' }),
   }).resolve(profile.id);
   assert.equal(leela.profile.id, profile.id, 'a Leela profile resolves like any UCI engine');
-  await assert.rejects(
-    resolver({}, {
-      ...base,
-      get: async () => ({ ...profile, options: { threads: '2', multipv: '4' } }),
-      checkAvailability: async () => ({ ...profile, options: { threads: '2', multipv: '4' } }),
-    }).resolve(profile.id),
-    (error: unknown) =>
-      error instanceof EngineResolutionError && error.code === 'unsupported-option',
+  const multipvProfile = await resolver({}, {
+    ...base,
+    get: async () => ({ ...profile, options: { threads: '2', multipv: '4' } }),
+    checkAvailability: async () => ({ ...profile, options: { threads: '2', multipv: '4' } }),
+  }).resolve(profile.id);
+  assert.equal(
+    multipvProfile.profile.id,
+    profile.id,
+    'MultiPV is a presentation option and never blocks resolution',
   );
 });
 

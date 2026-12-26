@@ -17,7 +17,7 @@ import {
 } from './boardArrows';
 import { createArrowLayerSelector } from './arrowLayerSelector';
 import { engineArrows } from './engineArrows';
-import { EngineClient, type ClientState, type EngineSettings } from './engineClient';
+import { EngineClient, requiredMultiPV, type ClientState, type EngineSettings } from './engineClient';
 import {
   MistakeNavigator,
   type GraphPositionState,
@@ -114,6 +114,7 @@ import { textExportDialog, textImportDialog } from './transferDialogs';
 import {
   ENGINE_REGISTRY,
   LS_KEYS,
+  CONFIGURED_ENGINE_PREFIX,
   DEFAULT_GAME_ANALYSIS_TIME_MS,
   GAME_ANALYSIS_TIME_OPTIONS_MS,
   loadAnalysisProfileId,
@@ -128,6 +129,7 @@ import {
   loadExpandedLines,
   saveExpandedLines,
   threadsMax,
+  PRELIMINARY_LIMITS,
   type EngineDef,
   type SystemLimits,
 } from './settings';
@@ -135,8 +137,15 @@ import {
   engineConfigRepository,
   type EngineConfig,
 } from './engineConfigRepository';
+import type { EngineOptionSchema } from './engineConfiguration/types';
+import {
+  clampHashOptionValue,
+  isMemoryHashOptionName,
+  resolveQuickSettings,
+} from './engineConfiguration/quickSettings';
 import { playMoveSound, setSoundPreferences } from './sound';
 import { mainlineNodeList } from './tree/ops';
+import { gameCommentFromTree } from './tree/pgnImport';
 import type { TreeNode } from './tree/types';
 import {
   DEFAULT_PREFERENCES,
@@ -458,13 +467,37 @@ const ensurePersistentProfile = async (): Promise<EngineProfile | undefined> => 
     const runtime = await new TauriEngineIdentityClient()
       .get(builtin.executableRef ?? '')
       .catch(() => undefined);
+    // Capture the live effective options (defaults + confirmed active) so a
+    // persisted profile fingerprints the settings the evaluations were
+    // actually produced under — not just threads/hash. Slider threads/hash
+    // still win for those two resource options.
+    let options: Record<string, string> = { ...builtin.options };
+    try {
+      const snapshot = await engineConfigRepository.options(runtime?.path);
+      if (snapshot.pathMatches) {
+        const effective: Record<string, string> = {};
+        for (const option of snapshot.options) {
+          if (option.type !== 'button') {
+            effective[option.name.toLowerCase()] = String(
+              (option as { default: unknown }).default ?? '',
+            );
+          }
+        }
+        for (const [name, value] of Object.entries(snapshot.active ?? {})) {
+          effective[name.toLowerCase()] = value;
+        }
+        options = { ...effective, ...builtin.options };
+      }
+    } catch {
+      // No live snapshot: register from the slider-derived options only.
+    }
     return await engineProfileRepository.register({
       engineId: def.id,
       engineName: def.label,
       engineVersion: runtime?.name ?? builtin.engineVersion,
       engineType: def.engineType,
       executableRef: runtime?.path ?? builtin.executableRef,
-      options: builtin.options,
+      options,
       metadata: { builtin: true },
     });
   } catch (error) {
@@ -1182,7 +1215,31 @@ panel = new EvalPanel(cevalEl, gaugeEl, {
         resetAnalysisSession();
       });
     }
+    // Keep the extensive configuration in agreement: slider-backed quick
+    // settings persist under the engine's actual option names, and the
+    // lines/arrows preference translates to MultiPV when supported.
+    // Search time remains a Knightmare-only preference (go movetime).
+    if (key === 'threads') {
+      persistQuickSetting(quickOptionNames.threads, String(value));
+    } else if (key === 'hashMb') {
+      rememberHashOptionName(quickOptionNames.hash);
+      persistQuickSetting(quickOptionNames.hash, String(value));
+    } else if (
+      (key === 'multipleLines' || key === 'multipleArrows') &&
+      quickOptionNames.multiPv
+    ) {
+      persistQuickSetting(
+        quickOptionNames.multiPv,
+        String(requiredMultiPV(engine.getState().settings)),
+      );
+    }
     if (!pipelineRunning) analyseCurrent(true);
+  },
+  onQuickSetting(optionName, value) {
+    persistQuickSetting(optionName, value);
+  },
+  onSettingsOpened() {
+    void refreshQuickSettings();
   },
   onPvClick(ucis) {
     // A PV belongs to the FEN it was computed for. Never replay it onto a
@@ -1896,6 +1953,88 @@ const selectEngine = async (engineId: string): Promise<void> => {
     settingsChanged = true;
   }
 
+  // Apply this engine's saved option values to its (new) process now, so
+  // active values are correct before the first search instead of only after
+  // the configuration window was opened. The analysis settings are restored
+  // from *this* engine's effective values (saved, else its defaults) —
+  // switching engines never carries the previous engine's Threads/Hash over.
+  // Best-effort: the analyse path retries via ensure-desired on the next
+  // search. An explicitly resolved profile below may still override
+  // threads/hash for its own identity.
+  if (def.id.startsWith(CONFIGURED_ENGINE_PREFIX) && def.executablePath) {
+    try {
+      const engineDbId = def.id.slice(CONFIGURED_ENGINE_PREFIX.length);
+      const saved = await engineConfigRepository.getOptions(engineDbId);
+      if (request !== engineSelectionSeq) return;
+      const configured = await engineConfigRepository.configureOptions({
+        engineId: engineDbId,
+        expectedPath: def.executablePath,
+        values: saved,
+        actions: [],
+        reset: false,
+      });
+      if (request !== engineSelectionSeq) return;
+      if (configured.applied) {
+        const normalize = (name: string): string =>
+          name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const byAlias = (
+          aliases: string[],
+        ): { name: string; value: number } | undefined => {
+          const wanted = new Set(aliases.map(normalize));
+          for (const [name, value] of Object.entries(configured.active)) {
+            if (wanted.has(normalize(name))) {
+              const parsed = Number(value);
+              return Number.isInteger(parsed) ? { name, value: parsed } : undefined;
+            }
+          }
+          return undefined;
+        };
+        const patch: Partial<EngineSettings> = {};
+        const restoredThreads = byAlias(['Threads', 'ThreadCount', 'NumThreads', 'Cores', 'CpuCores']);
+        if (restoredThreads !== undefined) {
+          patch.threads = Math.min(
+            Math.max(1, restoredThreads.value),
+            threadsMax(currentSystemLimits),
+          );
+        }
+        const restoredHash = byAlias([
+          'Hash',
+          'HashSize',
+          'HashMb',
+          'RamLimitMb',
+          'RamLimit',
+        ]);
+        if (restoredHash !== undefined) {
+          rememberHashOptionName(restoredHash.name);
+          patch.hashMb = clampHashOptionValue(
+            restoredHash.name,
+            restoredHash.value,
+            currentSystemLimits,
+          );
+        }
+        const restoredMultiPv = byAlias(['MultiPV']);
+        if (restoredMultiPv !== undefined) {
+          patch.multipleLines = Math.min(5, Math.max(1, restoredMultiPv.value));
+        }
+        const current = engine.getState().settings;
+        const changedPatch = Object.fromEntries(
+          Object.entries(patch).filter(([key, value]) => current[key as keyof EngineSettings] !== value),
+        ) as Partial<EngineSettings>;
+        if (Object.keys(changedPatch).length > 0) {
+          for (const [key, value] of Object.entries(changedPatch)) {
+            saveEngineSetting(localStorage, key as keyof EngineSettings, value as number);
+          }
+          engine.setSettings(changedPatch);
+          settingsChanged = true;
+        }
+      }
+      await refreshQuickSettings();
+    } catch {
+      // Saved values remain; the next analyse applies them.
+    }
+    if (request !== engineSelectionSeq) return;
+  }
+
   const candidate = profileCandidateFor(def);
   if (candidate) {
     try {
@@ -1981,6 +2120,29 @@ const loadProfiles = async (): Promise<void> => {
 };
 
 let configuredEngines: EngineConfig[] = [];
+
+/** Latest hardware facts from `system_info`; preliminary until it resolves.
+ *  The engine configuration window reads this through its handler so spin
+ *  ranges can be capped at what this machine actually has. */
+let currentSystemLimits: SystemLimits = PRELIMINARY_LIMITS;
+
+/** Actual announced names behind the quick-setting bindings, refreshed from
+ *  the selected engine's schema. Defaults are the common spellings so slider
+ *  persistence works even before the first refresh. */
+let quickOptionNames: { threads: string; hash: string; multiPv: string | null } = {
+  threads: 'Threads',
+  hash: 'Hash',
+  multiPv: null,
+};
+
+/** Remember which option currently backs the Hash slider so a reload validates
+ *  the stored value against the right range (Lc0's RamLimitMb allows 0 and
+ *  values above Stockfish's 2048 MB ceiling). */
+const rememberHashOptionName = (name: string): void => {
+  localStorage.setItem(LS_KEYS.hashOption, name);
+};
+let quickPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingQuickValues: Record<string, string> = {};
 
 const configuredEngineLabel = (engine: EngineConfig): string =>
   engine.detectedVersion
@@ -2372,6 +2534,39 @@ const showView = async (view: string, keepStudy = false, pageId?: string): Promi
   if (inAnalysis) void explorerView?.refresh();
 };
 
+const isGameCommentHeader = (key: string): boolean => {
+  const lowered = key.toLowerCase();
+  return lowered === 'comments' || lowered === 'comment';
+};
+
+/** Update/remove any `[comments "…"]` header already present in the session,
+ *  inventing a `[Comments "…"]` header when the session carries a comment
+ *  but the source PGN had none (manually added games) so exports include it. */
+const syncGameCommentHeaders = (text: string): void => {
+  const trimmed = text.trim();
+  let seen = false;
+  for (let index = app.headers.length - 1; index >= 0; index--) {
+    const key = app.headers[index]![0];
+    if (!isGameCommentHeader(key)) continue;
+    seen = true;
+    if (trimmed) app.headers[index] = [key, trimmed];
+    else app.headers.splice(index, 1);
+  }
+  if (!seen && trimmed) app.headers.push(['Comments', trimmed]);
+};
+
+const gameCommentHeaderPatch = (text: string): Record<string, string | null> => {
+  const patch: Record<string, string | null> = {};
+  for (const [key] of app.headers) {
+    if (isGameCommentHeader(key)) patch[key] = text.trim() || null;
+  }
+  // A manually added game starts without a comment header; invent one so
+  // the stored (and exported) PGN carries `[Comments "…"]` like an
+  // imported header-style game does.
+  if (Object.keys(patch).length === 0 && text.trim()) patch.Comments = text.trim();
+  return patch;
+};
+
 /**
  * Open an imported game on the analysis board. The library row is
  * metadata-only, so the full PGN is fetched here — then the session loads
@@ -2387,6 +2582,16 @@ const openImportedGame = async (gameId: string): Promise<void> => {
     const previousGameId = currentGameId;
     currentGameId = gameId;
     if (app.setPgn(game.pgn)) {
+      // Rows saved before comments were written into the PGN still carry a
+      // stored game comment; surfaces it in the session so the save dialog
+      // prefills it and the next export keeps it.
+      const storedComment = game.comments?.trim();
+      if (storedComment) {
+        if (storedComment !== (gameCommentFromTree(app.tree.root, app.headers) ?? '')) {
+          app.setGameComment(storedComment, { dirty: false });
+        }
+        syncGameCommentHeaders(storedComment);
+      }
       // Imported games have no recorded orientation: White is the default.
       app.setOrientation(game.orientation === 'black' ? 'black' : 'white');
       redraw();
@@ -2620,6 +2825,174 @@ document.addEventListener('fullscreenchange', () => {
  * not be opened, so callers can tell the two apart. */
 const pickEngineExecutable = (): Promise<string | null> => engineConfigRepository.browse();
 
+/** Discover the option schema for a configured engine.
+ *
+ * The selected engine shares the live analysis process (fast, and exactly what
+ * is running); any other engine is probed standalone so reading its options can
+ * never disturb analysis. If the live process turns out not to be the expected
+ * executable, fall back to a probe rather than attributing another engine's
+ * options to this one. */
+const discoverEngineOptions = async (engineDef: EngineConfig): Promise<EngineOptionSchema> => {
+  const savedPromise = engineConfigRepository
+    .getOptions(engineDef.id)
+    .then(list => Object.fromEntries(list.map(value => [value.name, value.value])))
+    .catch(() => ({} as Record<string, string>));
+  const selected =
+    engine.getState().settings.engineId === `${CONFIGURED_ENGINE_PREFIX}${engineDef.id}`;
+  if (selected) {
+    const live = await engineConfigRepository.options(engineDef.executablePath);
+    if (live.pathMatches) {
+      return {
+        path: live.path,
+        name: live.name,
+        author: live.author,
+        version: live.version,
+        options: live.options,
+        savedValues: await savedPromise,
+        activeValues: live.active ?? {},
+      };
+    }
+  }
+  const probe = await engineConfigRepository.probe(engineDef.executablePath);
+  return {
+    path: engineDef.executablePath,
+    name: probe.name,
+    author: probe.author,
+    version: probe.version,
+    options: probe.options,
+    savedValues: await savedPromise,
+    activeValues: {},
+  };
+};
+
+/** The configured engine record for the current selection, if any. */
+const selectedConfiguredEngine = (): EngineConfig | undefined => {
+  const id = engine.getState().settings.engineId;
+  if (!id.startsWith(CONFIGURED_ENGINE_PREFIX)) return undefined;
+  const dbId = id.slice(CONFIGURED_ENGINE_PREFIX.length);
+  return configuredEngines.find(candidate => candidate.id === dbId);
+};
+
+/**
+ * Refresh the analysis popover's dynamic quick settings from the selected
+ * engine's schema (same capped ranges and saved/active values as the
+ * extensive window). Unsupported definitions are omitted by the resolver;
+ * the Threads/Hash slider rows follow alias support.
+ */
+const refreshQuickSettings = async (): Promise<boolean> => {
+  const engineDef = selectedConfiguredEngine();
+  if (!engineDef || !panel) {
+    quickOptionNames = { threads: 'Threads', hash: 'Hash', multiPv: null };
+    panel?.setQuickSettings([], { threads: true, hash: true });
+    return false;
+  }
+  try {
+    const schema = await discoverEngineOptions(engineDef);
+    const resolved = resolveQuickSettings(schema, currentSystemLimits);
+    quickOptionNames = {
+      threads: resolved.threadsOptionName ?? 'Threads',
+      hash: resolved.hashOptionName ?? 'Hash',
+      multiPv: resolved.multiPvOptionName,
+    };
+    rememberHashOptionName(quickOptionNames.hash);
+    panel.setQuickSettings(resolved.entries, {
+      threads: resolved.threadsSupported,
+      hash: resolved.hashSupported,
+    });
+    return true;
+  } catch {
+    // Keep the previous rows; the next open retries.
+    return false;
+  }
+};
+
+/** Debounced single-entry configure for quick settings. The backend merges
+ *  by name, so sending just the changed entries is enough — unsent saved
+ *  values (including unavailable options) are retained there. */
+const persistQuickSetting = (optionName: string, value: string): void => {
+  pendingQuickValues[optionName] = value;
+  if (quickPersistTimer) clearTimeout(quickPersistTimer);
+  quickPersistTimer = setTimeout(() => {
+    quickPersistTimer = null;
+    const values = { ...pendingQuickValues };
+    pendingQuickValues = {};
+    const engineDef = selectedConfiguredEngine();
+    if (!engineDef) return;
+    void configureEngineOptions(engineDef, values, [], false).catch(() => undefined);
+  }, 250);
+};
+
+/** Keep the analysis sliders in agreement with applied Threads/Hash/MultiPV
+ *  after a successful configure: those three still travel as per-search
+ *  arguments alongside the persisted configuration. Only options that were
+ *  part of this configure request patch a slider (matched by alias, so a
+ *  `HashSize` engine syncs too); unrelated changes leave sliders alone. */
+const syncAnalysisSlidersFromActive = (
+  active: Record<string, string>,
+  configuredValues: Record<string, string>,
+): void => {
+  const normalize = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const activeByKey = new Map(Object.entries(active).map(([k, v]) => [normalize(k), v]));
+  const configuredNameByKey = new Map(
+    Object.keys(configuredValues).map(name => [normalize(name), name]),
+  );
+  const configuredKeys = new Set(configuredNameByKey.keys());
+  const pick = (
+    aliases: string[],
+  ): { key: string; name: string; value: string } | undefined => {
+    for (const alias of aliases) {
+      const key = normalize(alias);
+      if (configuredKeys.has(key)) {
+        const value = activeByKey.get(key);
+        if (value !== undefined) {
+          return { key, name: configuredNameByKey.get(key) ?? alias, value };
+        }
+      }
+    }
+    return undefined;
+  };
+  const patch: Partial<EngineSettings> = {};
+  const threadsRaw = pick(['Threads', 'ThreadCount', 'NumThreads', 'Cores', 'CpuCores']);
+  const threads = threadsRaw !== undefined ? Number(threadsRaw.value) : NaN;
+  if (Number.isInteger(threads)) {
+    patch.threads = Math.min(Math.max(1, threads), threadsMax(currentSystemLimits));
+  }
+  const hashRaw = pick(['Hash', 'HashSize', 'HashMb', 'RamLimitMb', 'RamLimit']);
+  const hash = hashRaw !== undefined ? Number(hashRaw.value) : NaN;
+  if (Number.isInteger(hash) && hashRaw) {
+    rememberHashOptionName(hashRaw.name);
+    patch.hashMb = clampHashOptionValue(hashRaw.name, hash, currentSystemLimits);
+  }
+  const multipvRaw = pick(['MultiPV']);
+  const multipv = multipvRaw !== undefined ? Number(multipvRaw.value) : NaN;
+  if (Number.isInteger(multipv)) patch.multipleLines = Math.min(5, Math.max(1, multipv));
+  if (Object.keys(patch).length > 0) {
+    for (const [key, value] of Object.entries(patch)) {
+      saveEngineSetting(localStorage, key as keyof EngineSettings, value as number);
+    }
+    engine.setSettings(patch);
+    if (!pipelineRunning) analyseCurrent(true);
+  }
+  void refreshQuickSettings();
+};
+
+const configureEngineOptions = async (
+  engineDef: EngineConfig,
+  values: Record<string, string>,
+  actions: string[],
+  reset: boolean,
+) => {
+  const result = await engineConfigRepository.configureOptions({
+    engineId: engineDef.id,
+    expectedPath: engineDef.executablePath,
+    values: Object.entries(values).map(([name, value]) => ({ name, value })),
+    actions,
+    reset,
+  });
+  if (result.applied) syncAnalysisSlidersFromActive(result.active, values);
+  return result;
+};
+
 settingsView = initSettingsView(
   settingsEl,
   {
@@ -2651,6 +3024,10 @@ settingsView = initSettingsView(
       update: input => engineConfigRepository.update(input),
       remove: id => engineConfigRepository.remove(id),
       test: path => engineConfigRepository.probe(path),
+      options: engineDef => discoverEngineOptions(engineDef),
+      configure: (engineDef, values, actions, reset) =>
+        configureEngineOptions(engineDef, values, actions, reset),
+      systemLimits: () => currentSystemLimits,
       browse: pickEngineExecutable,
       select: engineId => selectEngine(engineId),
       selectedEngineId: () => engine.getState().settings.engineId,
@@ -2763,6 +3140,7 @@ const applySavedGameHeaders = (values: GameSaveValues): void => {
   set('Event', values.event);
   set('WhiteElo', values.whiteElo);
   set('BlackElo', values.blackElo);
+  syncGameCommentHeaders(values.comments);
 };
 
 const saveGameFromTree = async (): Promise<void> => {
@@ -2790,6 +3168,7 @@ const saveGameFromTree = async (): Promise<void> => {
       result: header('Result') || '*',
       date: header('Date') || '',
       event: header('Event') || '',
+      comments: gameCommentFromTree(app.tree.root, app.headers) ?? '',
       providerId: null,
     },
     tree,
@@ -2804,6 +3183,11 @@ const saveGameFromTree = async (): Promise<void> => {
     app.initialFen,
     mainline.moves.map(move => move.uci ?? ''),
   );
+  // The dialog's Comments field is the game-level PGN comment: mirror it on
+  // the root before exporting (so `{ … }` is emitted), and keep the [comments]
+  // header in sync with the same value — inventing one when the loaded PGN
+  // had none, so manually saved games export it too.
+  app.setGameComment(values.comments);
   const pgn = withPgnHeaders(app.exportPgn(), {
     White: values.whiteName,
     Black: values.blackName,
@@ -2814,6 +3198,7 @@ const saveGameFromTree = async (): Promise<void> => {
     ...(values.blackElo ? { BlackElo: String(values.blackElo) } : {}),
     ...(opening ? { ECO: opening.eco, Opening: opening.name } : {}),
     OpeningPly: opening ? String(opening.ply) : null,
+    ...gameCommentHeaderPatch(values.comments),
   });
   const revisionKey = revisionKeyOf(revisionFromMainline(mainline));
   const displayedProfile = displayProfile();
@@ -3078,19 +3463,40 @@ window.addEventListener('beforeunload', event => {
 const reconcileLimits = async (): Promise<void> => {
   let limits: SystemLimits;
   try {
-    const info = await invoke<{ logical_cpus: number; total_ram_mb: number }>('system_info');
-    limits = { logicalCpus: info.logical_cpus, totalRamMb: info.total_ram_mb };
+    const info = await invoke<{
+      logical_cpus: number;
+      total_ram_mb: number;
+      gpu_memory_mb: number | null;
+    }>('system_info');
+    limits = {
+      logicalCpus: info.logical_cpus,
+      totalRamMb: info.total_ram_mb,
+      gpuMemoryMb: info.gpu_memory_mb ?? null,
+    };
   } catch {
     return; // keep the preliminary limits
   }
+  currentSystemLimits = limits;
   panel.applyLimits(limits);
+  const quickResolved = await refreshQuickSettings();
   const s = engine.getState().settings;
   const patch: Partial<EngineSettings> = {};
   if (s.threads > threadsMax(limits)) patch.threads = threadsMax(limits);
-  const cap = hashCapMb(limits);
-  if (!hashSliderValues(cap).includes(s.hashMb)) {
-    // clamp down to the largest offered step at or below the stored value
-    patch.hashMb = hashSliderValues(cap).filter(v => v <= s.hashMb).pop() ?? 16;
+  // A configured engine whose list has not loaded yet will restore its own
+  // saved hash value (and clamp it against its real option) in selectEngine.
+  const waitingForConfiguredEngine =
+    s.engineId.startsWith(CONFIGURED_ENGINE_PREFIX) && !selectedConfiguredEngine();
+  if (!waitingForConfiguredEngine && quickResolved) {
+    if (isMemoryHashOptionName(quickOptionNames.hash)) {
+      const clamped = clampHashOptionValue(quickOptionNames.hash, s.hashMb, limits);
+      if (clamped !== s.hashMb) patch.hashMb = clamped;
+    } else {
+      const cap = hashCapMb(limits);
+      if (!hashSliderValues(cap).includes(s.hashMb)) {
+        // clamp down to the largest offered step at or below the stored value
+        patch.hashMb = hashSliderValues(cap).filter(v => v <= s.hashMb).pop() ?? 16;
+      }
+    }
   }
   if (Object.keys(patch).length > 0) {
     for (const [key, value] of Object.entries(patch)) {

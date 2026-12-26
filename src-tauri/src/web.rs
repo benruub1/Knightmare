@@ -823,6 +823,17 @@ fn dispatch_command(
         "db_engine_check" => {
             call!(args, db::db_engine_check, (db.clone(),), { id: String })
         }
+        "db_engine_options_get" => {
+            call!(args, db::db_engine_options_get, (db.clone(),), { id: String })
+        }
+        "db_engine_options_set" => {
+            call!(args, db::db_engine_options_set, (db.clone(),), {
+                input: db::EngineOptionValuesInput,
+            })
+        }
+        "db_engine_options_reset" => {
+            call!(args, db::db_engine_options_reset, (db.clone(),), { id: String })
+        }
 
         // ----------------------------------------------- analysis datasets
         "db_analysis_dataset_create" => {
@@ -1066,6 +1077,22 @@ fn dispatch_command(
                 #[serde(default)] expected_path: Option<String>,
             })
         }
+        "engine_options" => {
+            let app = app
+                .cloned()
+                .ok_or_else(|| "engine commands need a running app".to_string())?;
+            call!(args, engine::options_blocking, (&app, engine,), {
+                #[serde(default)] expected_path: Option<String>,
+            })
+        }
+        "engine_configure" => {
+            let app = app
+                .cloned()
+                .ok_or_else(|| "engine commands need a running app".to_string())?;
+            call!(args, engine::configure_blocking, (&app, engine, db,), {
+                input: engine::configuration::apply::ConfigureOptionsInput,
+            })
+        }
         "engine_select_path" => call!(args, engine::select_path_blocking, (engine,), {
             #[serde(default)] path: Option<String>,
         }),
@@ -1242,6 +1269,14 @@ mod tests {
 
         let error = dispatch_command(None, &db, &engine, "engine_browse", json!({}))
             .expect_err("the picker needs the app");
+        assert!(error.contains("running app"), "unexpected error: {error}");
+
+        let error = dispatch_command(None, &db, &engine, "engine_options", json!({}))
+            .expect_err("option discovery needs the app");
+        assert!(error.contains("running app"), "unexpected error: {error}");
+
+        let error = dispatch_command(None, &db, &engine, "engine_configure", json!({}))
+            .expect_err("configure needs the app");
         assert!(error.contains("running app"), "unexpected error: {error}");
     }
 

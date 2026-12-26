@@ -23,7 +23,7 @@ import {
   type Player,
 } from './libraryDb';
 import { dialogShell } from './dialogs';
-import { filterFromTree } from './hierarchyPicker';
+import { filterFromTree, flattenLeaves } from './hierarchyPicker';
 import { renderCollectionFilterDropdown } from './collectionFilterDropdown';
 import type { LibraryTree } from './libraryDb';
 import { participantLabels } from './gameDisplay';
@@ -120,15 +120,31 @@ const advancedFilterCount = (filters: Filters): number =>
   (filters.eco.trim() ? 1 : 0) +
   (filters.includeUndated ? 0 : 1);
 
-const activeFilterCount = (filters: Filters): number =>
-  (filters.filterKeys.length > 0 ? 1 : 0) +
+/**
+ * The folder selection is a filter unless every selectable folder is chosen.
+ * Choosing none is still a filter (it matches no game), distinct from "all
+ * folders" which leaves the library unfiltered.
+ */
+const folderFilterActive = (
+  keys: readonly string[],
+  leaves: readonly string[],
+): boolean => {
+  if (leaves.length === 0) return false;
+  if (keys.length === 0) return true;
+  const selected = new Set(keys);
+  return !leaves.every(key => selected.has(key));
+};
+
+const activeFilterCount = (filters: Filters, leaves: readonly string[]): number =>
+  (folderFilterActive(filters.filterKeys, leaves) ? 1 : 0) +
   (filters.playerId || filters.playerName.trim() ? 1 : 0) +
   (filters.color ? 1 : 0) +
   (filters.dateFrom.trim() ? 1 : 0) +
   (filters.dateTo.trim() ? 1 : 0) +
   advancedFilterCount(filters);
 
-const hasAnyFilter = (filters: Filters): boolean => activeFilterCount(filters) > 0;
+const hasAnyFilter = (filters: Filters, leaves: readonly string[]): boolean =>
+  activeFilterCount(filters, leaves) > 0;
 
 const percentageLabel = (value: number): string => {
   if (!Number.isFinite(value) || value <= 0) return '0%';
@@ -570,6 +586,7 @@ export function initExplorerView(
   let seq = 0;
   let error: string | null = null;
   let tree: LibraryTree | null = null;
+  let folderSelectionReady = false;
   let players: Player[] = [];
   let games: GameQueryRow[] = [];
   let gameTotal = 0;
@@ -578,6 +595,12 @@ export function initExplorerView(
   let gameSeq = 0;
   let studyMode = false;
   let trackPosition = readStoredBool(store, LS_KEYS.analysisPositionFilter);
+
+  const folderLeaves = (): string[] => (tree ? flattenLeaves(tree.roots) : []);
+  const freshFiltersForTree = (): Filters => ({
+    ...freshFilters(),
+    filterKeys: folderLeaves(),
+  });
 
   const playerCombo = initPlayerCombo({
     root: playerComboRoot,
@@ -625,7 +648,8 @@ export function initExplorerView(
   const currentFen = (): string =>
     steps.length ? steps[steps.length - 1].fenAfter : anchorFen;
 
-  const anyGamesFilter = (): boolean => hasAnyFilter(filters) || pinnedGameIds.length > 0;
+  const anyGamesFilter = (): boolean =>
+    hasAnyFilter(filters, folderLeaves()) || pinnedGameIds.length > 0;
   const positionFilterActive = (): boolean => trackPosition && anchorFen !== '';
   /** The game list opens for explicit filters/pins or the board-position toggle. */
   const showsGames = (): boolean => anyGamesFilter() || positionFilterActive();
@@ -634,15 +658,19 @@ export function initExplorerView(
     const query: Omit<ExplorerQuery, 'fen'> = {
       includeUndated: filters.includeUndated,
     };
-    if (tree && filters.filterKeys.length > 0) {
-      const selected = filterFromTree(tree, filters.filterKeys);
-      query.classifications = selected.classifications.length ? selected.classifications : null;
-      query.providers = selected.providers.length ? selected.providers : null;
-      query.providerIds = selected.providerIds.length ? selected.providerIds : null;
-      query.onlineAccountIds = selected.onlineAccountIds.length ? selected.onlineAccountIds : null;
-      query.onlineAccountKeys = selected.onlineAccountKeys.length ? selected.onlineAccountKeys : null;
-      query.collectionIds = selected.collectionIds.length ? selected.collectionIds : null;
-      query.custom = selected.custom || null;
+    if (tree && folderFilterActive(filters.filterKeys, folderLeaves())) {
+      if (filters.filterKeys.length === 0) {
+        query.matchNone = true;
+      } else {
+        const selected = filterFromTree(tree, filters.filterKeys);
+        query.classifications = selected.classifications.length ? selected.classifications : null;
+        query.providers = selected.providers.length ? selected.providers : null;
+        query.providerIds = selected.providerIds.length ? selected.providerIds : null;
+        query.onlineAccountIds = selected.onlineAccountIds.length ? selected.onlineAccountIds : null;
+        query.onlineAccountKeys = selected.onlineAccountKeys.length ? selected.onlineAccountKeys : null;
+        query.collectionIds = selected.collectionIds.length ? selected.collectionIds : null;
+        query.custom = selected.custom || null;
+      }
     }
     if (filters.playerId) {
       query.playerId = filters.playerId;
@@ -678,8 +706,8 @@ export function initExplorerView(
     const advanced = advancedFilterCount(draft);
     badgeEl.hidden = advanced === 0;
     badgeEl.textContent = String(advanced);
-    clearEl.disabled = !hasAnyFilter(draft);
-    const total = activeFilterCount(draft);
+    clearEl.disabled = !hasAnyFilter(draft, folderLeaves());
+    const total = activeFilterCount(draft, folderLeaves());
     activeEl.textContent = total ? `${total} filter${total === 1 ? '' : 's'} active` : '';
   };
 
@@ -723,7 +751,7 @@ export function initExplorerView(
       playerCombo.sync();
     }
 
-    const total = activeFilterCount(filters);
+    const total = activeFilterCount(filters, folderLeaves());
     filtersSummaryEl.textContent = total
       ? `${total} filter${total === 1 ? '' : 's'} active`
       : 'No filters applied';
@@ -1045,6 +1073,16 @@ export function initExplorerView(
       ]);
       tree = nextTree;
       players = playerList;
+      const leaves = folderLeaves();
+      if (!folderSelectionReady) {
+        filters.filterKeys = [...leaves];
+        draft.filterKeys = [...leaves];
+        folderSelectionReady = true;
+      } else {
+        const valid = new Set(leaves);
+        filters.filterKeys = filters.filterKeys.filter(key => valid.has(key));
+        draft.filterKeys = draft.filterKeys.filter(key => valid.has(key));
+      }
       renderFilters();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -1113,7 +1151,7 @@ export function initExplorerView(
     renderDialogMeta();
   });
   clearEl.addEventListener('click', () => {
-    draft = freshFilters();
+    draft = freshFiltersForTree();
     renderDialogFields();
   });
   advancedEl.addEventListener('click', () => {
@@ -1154,8 +1192,8 @@ export function initExplorerView(
       await Promise.all([query(), loadGames()]);
     },
     async reset(): Promise<void> {
-      filters = freshFilters();
-      draft = freshFilters();
+      filters = freshFiltersForTree();
+      draft = freshFiltersForTree();
       pinnedGameIds = [];
       steps = [];
       closeDialog();

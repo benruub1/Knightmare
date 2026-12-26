@@ -134,13 +134,21 @@ export const HASH_VALUES = [16, 32, 64, 128, 256, 512, 1024, 2048] as const;
 export interface SystemLimits {
   logicalCpus: number;
   totalRamMb: number;
+  /** Largest GPU's memory in MB, when a driver probe reported one. Absent
+   *  means unknown, in which case GPU-backed options keep the engine's own
+   *  maximum. */
+  gpuMemoryMb?: number | null;
 }
 
 /** Placeholder limits until the backend's system_info arrives — permissive
- *  so previously stored values are never lost before the real numbers land. */
+ *  so previously stored values are never lost before the real numbers land.
+ *  The RAM value is deliberately huge: the classic Hash cap is still 2048 MB
+ *  (hashCapMb clamps it), while Lc0's RamLimitMb must not be prematurely
+ *  clamped on a machine with more than 16 GB before system_info resolves. */
 export const PRELIMINARY_LIMITS: SystemLimits = {
   logicalCpus: (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4,
-  totalRamMb: 16384,
+  totalRamMb: 100_000_000,
+  gpuMemoryMb: null,
 };
 
 /** Threads slider max: the machine's logical processors (min 1). */
@@ -156,9 +164,24 @@ export const hashCapMb = (limits: SystemLimits): number => {
   return cap;
 };
 
-/** Hash slider options up to the machine's cap (a prefix of HASH_VALUES). */
-export const hashSliderValues = (capMb: number): readonly number[] =>
-  HASH_VALUES.filter(v => v <= capMb);
+/** Memory-limit options (Lc0's RamLimitMb) that stand in for a hash-size
+ *  setting but are bounded by total system RAM, not the safe Hash cap. */
+export const isMemoryHashOptionName = (name: string): boolean => {
+  const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return key === 'ramlimitmb' || key === 'ramlimit';
+};
+
+/** Hash slider options from 16 MB up to `capMb` in power-of-two steps,
+ *  ending exactly at the cap when it is not a power of two. Lc0's RamLimitMb
+ *  can therefore reach up to total system RAM instead of stopping at the
+ *  Stockfish-oriented 2048 MB constant. */
+export const hashSliderValues = (capMb: number): readonly number[] => {
+  const max = Math.max(1, Math.floor(capMb));
+  const values: number[] = [];
+  for (let value = 16; value <= max; value *= 2) values.push(value);
+  if (values.length === 0 || values[values.length - 1]! < max) values.push(max);
+  return values;
+};
 
 /** Slider position for a Hash value: exact match, else the nearest offered
  *  step at or below it. */
@@ -179,6 +202,9 @@ export const LS_KEYS = {
   searchMs: 'ceval.search-ms',
   threads: 'ceval.threads',
   hash: 'ceval.hash-size',
+  /** Actual option name behind the Hash slider (e.g. Lc0's RamLimitMb), so
+   *  the stored value is validated against the right range on reload. */
+  hashOption: 'ceval.hash-option',
   engine: 'ceval.engine',
   /** Expanded PV line indices (0-based, comma-separated) — lila's wrap
    *  toggle state, kept across re-renders and app restarts. */
@@ -295,13 +321,20 @@ export function loadEngineSettings(
     }
   }
 
-  // Hash: power of two in [16, 2048], further capped by system RAM.
+  // Hash: power of two in [16, 2048], further capped by system RAM. When the
+  // slider is backed by a memory-limit option (Lc0's RamLimitMb), 0 and values
+  // above 2048 are valid; the real system/engine cap is applied once the
+  // engine schema and system_info resolve.
   const cap = hashCapMb(limits);
+  const rawHashOption = store.getItem(LS_KEYS.hashOption);
+  const memoryHash = rawHashOption !== null && isMemoryHashOptionName(rawHashOption);
   const rawHash = store.getItem(LS_KEYS.hash);
   let hashMb = 16;
   if (rawHash !== null) {
     const n = Number(rawHash);
-    if (Number.isInteger(n) && n >= 16 && n <= 2048 && (n & (n - 1)) === 0) {
+    if (memoryHash) {
+      if (Number.isInteger(n) && n >= 0 && n <= 100_000_000) hashMb = n;
+    } else if (Number.isInteger(n) && n >= 16 && n <= 2048 && (n & (n - 1)) === 0) {
       hashMb = Math.min(n, cap);
     }
   }

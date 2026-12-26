@@ -40,6 +40,29 @@ export type GameParseResult =
 
 type CommentFactory = (texts: string[]) => TreeComment[];
 
+/**
+ * The game-level comment represented by a parsed PGN or analysis session:
+ * leading root brace comments first (just as the backend extractor does),
+ * falling back to a case-insensitive `[comments "…"]` / `[comment "…"]`
+ * header. Empty/shape-only comments yield null.
+ */
+export const gameCommentFromTree = (
+  root: Pick<TreeNode, 'comments'>,
+  headers: ReadonlyArray<readonly [string, string]>,
+): string | null => {
+  const texts = (root.comments ?? [])
+    .map(comment => comment.text.trim())
+    .filter(Boolean);
+  if (texts.length) return texts.join('\n');
+  for (const [key, value] of headers) {
+    const lowered = key.toLowerCase();
+    if (lowered !== 'comments' && lowered !== 'comment') continue;
+    const text = value.trim();
+    if (text) return text;
+  }
+  return null;
+};
+
 // The exact shape-directive grammar chessops' parseComment() accepts
 // (colors G/R/Y/B, one or more square or arrow specs). Anything else
 // (e.g. %eval, unknown directives) is left untouched in the comment text.

@@ -23,13 +23,17 @@ import {
 } from './soundEvents';
 import { confirmDialog } from './dialogs';
 import { initExternalLinks } from './externalLinks';
-import { CONFIGURED_ENGINE_PREFIX } from './settings';
+import { CONFIGURED_ENGINE_PREFIX, type SystemLimits } from './settings';
 import type {
+  ConfigureOptionsResult,
   EngineConfig,
   EngineConfigInput,
   EngineConfigUpdate,
   EngineProbe,
 } from './engineConfigRepository';
+import { EngineConfigurationStore } from './engineConfiguration/state';
+import type { EngineOptionSchema } from './engineConfiguration/types';
+import { openEngineConfigurationDialog } from './engineConfiguration/view';
 
 /**
  * Template management is owned by AnalysisPagesController. Settings renders
@@ -54,6 +58,20 @@ export interface EngineSettingsHandlers {
   update: (input: EngineConfigUpdate) => Promise<EngineConfig>;
   remove: (id: string) => Promise<void>;
   test: (path: string) => Promise<EngineProbe>;
+  /** Discover a configured engine's options for the configuration screen.
+   *  Uses the live process when that engine is selected, a standalone probe
+   *  otherwise. */
+  options: (engine: EngineConfig) => Promise<EngineOptionSchema>;
+  /** Latest hardware facts, used to cap spin ranges at this system. */
+  systemLimits?: () => SystemLimits | null;
+  /** Persist explicit values for an engine and apply them when it is the
+   *  live selected engine. */
+  configure: (
+    engine: EngineConfig,
+    values: Record<string, string>,
+    actions: string[],
+    reset: boolean,
+  ) => Promise<ConfigureOptionsResult>;
   /** Native file picker; null when the user cancels or it is unavailable. */
   browse: () => Promise<string | null>;
   /** Select a configured engine for analysis, or the default built-in. */
@@ -699,6 +717,7 @@ export const initSettingsView = (
   const engineCancel = root.querySelector<HTMLButtonElement>('[data-engine-cancel]');
   const engineFormTitle = root.querySelector<HTMLElement>('[data-engine-form-title]');
   const engineFormStatus = root.querySelector<HTMLElement>('[data-engine-form-status]');
+  const engineConfigurationStore = new EngineConfigurationStore();
   const engineHandlers = handlers.engines;
 
   const availabilityLabel = (engine: EngineConfig): string => {
@@ -733,6 +752,29 @@ export const initSettingsView = (
   };
 
   let engineCache: readonly EngineConfig[] = [];
+
+  /** Open the modal configuration window for one engine. Discovery, layout,
+   *  and late-response handling live in the dialog; this only wires the
+   *  handler (live process or probe) and focus restoration. */
+  const openEngineConfiguration = (engine: EngineConfig, trigger?: HTMLElement): void => {
+    if (!engineHandlers) return;
+    openEngineConfigurationDialog({
+      engine,
+      loadSchema: () => engineHandlers.options(engine),
+      store: engineConfigurationStore,
+      systemLimits: engineHandlers.systemLimits?.() ?? null,
+      persistAndApply: async ({ values, actions, reset }) =>
+        engineHandlers.configure(engine, values, actions, reset),
+      doc: root.ownerDocument,
+      onClose: () => {
+        // After the click dispatch finishes: the removed Close button would
+        // otherwise take focus to <body> instead of the trigger.
+        queueMicrotask(() => {
+          if (trigger?.isConnected) trigger.focus();
+        });
+      },
+    });
+  };
 
   const renderEngineList = (engines: readonly EngineConfig[]): void => {
     if (!engineList) return;
@@ -805,8 +847,14 @@ export const initSettingsView = (
         button.textContent = label;
         return button;
       };
+      const configure = action('configure', 'Configure');
+      configure.disabled = engine.availabilityStatus !== 'available';
+      if (configure.disabled) {
+        configure.title = 'The engine executable must be available to read its options.';
+      }
       actions.append(
         action('test', 'Test'),
+        configure,
         action('select', 'Use for analysis'),
         action('edit', 'Edit'),
         action('remove', 'Remove', 'danger'),
@@ -886,7 +934,9 @@ export const initSettingsView = (
         const version = probe.version ?? 'version unknown';
         const name = probe.name ?? 'name unknown';
         const author = probe.author ? ` by ${probe.author}` : '';
-        report(`UCI handshake OK — ${name} (${version})${author}`, 'ok');
+        const count = probe.options.length;
+        const options = `${count} option${count === 1 ? '' : 's'} discovered`;
+        report(`UCI handshake OK — ${name} (${version})${author} · ${options}`, 'ok');
       } catch (error) {
         report(`Engine test failed: ${String(error)}`, 'error');
       }
@@ -947,6 +997,10 @@ export const initSettingsView = (
       if (action === 'test') {
         const path = engine?.executablePath ?? '';
         void testPath(path, status);
+        return;
+      }
+      if (action === 'configure' && engine) {
+        openEngineConfiguration(engine, button);
         return;
       }
       if (action === 'select') {
