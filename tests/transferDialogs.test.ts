@@ -95,6 +95,11 @@ test('PGN export window toggles game info, variations and annotations live', asy
   const variations = doc.querySelector<HTMLInputElement>('input[data-field="variations"]')!;
   const annotations = doc.querySelector<HTMLInputElement>('input[data-field="annotations"]')!;
   assert.deepEqual([gameInfo.checked, variations.checked, annotations.checked], [true, true, true]);
+  assert.deepEqual(
+    [...doc.querySelectorAll('.pgn-export-option')].map(row => row.textContent?.trim()),
+    ['Game info', 'Variations', 'Annotations'],
+    'one short labelled row per option',
+  );
   assert.equal(area.value, SAMPLE_PGN, 'everything is included by default');
 
   toggle('variations', false);

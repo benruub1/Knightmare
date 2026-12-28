@@ -44,9 +44,9 @@ export function textExportDialog(
     };
     const options = showPgnOptions
       ? [
-          optionRow('game-info', 'Game info — tag pairs, e.g. [White "Player"]'),
-          optionRow('variations', 'Variations — RAVs, e.g. (1... c5 2. Nf3)'),
-          optionRow('annotations', 'Annotations — { } comments such as eval, clock and symbols'),
+          optionRow('game-info', 'Game info'),
+          optionRow('variations', 'Variations'),
+          optionRow('annotations', 'Annotations'),
         ]
       : [];
     const [gameInfo, variations, annotations] = options;
