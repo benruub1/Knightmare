@@ -194,6 +194,30 @@ test('detailed runs return search metadata and await position callbacks in order
   assert.equal('nodes' in analyses[0]!.args, false);
 });
 
+test('checkmate positions synthesize a terminal mate 0 evaluation', async () => {
+  const checkmateFen = 'rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3';
+  const t = fake((args, emit) => {
+    emit({ kind: 'bestmove', gen: args.gen as number, bestmove: null, ponder: null });
+  });
+  const engine = new GameAnalysisEngine(t.deps);
+  const results = await engine.runDetailed({
+    ...options(),
+    positions: [{ ply: 3, fen: checkmateFen, stm: 'w' }],
+  });
+  assert.equal(results.length, 1);
+  assert.deepEqual(results[0], {
+    ply: 3,
+    fen: checkmateFen,
+    stm: 'w',
+    score: { mate: 0 },
+    depth: 0,
+    nodes: 0,
+    millis: 0,
+    pv: [],
+    searchCompleted: true,
+  });
+});
+
 test('detailed runs reject a bestmove without a usable score', async () => {
   const t = fake((args, emit) => {
     emit({ kind: 'bestmove', gen: args.gen as number, bestmove: null, ponder: null });

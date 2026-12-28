@@ -112,18 +112,26 @@ export const negateScore = (score: EvalScore): EvalScore =>
 export const scoreFromPov = (score: EvalScore, pov: Color): EvalScore =>
   pov === WHITE ? score : negateScore(score);
 
-export const scoreToCp = (score: EvalScore): number => {
+export const scoreToCp = (score: EvalScore, sideToMove?: Color): number => {
   if ('cp' in score) return score.cp;
+  if (score.mate === 0) {
+    // A terminal checkmate is zero from the engine, so its sign must come from
+    // the board: the side to move is the one that has been checkmated. White
+    // wins when Black is to move and has no legal reply. Without position
+    // context, treat the checkmate as delivered by White rather than flipping
+    // a White win into a Black advantage.
+    return sideToMove === 'white' ? -1000 : 1000;
+  }
   return score.mate > 0 ? 1000 : -1000;
 };
 
-export const evalToWinPercent = (score: EvalScore): number => {
-  const cp = clamp(scoreToCp(score), -1000, 1000);
+export const evalToWinPercent = (score: EvalScore, sideToMove?: Color): number => {
+  const cp = clamp(scoreToCp(score, sideToMove), -1000, 1000);
   return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
 };
 
-export const evalToWinningChances = (score: EvalScore): number =>
-  (evalToWinPercent(score) - 50) / 50;
+export const evalToWinningChances = (score: EvalScore, sideToMove?: Color): number =>
+  (evalToWinPercent(score, sideToMove) - 50) / 50;
 
 export const accuracyFromWinPercents = (before: number, after: number): number => {
   if (after >= before) return 100;
@@ -133,15 +141,18 @@ export const accuracyFromWinPercents = (before: number, after: number): number =
 };
 
 export const accuracyFromScores = (before: EvalScore, after: EvalScore, color: Color): number => {
-  const beforeWin = evalToWinPercent(before);
-  const afterWin = evalToWinPercent(after);
+  // Before the move it is the mover's turn; after it, the opponent is to move.
+  // This disambiguates a terminal mate 0 in White-POV evaluations.
+  const beforeWin = evalToWinPercent(before, color);
+  const afterWin = evalToWinPercent(after, oppositeColor(color));
   return color === WHITE
     ? accuracyFromWinPercents(beforeWin, afterWin)
     : accuracyFromWinPercents(afterWin, beforeWin);
 };
 
 export const acplFromScores = (before: EvalScore, after: EvalScore, color: Color): number => {
-  const delta = scoreToCp(after) - scoreToCp(before);
+  const delta =
+    scoreToCp(after, oppositeColor(color)) - scoreToCp(before, color);
   const loss = color === WHITE ? -delta : delta;
   return Math.max(0, loss);
 };
@@ -153,6 +164,9 @@ export const mateAdviceForScores = (
 ): MoveClassification | undefined => {
   const prev = scoreFromPov(before, color);
   const next = scoreFromPov(after, color);
+
+  // Mate 0 after the mover's own move is a delivered checkmate, never a loss.
+  if ('mate' in next && next.mate === 0) return undefined;
 
   let sequence: MateSequence | undefined;
   if ('cp' in prev && 'mate' in next && next.mate <= 0) sequence = 'created';
@@ -238,8 +252,13 @@ const weightedAccuracies = (
   startColor: Color,
   evaluations: readonly (EvalScore | undefined)[],
 ): WeightedAccuracy[] => {
-  const winPercents = evaluations.map(score =>
-    score === undefined ? undefined : evalToWinPercent(score),
+  const winPercents = evaluations.map((score, index) =>
+    score === undefined
+      ? undefined
+      : evalToWinPercent(
+          score,
+          index % 2 === 0 ? startColor : oppositeColor(startColor),
+        ),
   );
   const windowSize = clamp(Math.floor((evaluations.length - 1) / 10), 2, 8);
   const windows: (number | undefined)[][] = [];
@@ -320,11 +339,15 @@ export const acplFromEvaluations = (
 export const graphData = (
   result: GameAnalysisResult,
 ): { ply: number; winningChances: number; depth?: number }[] => {
+  const sideToMoveAt = (ply: number): Color =>
+    (ply - result.startPly) % 2 === 0
+      ? result.startColor
+      : oppositeColor(result.startColor);
   return result.positions
     .filter(point => point.ply > result.startPly)
     .map(point => ({
       ply: point.ply,
-      winningChances: evalToWinningChances(point.score),
+      winningChances: evalToWinningChances(point.score, sideToMoveAt(point.ply)),
       ...(point.depth !== undefined ? { depth: point.depth } : {}),
     }));
 };
@@ -408,10 +431,11 @@ export const buildGameAnalysis = (input: BuildAnalysisInput): GameAnalysisResult
         slice.push(evaluations[i]);
       }
       if (first === -1) continue;
-      const phaseAccuracy = gameAccuracyFromScores(
-        evaluationPlies[first]! % 2 === 0 ? WHITE : BLACK,
-        slice,
-      );
+      const phaseStartColor =
+        (evaluationPlies[first]! - input.startPly) % 2 === 0
+          ? input.startColor
+          : oppositeColor(input.startColor);
+      const phaseAccuracy = gameAccuracyFromScores(phaseStartColor, slice);
       if (phaseAccuracy.white !== undefined) players.white.phases[phase] = phaseAccuracy.white;
       if (phaseAccuracy.black !== undefined) players.black.phases[phase] = phaseAccuracy.black;
     }

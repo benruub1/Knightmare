@@ -84,6 +84,13 @@ are not required.
   recreated. A shortcut created by an older binary-name or MSI installation is
   still migrated/rebuilt because its target path actually changes; after a
   WiX→NSIS migration the shortcut may be recreated once.
+- MSI major upgrades likewise leave existing desktop and Start Menu shortcuts
+  untouched. The bundled WiX template (`src-tauri/windows/main.wxs`, selected
+  through `bundle.windows.wix.template`) creates shortcut components only on a
+  fresh install; otherwise Windows Installer rewrites the `.lnk` files on every
+  update, which can reset their desktop positions. Guarded custom actions
+  remove the shortcuts only on a real uninstall, not while the previous MSI
+  product is being replaced during an upgrade.
 - Uninstalling removes program files and shortcuts. It does not delete the
   database, user files or preferences.
 

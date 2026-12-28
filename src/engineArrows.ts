@@ -36,7 +36,9 @@ export const legalFirstMove = (fen: string, uci: string): boolean => {
 
 /** toPov: winning chances from `color`'s perspective (lila winningChances). */
 const povChances = (color: SideToMove, score: WhiteScore): number => {
-  const c = winningChances(score);
+  // `color` is the side to move in the evaluated position, which also
+  // disambiguates a terminal mate 0.
+  const c = winningChances(score, color);
   return color === 'w' ? c : -c;
 };
 

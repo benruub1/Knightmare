@@ -172,6 +172,9 @@ test('winningChances: 0cp = 0, large positive → ~1, mate 3 near max', () => {
   assert.ok(winningChances({ cp: -1000 }) < -0.9);
   assert.ok(winningChances({ mate: 3 }) > 0.95);
   assert.ok(winningChances({ mate: -3 }) < -0.95);
+  assert.ok(winningChances({ mate: 0 }, 'b') > 0.95);
+  assert.ok(winningChances({ mate: 0 }, 'w') < -0.95);
+  assert.ok(winningChances({ mate: 0 }) > 0.95);
 });
 
 test('pvSans: converts UCI to SAN from the given fen', () => {

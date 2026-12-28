@@ -15,7 +15,7 @@ import { Chessground } from '@lichess-org/chessground';
 import type { Api } from '@lichess-org/chessground/api';
 import { uciToMove } from '@lichess-org/chessground/util';
 
-import type { ClientState, EngineSettings, PvLine, WhiteScore } from './engineClient';
+import { sideToMoveOf, type ClientState, type EngineSettings, type PvLine, type SideToMove, type WhiteScore } from './engineClient';
 import {
   ENGINE_REGISTRY,
   MOVE_TIME_SLOTS,
@@ -62,10 +62,17 @@ export const scoreText = (score: WhiteScore): string =>
 const rawWinningChances = (cp: number): number =>
   2 / (1 + Math.exp(-0.00368208 * cp)) - 1;
 
-export const winningChances = (score: WhiteScore): number => {
+export const winningChances = (score: WhiteScore, sideToMove?: SideToMove): number => {
   if ('mate' in score) {
     const cp = (21 - Math.min(10, Math.abs(score.mate))) * 100;
-    return rawWinningChances(score.mate > 0 ? cp : -cp);
+    // A zero mate is a completed checkmate. It has no sign of its own, so use
+    // the side to move: that side is the one that has been checkmated. If the
+    // caller has no position context, treat it as a White checkmate.
+    const positive =
+      score.mate === 0
+        ? sideToMove === undefined || sideToMove === 'b'
+        : score.mate > 0;
+    return rawWinningChances(positive ? cp : -cp);
   }
   return rawWinningChances(Math.max(-1000, Math.min(1000, score.cp)));
 };
@@ -1267,7 +1274,9 @@ export class EvalPanel {
     const best = state.enabled ? state.eval?.pvs[0] : undefined;
     this.gaugeEl.classList.toggle('empty', !best);
     this.gaugeEl.classList.toggle('reverse', orientation === 'black');
-    const chance = best ? winningChances(best.score) : 0;
+    const chance = best
+      ? winningChances(best.score, state.fen ? sideToMoveOf(state.fen) : undefined)
+      : 0;
     // White fills from the bottom; ev = +1 → 100% white, −1 → 0%.
     this.gaugeFill.style.height = `${(chance + 1) * 50}%`;
   }

@@ -123,6 +123,26 @@ if (typeof installerHooksPath === 'string') {
     'NSIS preinstall hook must skip shortcut migration on in-place updates',
   );
 }
+const wixTemplatePath = windows.bundle?.windows?.wix?.template;
+check(
+  typeof wixTemplatePath === 'string' && wixTemplatePath.endsWith('main.wxs'),
+  'MSI must configure the WiX template that preserves shortcuts during upgrades',
+);
+if (typeof wixTemplatePath === 'string') {
+  const template = await readFile(join('src-tauri', wixTemplatePath), 'utf8');
+  check(
+    (template.match(/<Condition>NOT WIX_UPGRADE_DETECTED<\/Condition>/g) ?? [])
+      .length >= 2,
+    'MSI must skip desktop and Start Menu shortcut creation during major upgrades',
+  );
+  check(
+    template.includes('Id="RemoveDesktopShortcut"') &&
+      template.includes('Id="RemoveStartMenuShortcut"') &&
+      (template.match(/REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE/g) ?? [])
+        .length >= 2,
+    'MSI must remove shortcuts on real uninstall without removing them during upgrades',
+  );
+}
 check(
   mainRs.includes('db::open_app_database'),
   'startup must open the database through db::open_app_database',

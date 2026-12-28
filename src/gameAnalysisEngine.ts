@@ -3,6 +3,7 @@ import { listen } from './bridge';
 import {
   ENGINE_EVENT,
   defaultDeps,
+  isCheckmateFen,
   legalPv,
   toWhiteScore,
   type EngineDeps,
@@ -208,22 +209,37 @@ export class GameAnalysisEngine {
     info: EngineEventPayload | undefined,
     bestmove?: string,
   ): EnginePositionResult | undefined {
-    if (!info || info.kind !== 'info' || !info.score || !info.depth || !info.pv || !info.pv.length) {
-      return undefined;
-    }
-    const pv = legalPv(position.fen, info.pv);
-    if (pv.length === 0) return undefined;
     const validatedBest = bestmove && legalPv(position.fen, [bestmove])[0];
+    if (info && info.kind === 'info' && info.score && info.depth && info.pv?.length) {
+      const pv = legalPv(position.fen, info.pv);
+      if (pv.length > 0) {
+        return {
+          ply: position.ply,
+          fen: position.fen,
+          stm: position.stm,
+          score: toWhiteScore(info.score, position.stm),
+          depth: info.depth,
+          nodes: info.nodes ?? 0,
+          millis: info.millis ?? 0,
+          pv,
+          ...(validatedBest ? { bestmove: validatedBest } : {}),
+          searchCompleted: true,
+        };
+      }
+    }
+    // Terminal checkmate positions have no legal moves, so UCI engines return
+    // no PV and no usable score. The position itself is the exact proof of a
+    // mate; never invent an evaluation for any other position without one.
+    if (!isCheckmateFen(position.fen)) return undefined;
     return {
       ply: position.ply,
       fen: position.fen,
       stm: position.stm,
-      score: toWhiteScore(info.score, position.stm),
-      depth: info.depth,
-      nodes: info.nodes ?? 0,
-      millis: info.millis ?? 0,
-      pv,
-      ...(validatedBest ? { bestmove: validatedBest } : {}),
+      score: { mate: 0 },
+      depth: 0,
+      nodes: 0,
+      millis: 0,
+      pv: [],
       searchCompleted: true,
     };
   }

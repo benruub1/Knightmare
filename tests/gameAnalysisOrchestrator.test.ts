@@ -841,6 +841,13 @@ test('builtin analysis profiles mirror the normal engine settings without regist
     assert.equal(resolved.threads, 4);
     assert.equal(resolved.hashMb, 128);
 
+    // Threads/hash are runtime tuning, not identity: changing them keeps the
+    // same builtin analysis profile and fingerprint.
+    const retuned = await resolver({ ...settings, threads: 1, hashMb: 16 }).resolve(profileId);
+    assert.equal(retuned.profile.id, profileId);
+    assert.equal(retuned.profile.fingerprint, resolved.profile.fingerprint);
+    assert.deepEqual(retuned.profile.options, { threads: '1', hash: '16' });
+
     await assert.rejects(
       resolver().resolve(builtinEngineProfileId('missing')),
       (error: unknown) =>
@@ -851,6 +858,26 @@ test('builtin analysis profiles mirror the normal engine settings without regist
     const moved = await resolver({ ...settings, engineId: 'other' }).resolve(profileId);
     assert.equal(moved.profile.id, profileId);
     assert.deepEqual(moved.profile.options, { threads: '1', hash: '16' });
+
+    // A genuinely wrong running executable is still rejected for builtin
+    // profiles; selection fixes must not weaken this guard.
+    const mismatched = new BuiltinEngineProfileResolver(
+      () => settings,
+      {
+        get: async () => ({
+          ...identity,
+          path: '/opt/other',
+          pathMatches: false,
+        }),
+      },
+    );
+    await assert.rejects(
+      mismatched.resolve(profileId),
+      (error: unknown) =>
+        error instanceof EngineResolutionError &&
+        error.code === 'executable-mismatch' &&
+        /not the running engine process/.test(error.message),
+    );
   } finally {
     setConfiguredEngines([]);
   }

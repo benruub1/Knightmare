@@ -17,6 +17,9 @@
       "nsis": {
         "installMode": "currentUser",
         "installerHooks": "./windows/installer-hooks.nsh"
+      },
+      "wix": {
+        "template": "./windows/main.wxs"
       }
     }
   }

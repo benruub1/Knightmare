@@ -12,9 +12,12 @@ export const checkpointSatisfiesPolicy = (
   checkpoint: Pick<
     EvaluationCheckpoint,
     'depth' | 'nodes' | 'timeMs' | 'searchCompleted'
-  >,
+  > & { mate?: number | null },
 ): boolean => {
   if (!checkpoint.searchCompleted) return false;
+  // Checkmate is a terminal, exact evaluation: no search depth or effort can
+  // add information beyond mate 0.
+  if (checkpoint.mate === 0) return true;
   if (policy.minDepth !== undefined && policy.minDepth !== null) {
     if (checkpoint.depth < policy.minDepth) return false;
   }
@@ -41,7 +44,9 @@ export interface CheckpointAcceptanceDecision {
  *  session-backed M5 store so in-memory and persisted rules stay identical. */
 export const acceptanceFor = (
   policy: AnalysisPolicy,
-  checkpoint: Pick<EvaluationCheckpoint, 'depth' | 'nodes' | 'timeMs' | 'searchCompleted'>,
+  checkpoint: Pick<EvaluationCheckpoint, 'depth' | 'nodes' | 'timeMs' | 'searchCompleted'> & {
+    mate?: number | null;
+  },
   explicit?: boolean | null,
 ): CheckpointAcceptanceDecision => {
   if (!checkpoint.searchCompleted) {
@@ -49,6 +54,13 @@ export const acceptanceFor = (
   }
   if (explicit === false) {
     return { acceptance: 'rejected', reason: 'explicitly rejected', accepted: false };
+  }
+  if (checkpoint.mate === 0) {
+    return {
+      acceptance: 'accepted',
+      reason: 'checkmate position is terminal',
+      accepted: true,
+    };
   }
   if (policy.minDepth !== undefined && policy.minDepth !== null) {
     if (checkpoint.depth < policy.minDepth) {

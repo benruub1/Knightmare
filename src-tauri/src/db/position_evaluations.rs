@@ -41,6 +41,20 @@ pub fn acceptance_for(
     completed: bool,
     explicit: Option<bool>,
 ) -> AcceptanceDecision {
+    acceptance_for_score(policy, depth, nodes, time_ms, completed, explicit, None)
+}
+
+/// Same policy decision with the score available, so a terminal checkmate
+/// (`mate == 0`) is accepted regardless of the searched depth or effort.
+pub fn acceptance_for_score(
+    policy: &AnalysisPolicy,
+    depth: u32,
+    nodes: Option<u64>,
+    time_ms: Option<u64>,
+    completed: bool,
+    explicit: Option<bool>,
+    mate: Option<i32>,
+) -> AcceptanceDecision {
     if !completed {
         return AcceptanceDecision {
             acceptance: "interrupted",
@@ -53,6 +67,13 @@ pub fn acceptance_for(
             acceptance: "rejected",
             reason: "explicitly rejected".into(),
             accepted: false,
+        };
+    }
+    if mate == Some(0) {
+        return AcceptanceDecision {
+            acceptance: "accepted",
+            reason: "checkmate position is terminal".into(),
+            accepted: true,
         };
     }
     if let Some(min) = policy.min_depth {
@@ -226,13 +247,14 @@ pub fn save_checkpoint(
             "occurrence analyses must be saved through the explicit game-analysis save".into(),
         );
     }
-    let decision = acceptance_for(
+    let decision = acceptance_for_score(
         &dataset.policy,
         input.depth,
         input.nodes,
         input.time_ms,
         input.search_completed,
         input.accept,
+        input.mate,
     );
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -498,6 +520,19 @@ pub fn requiring_depth(
                  WHERE c.evaluation_id = pe.id AND c.is_accepted = 1) AS accepted_depth
              FROM position_evaluations pe
              WHERE pe.analysis_id = ?1
+               AND CASE
+                 WHEN EXISTS (
+                   SELECT 1 FROM evaluation_checkpoints c
+                   WHERE c.evaluation_id = pe.id AND c.is_accepted = 1
+                 ) THEN (
+                   SELECT c.mate FROM evaluation_checkpoints c
+                   WHERE c.evaluation_id = pe.id AND c.is_accepted = 1
+                 )
+                 ELSE (
+                   SELECT c.mate FROM evaluation_checkpoints c
+                   WHERE c.evaluation_id = pe.id AND c.is_latest = 1
+                 )
+               END IS NOT 0
              ORDER BY pe.position_key",
         )
         .map_err(|e| e.to_string())?;
@@ -883,6 +918,44 @@ mod tests {
         assert!(!acceptance_for(&node_policy, 30, Some(999), None, true, None).accepted);
         assert!(acceptance_for(&node_policy, 30, Some(1000), None, true, None).accepted);
         assert!(!acceptance_for(&node_policy, 30, Some(1000), None, false, None).accepted);
+    }
+
+    #[test]
+    fn terminal_checkmate_is_accepted_regardless_of_policy_targets() {
+        let (conn, dataset) = setup(AnalysisPolicy::standard());
+        let mate = save_checkpoint(
+            &conn,
+            &EvaluationCheckpointInput {
+                analysis_id: dataset.id.clone(),
+                position_key: KEY.into(),
+                fen: FEN.into(),
+                cp: None,
+                mate: Some(0),
+                depth: 0,
+                sel_depth: None,
+                nodes: Some(0),
+                time_ms: Some(0),
+                multipv: Some(1),
+                pv: Vec::new(),
+                search_completed: true,
+                accept: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(mate.acceptance, "accepted");
+        assert_eq!(
+            mate.acceptance_reason.as_deref(),
+            Some("checkmate position is terminal")
+        );
+        assert!(mate.is_accepted);
+        assert_eq!(
+            accepted(&conn, &dataset.id, KEY).unwrap().unwrap().id,
+            mate.id
+        );
+        assert!(
+            requiring_depth(&conn, &dataset.id, 20).unwrap().is_empty(),
+            "a terminal mate evaluation requires no further depth"
+        );
     }
 
     #[test]

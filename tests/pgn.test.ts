@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import parsePgnToTree, { renderPgnError } from '../src/tree/pgnImport';
-import { renderFullPgn, renderLinePgn, renderNodesTxt } from '../src/tree/pgnExport';
+import { filterPgnForExport, renderFullPgn, renderLinePgn, renderNodesTxt } from '../src/tree/pgnExport';
 import { makeTree } from '../src/tree/tree';
 import type { TreePath } from '../src/tree/types';
 
@@ -32,6 +32,67 @@ test('initial fen omitted from tags for the standard start', () => {
   const { root, initialFen, variant } = parsePgnToTree('1. e4 *');
   const out = renderFullPgn(root, initialFen, variant);
   assert.ok(!out.includes('[FEN'));
+});
+
+const exportSample = [
+  '[Event "T"]',
+  '[White "Player"]',
+  '',
+  '1. e4 { [%clk 0:01:00] (mainline note) } e5 (1... c5 { Sicilian } 2. Nf3 (2. Nc3)) 2. Nf3 ; trailing note',
+  '2... Nc6 *',
+].join('\n');
+
+test('filterPgnForExport keeps everything when all options are on', () => {
+  assert.equal(
+    filterPgnForExport(exportSample, { gameInfo: true, variations: true, annotations: true }),
+    exportSample,
+  );
+});
+
+test('filterPgnForExport drops game info tag pairs', () => {
+  const out = filterPgnForExport(exportSample, {
+    gameInfo: false,
+    variations: true,
+    annotations: true,
+  });
+  assert.ok(!out.includes('[Event'), out);
+  assert.ok(!out.includes('[White'), out);
+  assert.ok(out.startsWith('1. e4'), out);
+});
+
+test('filterPgnForExport drops variations (RAVs) including nested ones', () => {
+  const out = filterPgnForExport(exportSample, {
+    gameInfo: true,
+    variations: false,
+    annotations: true,
+  });
+  assert.ok(!out.includes('c5'), out);
+  assert.ok(!out.includes('Nc3'), out);
+  assert.ok(out.includes('2. Nf3'), out);
+  // A parenthesized remark inside a mainline comment is not a variation.
+  assert.ok(out.includes('(mainline note)'), out);
+});
+
+test('filterPgnForExport drops annotations but keeps variations', () => {
+  const out = filterPgnForExport(exportSample, {
+    gameInfo: true,
+    variations: true,
+    annotations: false,
+  });
+  assert.ok(!out.includes('{'), out);
+  assert.ok(!out.includes('%clk'), out);
+  assert.ok(!out.includes('trailing note'), out);
+  assert.ok(out.includes('(1... c5'), out);
+  assert.ok(out.includes('2. Nf3'), out);
+});
+
+test('filterPgnForExport with everything off leaves bare movetext', () => {
+  const out = filterPgnForExport(exportSample, {
+    gameInfo: false,
+    variations: false,
+    annotations: false,
+  });
+  assert.equal(out, '1. e4 e5 2. Nf3\n2... Nc6 *');
 });
 
 test('renderNodesTxt skips empty trees', () => {

@@ -46,6 +46,11 @@ import {
   type EngineProfile,
 } from './analysis/engineProfileRepository';
 import {
+  chooseProfileCandidate,
+  executablePathsMatch,
+  profileMatchesEngine,
+} from './analysis/engineProfileSelection';
+import {
   positionEvaluationRepository,
 } from './analysis/positionEvaluationRepository';
 import { mainlineFromTree } from './analysis/gameAnalysisSource';
@@ -110,7 +115,7 @@ import { OpeningBook } from './openings';
 import { participantNameLabel } from './gameDisplay';
 import type { GameParticipant } from './libraryDb';
 import type { GameSaveValues } from './saveTree';
-import { textExportDialog, textImportDialog } from './transferDialogs';
+import { pgnLoadDialog, textExportDialog, textImportDialog } from './transferDialogs';
 import {
   ENGINE_REGISTRY,
   LS_KEYS,
@@ -197,7 +202,6 @@ const studyBarEl = document.querySelector<HTMLElement>('.study-bar')!;
 const saveBtn = document.querySelector<HTMLButtonElement>('.save-position')!;
 const newGameBtn = document.querySelector<HTMLButtonElement>('.analyse__new-game')!;
 const closeAppBtn = document.querySelector<HTMLButtonElement>('.close-app-link')!;
-const pgnFileEl = document.querySelector<HTMLInputElement>('.nav-pgn-file')!;
 const settingsEl = document.querySelector<HTMLElement>('.settings')!;
 
 // Release-channel branding. The native window title comes from the Tauri
@@ -408,7 +412,9 @@ const builtinSessionProfile = (): EngineProfile => {
  * registry-backed engine itself. */
 const sessionProfile = (): EngineProfile => {
   const def = ENGINE_REGISTRY.find(item => item.id === analysisEngineId);
-  if (selectedProfile && (!def || selectedProfile.engineId === def.id)) return selectedProfile;
+  if (selectedProfile && (!def || profileMatchesEngine(selectedProfile, def))) {
+    return selectedProfile;
+  }
   if (def) return builtinEngineProfile(def, engine.getState().settings);
   return builtinSessionProfile();
 };
@@ -456,24 +462,36 @@ const profileForAnalysis = (engineProfileId: string): EngineProfile => {
 /** Give the built-in engine a real database profile. Without this its analysis
  *  would only exist in RAM (built-in ids are deliberately not DB ids), so
  *  reopening a game could never restore its evaluations. The fingerprint is
- *  computed by the backend from engine identity + options, so different
- *  versions/configurations remain separate identities. */
+ *  computed by the backend from engine identity plus evaluation-affecting
+ *  options; resource tuning such as threads/hash updates the same profile so
+ *  changing it preserves the analysis. */
 const ensurePersistentProfile = async (): Promise<EngineProfile | undefined> => {
   const settings = engine.getState().settings;
   const def = ENGINE_REGISTRY.find(item => item.id === settings.engineId) ?? ENGINE_REGISTRY[0];
   if (!def) return undefined;
   const builtin = builtinSessionProfile();
+  const expectedPath = def.executablePath ?? builtin.executableRef ?? '';
   try {
     const runtime = await new TauriEngineIdentityClient()
-      .get(builtin.executableRef ?? '')
+      .get(expectedPath)
       .catch(() => undefined);
+    // Never register one engine's id with another process's executable. A
+    // racing or stale board selection must not poison the stored profiles with
+    // an identity that can only fail executable resolution later.
+    if (!runtime?.pathMatches) {
+      console.warn(
+        'Running engine does not match the selected engine; skipping persistent profile registration',
+        { expectedPath, running: runtime?.path },
+      );
+      return undefined;
+    }
     // Capture the live effective options (defaults + confirmed active) so a
     // persisted profile fingerprints the settings the evaluations were
     // actually produced under — not just threads/hash. Slider threads/hash
     // still win for those two resource options.
     let options: Record<string, string> = { ...builtin.options };
     try {
-      const snapshot = await engineConfigRepository.options(runtime?.path);
+      const snapshot = await engineConfigRepository.options(expectedPath || runtime.path);
       if (snapshot.pathMatches) {
         const effective: Record<string, string> = {};
         for (const option of snapshot.options) {
@@ -494,9 +512,9 @@ const ensurePersistentProfile = async (): Promise<EngineProfile | undefined> => 
     return await engineProfileRepository.register({
       engineId: def.id,
       engineName: def.label,
-      engineVersion: runtime?.name ?? builtin.engineVersion,
+      engineVersion: runtime.name ?? builtin.engineVersion,
       engineType: def.engineType,
-      executableRef: runtime?.path ?? builtin.executableRef,
+      executableRef: runtime.path,
       options,
       metadata: { builtin: true },
     });
@@ -504,6 +522,33 @@ const ensurePersistentProfile = async (): Promise<EngineProfile | undefined> => 
     console.warn('Analysis evaluations for this engine will be session-only', error);
     return undefined;
   }
+};
+
+/** Refresh the in-memory profile record after runtime configuration changed.
+ *  Resource tuning updates the same profile id, so displayed/owned analysis
+ *  stays attached to it instead of being reset. */
+const adoptUpdatedProfile = (profile: EngineProfile): void => {
+  const index = profiles.findIndex(item => item.id === profile.id);
+  if (index >= 0) profiles[index] = profile;
+  else profiles.push(profile);
+  const analysisDef = ENGINE_REGISTRY.find(item => item.id === analysisEngineId);
+  if (selectedProfile?.id === profile.id) {
+    selectedProfile = profile;
+  } else if (
+    analysisDef &&
+    profileMatchesEngine(profile, analysisDef) &&
+    (!selectedProfile || !profileMatchesEngine(selectedProfile, analysisDef))
+  ) {
+    selectedProfile = profile;
+    saveAnalysisProfileId(localStorage, profile.id);
+  }
+  if (displayAnalysisProfile?.id === profile.id) displayAnalysisProfile = profile;
+};
+
+const refreshPersistedProfile = (): void => {
+  void ensurePersistentProfile().then(profile => {
+    if (profile) adoptUpdatedProfile(profile);
+  });
 };
 
 const unsavedContentKey = (): string =>
@@ -783,9 +828,11 @@ const resetAnalysisSession = (): void => {
  *  are attributed to it at the moment they arrive, never to a later selection. */
 const liveProfileFor = (state: ClientState): EngineProfile => {
   const engineId = state.settings.engineId;
-  if (selectedProfile?.engineId === engineId) return selectedProfile;
-  const known = profiles.find(item => item.engineId === engineId);
   const def = ENGINE_REGISTRY.find(item => item.id === engineId);
+  const matchesRunningEngine = (profile: EngineProfile | undefined): profile is EngineProfile =>
+    !!profile && (def ? profileMatchesEngine(profile, def) : profile.engineId === engineId);
+  if (matchesRunningEngine(selectedProfile)) return selectedProfile;
+  const known = profiles.find(matchesRunningEngine);
   return known ?? (def ? builtinEngineProfile(def, state.settings) : sessionProfile());
 };
 
@@ -1062,13 +1109,19 @@ const startGameAnalysis = async (movetimeMs: number): Promise<void> => {
     // against a still-pending engine switch. The selection is captured now
     // and never re-read from the live settings during the run.
     const wantedEngine = analysisEngineId;
-    if (wantedEngine && engine.getState().settings.engineId !== wantedEngine) {
+    const wantedDef = ENGINE_REGISTRY.find(item => item.id === wantedEngine);
+    if (
+      wantedEngine &&
+      (engine.getState().settings.engineId !== wantedEngine ||
+        (wantedDef !== undefined && selectedEnginePathDiffers(wantedDef)))
+    ) {
       await selectEngine(wantedEngine);
       if (analysisEngineId !== wantedEngine) return;
       if (engine.getState().settings.engineId !== wantedEngine) {
         errorEl.textContent = 'Could not switch to the selected analysis engine.';
         return;
       }
+      if (wantedDef !== undefined && selectedEnginePathDiffers(wantedDef)) return;
     }
     if (!app || pipelineRunning) return;
     const profile = sessionProfile();
@@ -1201,18 +1254,13 @@ panel = new EvalPanel(cevalEl, gaugeEl, {
     if (engine.getState().settings[key] === value) return; // no-op re-submit
     saveEngineSetting(localStorage, key, value);
     engine.setSettings({ [key]: value } as Partial<EngineSettings>);
-    // Threads/hash are part of the engine configuration identity. A new
-    // fingerprint means a new profile, so evaluations cannot be mixed.
+    // Threads/hash are runtime tuning for the same engine/profile: persist
+    // the new values on that profile without forking or resetting analysis.
     if (key === 'threads' || key === 'hashMb') {
       void ensurePersistentProfile().then(profile => {
         if (!profile) return;
-        selectedProfile = profile;
+        adoptUpdatedProfile(profile);
         saveAnalysisProfileId(localStorage, profile.id);
-        // Threads/hash are part of the profile identity: the new profile
-        // owns its own (possibly empty) graph, never the old profile's one.
-        selectedAnalysisId = undefined;
-        displayAnalysisProfile = undefined;
-        resetAnalysisSession();
       });
     }
     // Keep the extensive configuration in agreement: slider-backed quick
@@ -1860,22 +1908,29 @@ const profileResolver = new EngineProfileResolver(
 );
 let profileLoading = false;
 let engineSelectionSeq = 0;
+/** Last executable path successfully selected in the backend. `undefined`
+ *  means no selection has completed yet; `null` is the static fallback. */
+let selectedEnginePath: string | null | undefined;
+let selectPathQueue: Promise<void> = Promise.resolve();
+
+/** Serialize backend path selections so rapid engine switches cannot land out
+ *  of order: an older select must not overwrite the newer chosen executable. */
+const selectBackendPath = (path: string | null): Promise<void> => {
+  const run = selectPathQueue.then(() => engineConfigRepository.selectPath(path));
+  selectPathQueue = run.catch(() => undefined);
+  return run;
+};
+
+const selectedEnginePathDiffers = (def: EngineDef): boolean => {
+  if (selectedEnginePath === undefined) return false;
+  const wanted = def.executablePath ?? null;
+  if (selectedEnginePath === null || wanted === null) return selectedEnginePath !== wanted;
+  return !executablePathsMatch(selectedEnginePath, wanted);
+};
 
 /** Best stored profile for one engine, preferring the last explicit choice. */
-const profileCandidateFor = (def: EngineDef): EngineProfile | undefined => {
-  const candidates = profiles.filter(item => item.engineId === def.id);
-  const fallbacks =
-    def.engineType === 'custom'
-      ? []
-      : profiles.filter(item => item.engineId !== def.id && item.engineType === def.engineType);
-  const storedId = loadAnalysisProfileId(localStorage);
-  return (
-    candidates.find(item => item.id === storedId) ??
-    fallbacks.find(item => item.id === storedId) ??
-    candidates[0] ??
-    fallbacks[0]
-  );
-};
+const profileCandidateFor = (def: EngineDef): EngineProfile | undefined =>
+  chooseProfileCandidate(profiles, def, loadAnalysisProfileId(localStorage));
 
 /** Change the engine the analysis below runs with, without touching the board
  *  engine process or its settings. */
@@ -1936,7 +1991,7 @@ const selectEngine = async (engineId: string): Promise<void> => {
   // can start. Static engines clear the override so the environment/bundled
   // fallback remains authoritative.
   try {
-    await engineConfigRepository.selectPath(def.executablePath ?? null);
+    await selectBackendPath(def.executablePath ?? null);
   } catch (error) {
     errorEl.textContent = `Could not select ${def.label}: ${
       error instanceof Error ? error.message : String(error)
@@ -1946,11 +2001,25 @@ const selectEngine = async (engineId: string): Promise<void> => {
     return;
   }
   if (request !== engineSelectionSeq) return;
+  selectedEnginePath = def.executablePath ?? null;
 
   if (initialSettings.engineId !== def.id) {
     saveEngineSetting(localStorage, 'engineId', def.id);
     engine.setSettings({ engineId: def.id });
     settingsChanged = true;
+  }
+
+  // A path edit (or a stale stored selection) must not leave the previous
+  // executable's profile selected for this engine: that profile can only fail
+  // executable resolution against the process now running.
+  if (
+    selectedProfile &&
+    selectedProfile.engineId === def.id &&
+    !profileMatchesEngine(selectedProfile, def) &&
+    (liveEnabled || analysisEngineId === def.id)
+  ) {
+    selectedProfile = profileCandidateFor(def);
+    if (selectedProfile) saveAnalysisProfileId(localStorage, selectedProfile.id);
   }
 
   // Apply this engine's saved option values to its (new) process now, so
@@ -2060,7 +2129,7 @@ const selectEngine = async (engineId: string): Promise<void> => {
       }
     } catch (error) {
       if (request !== engineSelectionSeq) return;
-      if (liveEnabled) selectedProfile = undefined;
+      if (liveEnabled || selectedProfile?.engineId === def.id) selectedProfile = undefined;
       console.warn('Falling back to the registry engine for game analysis', error);
     }
   }
@@ -2181,32 +2250,46 @@ const refreshConfiguredEngines = async (): Promise<void> => {
     else analysisEngineId = '';
   }
 
+  // An edited executable path creates a new profile identity. Old profiles
+  // stay in storage for their saved analyses, but they must not remain
+  // selected for the newly configured executable.
+  const analysisDef = ENGINE_REGISTRY.find(def => def.id === analysisEngineId);
+  if (analysisDef && selectedProfile && !profileMatchesEngine(selectedProfile, analysisDef)) {
+    selectedProfile = profileCandidateFor(analysisDef);
+    if (selectedProfile) saveAnalysisProfileId(localStorage, selectedProfile.id);
+  }
+
   const current = engine.getState().settings.engineId;
   if (ENGINE_REGISTRY.some(def => def.id === current)) {
     // Re-select even when the id is unchanged: an edited executable path must
     // be pushed to the backend and the analysis profile re-resolved.
     await selectEngine(current);
-    return;
+  } else {
+    // The stored selection no longer exists (or none was ever configured).
+    // Fall back to the first configured engine; when there is none, clear the
+    // selection so nothing points at a phantom built-in.
+    const next = ENGINE_REGISTRY[0]?.id;
+    if (next) {
+      await selectEngine(next);
+    } else {
+      if (current) {
+        saveEngineSetting(localStorage, 'engineId', '');
+        engine.setSettings({ engineId: '' });
+      }
+      if (engine.getState().enabled) engine.disable();
+      gameAnalysisView?.setEngineId('');
+      panel.update(engine.getState(), app?.orientation ?? 'white');
+      refreshAnalyzeAvailability();
+      selectedAnalysisId = undefined;
+      displayAnalysisProfile = undefined;
+      resetAnalysisSession();
+      return;
+    }
   }
-  // The stored selection no longer exists (or none was ever configured).
-  // Fall back to the first configured engine; when there is none, clear the
-  // selection so nothing points at a phantom built-in.
-  const next = ENGINE_REGISTRY[0]?.id;
-  if (next) {
-    await selectEngine(next);
-    return;
-  }
-  if (current) {
-    saveEngineSetting(localStorage, 'engineId', '');
-    engine.setSettings({ engineId: '' });
-  }
-  if (engine.getState().enabled) engine.disable();
-  gameAnalysisView?.setEngineId('');
-  panel.update(engine.getState(), app?.orientation ?? 'white');
-  refreshAnalyzeAvailability();
-  selectedAnalysisId = undefined;
-  displayAnalysisProfile = undefined;
-  resetAnalysisSession();
+  // Register/refresh the now-selected executable's profile right away so a
+  // path edit has a valid identity before the next game analysis starts.
+  const refreshed = await ensurePersistentProfile();
+  if (refreshed) adoptUpdatedProfile(refreshed);
 };
 
 void onAnalysisEvent(event => {
@@ -2327,17 +2410,10 @@ async function saveEditorPosition(fen: string): Promise<void> {
 
 document.querySelector('.nav-pgn-import')!.addEventListener('click', () => {
   closeNavMenus();
-  pgnFileEl.value = '';
-  pgnFileEl.click();
-});
-
-pgnFileEl.addEventListener('change', () => {
   void (async () => {
-    const file = pgnFileEl.files?.[0];
-    if (!file) return;
+    const text = await pgnLoadDialog();
+    if (!text || !(await leaveForLoad())) return;
     try {
-      const text = await file.text();
-      if (!(await leaveForLoad())) return;
       currentGameId = undefined;
       if (app.setPgn(text)) {
         redraw();
@@ -2345,15 +2421,13 @@ pgnFileEl.addEventListener('change', () => {
       }
     } catch (e) {
       errorEl.textContent = e instanceof Error ? e.message : String(e);
-    } finally {
-      pgnFileEl.value = '';
     }
   })();
 });
 
 document.querySelector('.nav-pgn-export')!.addEventListener('click', () => {
   closeNavMenus();
-  void textExportDialog('Export PGN', app.exportPgn(), 'knightmare.pgn');
+  void textExportDialog('Export PGN', app.exportPgn(), 'knightmare.pgn', true);
 });
 
 document.querySelector('.nav-fen-import')!.addEventListener('click', () => {
@@ -2989,7 +3063,12 @@ const configureEngineOptions = async (
     actions,
     reset,
   });
-  if (result.applied) syncAnalysisSlidersFromActive(result.active, values);
+  if (result.applied) {
+    syncAnalysisSlidersFromActive(result.active, values);
+    // Resource tuning updates the same profile without clearing analysis;
+    // evaluation-affecting options retain their own profile identity.
+    refreshPersistedProfile();
+  }
   return result;
 };
 
@@ -3062,8 +3141,9 @@ const registerBuiltinWorkingProfile = async (
   const engineId = builtinId.slice(BUILTIN_PROFILE_PREFIX.length);
   const def = ENGINE_REGISTRY.find(item => item.id === engineId);
   if (!def) return undefined;
-  // A registered profile of that engine already owns the identity.
-  const existing = profiles.find(item => item.engineId === def.id);
+  // A registered profile for this engine's current executable already owns
+  // the identity; profiles left behind by an edited path do not.
+  const existing = profiles.find(item => profileMatchesEngine(item, def));
   if (existing) return existing;
   const settings = engine.getState().settings;
   let registered: EngineProfile | undefined;

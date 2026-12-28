@@ -37,6 +37,11 @@ test('saving keeps the owning display profile and only marks saved engines', () 
 test('changing the analysis engine profile clears the explicit display override', () => {
   const adopt = block('const adoptAnalysisEngine =', '\n/** Game-analysis engine selector');
   assert.match(adopt, /displayAnalysisProfile = undefined/);
+});
+
+test('changing engine configuration keeps the same profile and analysis', () => {
   const threads = block("if (key === 'threads' || key === 'hashMb')", 'if (!pipelineRunning) analyseCurrent(true);');
-  assert.match(threads, /displayAnalysisProfile = undefined/);
+  assert.doesNotMatch(threads, /displayAnalysisProfile = undefined/);
+  assert.doesNotMatch(threads, /selectedAnalysisId = undefined/);
+  assert.doesNotMatch(threads, /resetAnalysisSession\(/);
 });

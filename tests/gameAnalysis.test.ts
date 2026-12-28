@@ -32,6 +32,10 @@ test('win probability matches Lichess formula and clamps to mate scores', () => 
   close(evalToWinPercent(mate(-3)), 2.46, 0.01);
   close(evalToWinningChances(cp(0)), 0, 0.0001);
   close(evalToWinningChances(cp(1000)), 0.9509, 0.01);
+  // Terminal mate 0 has no sign of its own: the side to move is checkmated.
+  close(evalToWinPercent(mate(0), 'black'), evalToWinPercent(mate(1)), 0.0001);
+  close(evalToWinPercent(mate(0), 'white'), evalToWinPercent(mate(-1)), 0.0001);
+  close(evalToWinPercent(mate(0)), evalToWinPercent(mate(1)), 0.0001);
 });
 
 test('per-move accuracy rewards equal or improving positions', () => {
@@ -152,6 +156,49 @@ test('mate advice distinguishes created and lost mates', () => {
     kind: 'mate',
     mateSequence: 'lost',
   });
+});
+
+test('delivering mate with mate 0 is not classified as a blunder', () => {
+  assert.equal(classifyMove(cp(0), mate(0), 'white'), undefined);
+  assert.equal(classifyMove(cp(-300), mate(0), 'white'), undefined);
+  assert.equal(classifyMove(mate(2), mate(0), 'black'), undefined);
+});
+
+test('terminal mate 0 keeps the winner side in the graph and move metrics', () => {
+  const whiteMate = buildGameAnalysis({
+    startPly: 0,
+    startColor: 'white',
+    positions: [
+      { ply: 0, score: mate(1), source: 'engine' },
+      { ply: 1, score: mate(0), source: 'engine' },
+    ],
+    moves: [{ ply: 1, color: 'white' }],
+  });
+  const whiteGraph = graphData(whiteMate);
+  close(whiteGraph[0]!.winningChances, evalToWinningChances(mate(1)), 0.0001);
+  assert.ok(whiteGraph[0]!.winningChances > 0.9);
+  assert.equal(whiteMate.moves[0]!.accuracy, 100);
+  assert.equal(whiteMate.moves[0]!.acpl, 0);
+
+  const blackMate = buildGameAnalysis({
+    startPly: 0,
+    startColor: 'white',
+    positions: [
+      { ply: 0, score: cp(0), source: 'engine' },
+      { ply: 1, score: mate(-1), source: 'engine' },
+      { ply: 2, score: mate(0), source: 'engine' },
+    ],
+    moves: [
+      { ply: 1, color: 'white' },
+      { ply: 2, color: 'black' },
+    ],
+  });
+  const blackGraph = graphData(blackMate);
+  const terminal = blackGraph.find(point => point.ply === 2)!;
+  close(terminal.winningChances, evalToWinningChances(mate(-1)), 0.0001);
+  assert.ok(terminal.winningChances < -0.9);
+  assert.equal(blackMate.moves[1]!.accuracy, 100);
+  assert.equal(blackMate.moves[1]!.acpl, 0);
 });
 
 test('buildGameAnalysis keeps one central structure for graph and summary', () => {

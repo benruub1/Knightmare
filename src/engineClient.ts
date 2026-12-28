@@ -158,6 +158,14 @@ export function sideToMoveOf(fen: string): SideToMove | undefined {
   return parsed.value.turn === 'white' ? 'w' : 'b';
 }
 
+/** True only for a legal position where the side to move is checkmated.
+ *  Engines return no usable PV for terminal positions, so callers use this
+ *  to fill in the exact mate evaluation for the final position. */
+export function isCheckmateFen(fen: string): boolean {
+  const parsed = parseFen(fen).chain(setup => Chess.fromSetup(setup));
+  return parsed.isOk && parsed.value.isCheckmate();
+}
+
 /** Drop a PV at its first illegal move. This is the last line of defence
  *  between engine output and the board/tree, and also produces SAN-safe data. */
 export function legalPv(fen: string, moves: readonly string[]): string[] {
@@ -685,9 +693,29 @@ export class EngineClient {
         }
         this.clearWatchdog();
         this.restartAttempts = 0;
+        const terminalFen = this.currentFen ?? payload.fen;
+        const terminalMate =
+          this.pvs.size === 0 &&
+          terminalFen !== undefined &&
+          isCheckmateFen(terminalFen);
         this.emit({
           status: 'ready',
           bestmove: move,
+          ...(terminalMate
+            ? {
+                eval: {
+                  depth: 0,
+                  nodes: 0,
+                  millis: 0,
+                  pvs: [
+                    {
+                      score: { mate: 0 },
+                      moves: [],
+                    },
+                  ],
+                },
+              }
+            : {}),
           error: undefined,
           failure: undefined,
         });

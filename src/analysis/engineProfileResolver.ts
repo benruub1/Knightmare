@@ -339,7 +339,8 @@ export const builtinEngineProfile = (
     networkIdentity: null,
     networkPath: null,
     options: { threads: String(threads), hash: String(hashMb) },
-    fingerprint: `builtin:${def.id}:${runtime?.name ?? 'unknown'}:${threads}:${hashMb}`,
+    // Configuration (threads/hash) belongs to runtime tuning, not identity.
+    fingerprint: `builtin:${def.id}:${runtime?.name ?? 'unknown'}`,
     metadata: { builtin: true },
     availabilityStatus: 'available',
     availabilityDetail: null,

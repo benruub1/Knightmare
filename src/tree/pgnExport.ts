@@ -140,6 +140,100 @@ export function renderFullPgn(
   return compactVariationParens(makePgn(game)).replace(/\n$/, '');
 }
 
+/** Which parts of a PGN the export includes. All default on in the UI. */
+export interface PgnExportOptions {
+  /** Tag pairs (game info), e.g. `[White "Player"]`. */
+  gameInfo: boolean;
+  /** Recursive annotation variations (RAVs), e.g. `(1... c5)`. */
+  variations: boolean;
+  /** `{ … }` comments (eval/clock/symbols) and `;` line comments. */
+  annotations: boolean;
+}
+
+const splitTagSection = (pgn: string): { prefix: string; movetext: string } => {
+  const lines = pgn.split('\n');
+  let end = 0;
+  while (end < lines.length && lines[end]!.trim().startsWith('[')) end += 1;
+  if (end === 0) return { prefix: '', movetext: pgn };
+  if (lines[end]?.trim() === '') end += 1;
+  return {
+    prefix: lines.slice(0, end).join('\n'),
+    movetext: lines.slice(end).join('\n'),
+  };
+};
+
+/**
+ * Remove the selected parts from a rendered PGN string for export.
+ *
+ * Tag pairs are only ever the leading section, so game-info removal is a
+ * line cut. Movetext is scanned with comments as units: parentheses inside
+ * `{ … }` comments never affect variation matching, and dropping a segment
+ * also drops one preceding space so no double spaces remain.
+ */
+export function filterPgnForExport(pgn: string, options: PgnExportOptions): string {
+  const { prefix, movetext } = splitTagSection(pgn);
+  let body = movetext;
+  if (!options.variations || !options.annotations) {
+    let out = '';
+    let i = 0;
+    const dropPrecedingSpace = (): void => {
+      if (out.endsWith(' ')) out = out.slice(0, -1);
+    };
+    while (i < body.length) {
+      const ch = body[i]!;
+      if (ch === '{' || ch === ';') {
+        const end =
+          ch === '{'
+            ? (() => {
+                const close = body.indexOf('}', i + 1);
+                return close === -1 ? body.length : close + 1;
+              })()
+            : (() => {
+                const newline = body.indexOf('\n', i);
+                return newline === -1 ? body.length : newline;
+              })();
+        if (options.annotations) out += body.slice(i, end);
+        else dropPrecedingSpace();
+        i = end;
+        continue;
+      }
+      if (ch === '(' && !options.variations) {
+        let depth = 0;
+        let j = i;
+        while (j < body.length) {
+          const inner = body[j]!;
+          if (inner === '{') {
+            const close = body.indexOf('}', j + 1);
+            j = close === -1 ? body.length : close + 1;
+            continue;
+          }
+          if (inner === '(') depth += 1;
+          else if (inner === ')') {
+            depth -= 1;
+            if (depth === 0) {
+              j += 1;
+              break;
+            }
+          }
+          j += 1;
+        }
+        dropPrecedingSpace();
+        i = j;
+        continue;
+      }
+      out += ch;
+      i += 1;
+    }
+    body = out
+      .replace(/ {2,}/g, ' ')
+      .replace(/\(\s+/g, '(')
+      .replace(/\s+\)/g, ')')
+      .trim();
+  }
+  const head = options.gameInfo ? prefix : '';
+  return (head ? `${head}\n${body}` : body).trim();
+}
+
 // Raw movetext for the "copy line PGN" context-menu actions — lila's
 // renderNodesPgn: the SAN chain from the root to the clicked node plus that
 // node's continuation, with sub-variations only when copying a variation.

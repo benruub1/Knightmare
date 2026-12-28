@@ -286,13 +286,14 @@ fn insert_checkpoint(
     if checkpoint.multipv.unwrap_or(1) != 1 {
         return Err("multi-PV evaluations are not part of this persistence model".into());
     }
-    let decision = position_evaluations::acceptance_for(
+    let decision = position_evaluations::acceptance_for_score(
         policy,
         checkpoint.depth,
         checkpoint.nodes,
         checkpoint.time_ms,
         checkpoint.search_completed,
         None,
+        mate,
     );
     let pv_json =
         serde_json::to_string(&checkpoint.pv).map_err(|e| format!("cannot encode PV: {e}"))?;

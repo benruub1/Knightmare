@@ -105,6 +105,22 @@ test('session datasets keep independent in-memory histories and acceptance', () 
   assert.equal(store.completedCheckpoints(gameId).length, 1);
 });
 
+test('terminal checkmate checkpoints bypass depth and effort targets', () => {
+  const store = new SessionAnalysisStore();
+  const dataset = store.create({
+    gameId,
+    engineProfileId: profile.id,
+    policy: { name: 'custom', requestedDepth: 30, minDepth: 20 },
+  });
+  const saved = store.saveCheckpoint(
+    input(dataset.id, 0, { cp: null, mate: 0, depth: 0, nodes: 0, timeMs: 0, pv: [] }),
+  );
+  assert.equal(saved.acceptance, 'accepted');
+  assert.equal(saved.acceptanceReason, 'checkmate position is terminal');
+  assert.equal(saved.isAccepted, true);
+  assert.equal(store.completedCheckpoints(gameId).length, 1);
+});
+
 test('session datasets keep their own accepted checkpoint when live is stronger', () => {
   const store = new SessionAnalysisStore();
   const dataset = store.create({ gameId, engineProfileId: profile.id, policy });

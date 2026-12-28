@@ -115,6 +115,7 @@ export class SessionAnalysisStore {
       nodes: input.nodes ?? null,
       timeMs: input.timeMs ?? null,
       searchCompleted: input.searchCompleted,
+      mate: input.mate ?? null,
     };
     const decision = acceptanceFor(dataset.policy, completed, input.accept);
     const checkpoint: EvaluationCheckpoint = {

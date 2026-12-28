@@ -3508,6 +3508,17 @@ index {
   font-size: 0.8rem;
 }
 
+.pgn-load-dialog {
+  width: min(42rem, calc(100vw - 2rem));
+}
+
+.pgn-export-option {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+
 .games__collections-head {
   display: flex;
   align-items: center;

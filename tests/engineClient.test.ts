@@ -7,6 +7,7 @@ import {
   DEFAULT_SETTINGS,
   ENGINE_EVENT,
   EngineClient,
+  isCheckmateFen,
   toWhiteScore,
   type ClientState,
   type EngineDeps,
@@ -220,6 +221,37 @@ test('stale-generation info and bestmove are dropped', async () => {
   t.emit({ kind: 'bestmove', gen: 2, fen: BLACK_FEN, bestmove: 'e7e5', ponder: null });
   assert.equal(client.getState().status, 'ready');
   assert.equal(client.getState().bestmove, 'e7e5');
+});
+
+test('checkmate bestmove emits a terminal mate 0 evaluation without a PV', async () => {
+  const checkmateFen = 'rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3';
+  assert.equal(isCheckmateFen(checkmateFen), true);
+  assert.equal(isCheckmateFen(START_FEN), false);
+  assert.equal(isCheckmateFen('7k/5Q2/6K1/8/8/8/8/8 b - - 0 1'), false);
+  assert.equal(isCheckmateFen('not a fen'), false);
+
+  const { t, client } = setup();
+  await client.init();
+  client.enable();
+  client.analyse(checkmateFen, 'w');
+  t.emit({ kind: 'bestmove', gen: 1, fen: checkmateFen, bestmove: null, ponder: null });
+  assert.equal(client.getState().status, 'ready');
+  assert.deepEqual(client.getState().eval, {
+    depth: 0,
+    nodes: 0,
+    millis: 0,
+    pvs: [{ score: { mate: 0 }, moves: [] }],
+  });
+});
+
+test('non-checkmate bestmove without info does not invent an evaluation', async () => {
+  const { t, client } = setup();
+  await client.init();
+  client.enable();
+  client.analyse(START_FEN, 'w');
+  t.emit({ kind: 'bestmove', gen: 1, fen: START_FEN, bestmove: 'e2e4', ponder: null });
+  assert.equal(client.getState().status, 'ready');
+  assert.equal(client.getState().eval, undefined);
 });
 
 test('disable bumps gen, clears eval, and stops the engine', async () => {
