@@ -71,22 +71,29 @@ const DESYNC_ERROR: &str = "engine did not acknowledge stop; a restart is requir
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Build the command used to start an engine.
+/// Build a command for a helper/engine executable without allocating a
+/// console window for it.
 ///
 /// On Windows a GUI-subsystem application has no console. Starting a console
 /// executable without `CREATE_NO_WINDOW` makes Windows allocate a new console
 /// window for it, which is the CMD window users see. The flag suppresses that
-/// window while leaving stdin/stdout/stderr redirection intact. Linux and
-/// macOS need no special handling.
-fn engine_command(path: &Path) -> Command {
+/// window while leaving stdin/stdout/stderr redirection intact. Every child
+/// process (engine, PowerShell/RAM probe, GPU probes) goes through here.
+/// Linux and macOS need no special handling.
+fn windowless_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
     #[allow(unused_mut)]
-    let mut command = Command::new(path);
+    let mut command = Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
+}
+
+/// Build the command used to start an engine.
+fn engine_command(path: &Path) -> Command {
+    windowless_command(path)
 }
 
 /// Milliseconds since the Unix epoch, used to order diagnostic lines.
@@ -1688,7 +1695,7 @@ fn probe_total_ram_mb() -> Option<u64> {
     }
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("/usr/sbin/sysctl")
+        let output = windowless_command("/usr/sbin/sysctl")
             .args(["-n", "hw.memsize"])
             .output()
             .ok()?;
@@ -1698,7 +1705,7 @@ fn probe_total_ram_mb() -> Option<u64> {
     }
     #[cfg(windows)]
     {
-        let output = Command::new("powershell")
+        let output = windowless_command("powershell")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -1753,7 +1760,7 @@ fn parse_rocm_gpu_memory_mb(text: &str) -> Option<u64> {
 }
 
 fn probe_gpu_memory_mb() -> Option<u64> {
-    if let Ok(output) = Command::new("nvidia-smi")
+    if let Ok(output) = windowless_command("nvidia-smi")
         .args([
             "--query-gpu=memory.total",
             "--format=csv,noheader,nounits",
@@ -1767,7 +1774,7 @@ fn probe_gpu_memory_mb() -> Option<u64> {
             }
         }
     }
-    if let Ok(output) = Command::new("rocm-smi")
+    if let Ok(output) = windowless_command("rocm-smi")
         .args(["--showmeminfo", "vram"])
         .output()
     {
@@ -1789,9 +1796,10 @@ pub fn read_gpu_memory_mb() -> Option<u64> {
 }
 
 /// Hardware facts for the settings sliders and option caps (threads max,
-/// hash safe cap, GPU-memory-aware spin ranges).
-#[tauri::command]
-pub fn system_info() -> SystemInfo {
+/// hash safe cap, GPU-memory-aware spin ranges). The probes themselves:
+/// the Windows RAM probe shells out to PowerShell and the GPU probe to
+/// `nvidia-smi`/`rocm-smi`, so this must never run on the Tauri main thread.
+pub fn system_info_blocking() -> SystemInfo {
     SystemInfo {
         logical_cpus: std::thread::available_parallelism()
             .map(|n| n.get())
@@ -1799,6 +1807,14 @@ pub fn system_info() -> SystemInfo {
         total_ram_mb: read_total_ram_mb().unwrap_or(8192),
         gpu_memory_mb: read_gpu_memory_mb(),
     }
+}
+
+/// Hardware facts on the blocking pool. A synchronous Tauri command runs on
+/// the main thread, which also drives the webview — the first call's
+/// PowerShell/GPU probes would freeze the window for seconds at startup.
+#[tauri::command]
+pub async fn system_info() -> Result<SystemInfo, String> {
+    run_blocking(|| Ok(system_info_blocking()), "system info").await
 }
 
 /// Analyse `fen`. Lazily spawns the engine, applies options, and starts a
@@ -2737,7 +2753,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn system_info_reports_real_hardware() {
-        let info = system_info();
+        let info = system_info_blocking();
         assert!(
             info.logical_cpus >= 1,
             "logical_cpus: {}",

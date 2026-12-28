@@ -3,7 +3,7 @@ import '@lichess-org/chessground/assets/chessground.brown.css';
 import '@lichess-org/chessground/assets/chessground.cburnett.css';
 import './app.css';
 
-import { invoke, hasTauriRuntime } from './bridge';
+import { invoke, hasTauriRuntime, setEngineLaunchGate } from './bridge';
 import { IS_DEV } from './channel';
 import { checkForUpdatesOnStartup } from './updater';
 
@@ -3588,15 +3588,13 @@ const reconcileLimits = async (): Promise<void> => {
 };
 
 const startApp = async (): Promise<void> => {
-  // The updater decision comes first: an available update restarts the app,
-  // and starting the engine first could leave a duplicate process behind.
-  await checkForUpdatesOnStartup();
-
+  // Draw first: the board and every handler are live before anything waits
+  // on the network, so the window is usable while startup finishes behind
+  // it. (Until now the update check ran before the first redraw, leaving a
+  // fully painted but inert window for up to its 5 s timeout.)
   void explorerView?.refresh();
   redraw();
 
-  // Live analysis is an explicit opt-in and starts OFF on every launch. The
-  // engine listener is attached before profiles load so no live events are lost.
   // Opening data is local and optional: identification stays empty until it
   // has loaded, and a missing file never blocks the app.
   void openingBook
@@ -3604,6 +3602,22 @@ const startApp = async (): Promise<void> => {
     .then(() => syncOpening())
     .catch(error => console.warn('Opening data unavailable', error));
 
+  // The updater decision still precedes the engine launch programme below:
+  // an accepted update restarts the app, and starting the engine first
+  // could leave a duplicate process behind. The bridge gate holds every
+  // engine-launching command (including a user toggling Live during the
+  // check) until the decision settles; the check itself is invisible unless
+  // an update needs a decision.
+  const updateDecision = checkForUpdatesOnStartup();
+  setEngineLaunchGate(updateDecision);
+  try {
+    await updateDecision;
+  } finally {
+    setEngineLaunchGate(null);
+  }
+
+  // Live analysis is an explicit opt-in and starts OFF on every launch. The
+  // engine listener is attached before profiles load so no live events are lost.
   void engine.init().then(async () => {
     await refreshConfiguredEngines();
     await loadProfiles();

@@ -53,9 +53,41 @@ const httpInvoke = async <T>(command: string, args?: BridgeInvokeArgs): Promise<
   return body.data as T;
 };
 
+/**
+ * Commands that can start an engine process (live analysis, configuration,
+ * identity/options reads against the running process, standalone probes and
+ * restarts). At startup the update decision must precede any engine launch
+ * (an accepted update restarts the app; a concurrently started engine
+ * could be left behind), so while the gate is set these calls wait for it
+ * instead of reaching the backend. Everything else flows immediately, so
+ * the UI is fully usable during the check.
+ */
+const ENGINE_LAUNCH_COMMANDS = new Set([
+  'engine_analyse',
+  'engine_configure',
+  'engine_identity',
+  'engine_options',
+  'engine_probe',
+  'engine_restart',
+]);
+
+let engineLaunchGate: Promise<void> | null = null;
+
+/** Hold engine-launching commands until `gate` settles; `null` releases. */
+export const setEngineLaunchGate = (gate: Promise<void> | null): void => {
+  engineLaunchGate = gate;
+};
+
 /** Call a backend command and return its result. */
-export const invoke = <T>(command: string, args?: BridgeInvokeArgs): Promise<T> =>
-  hasTauriRuntime() ? tauriInvoke<T>(command, args) : httpInvoke<T>(command, args);
+export const invoke = async <T>(
+  command: string,
+  args?: BridgeInvokeArgs,
+): Promise<T> => {
+  if (engineLaunchGate && ENGINE_LAUNCH_COMMANDS.has(command)) {
+    await engineLaunchGate;
+  }
+  return hasTauriRuntime() ? tauriInvoke<T>(command, args) : httpInvoke<T>(command, args);
+};
 
 // ---------------------------------------------------------------- events
 

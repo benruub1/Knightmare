@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 
-import { emit, hasTauriRuntime, invoke, listen } from '../src/bridge';
+import { emit, hasTauriRuntime, invoke, listen, setEngineLaunchGate } from '../src/bridge';
 
 interface RecordedCall {
   url: string;
@@ -35,6 +35,7 @@ const stubTransport = (): void => {
 };
 
 afterEach(() => {
+  setEngineLaunchGate(null);
   globalThis.fetch = originalFetch;
   globalThis.EventSource = originalEventSource;
 });
@@ -68,6 +69,39 @@ test('bridge: a failing command rejects with the server message', async () => {
     () => invoke('db_player_get', { id: 'player-1' }),
     /database is not open/,
   );
+});
+
+test('bridge: the launch gate holds engine commands but not other commands', async () => {
+  stubTransport();
+  let release!: () => void;
+  setEngineLaunchGate(
+    new Promise<void>(resolve => {
+      release = resolve;
+    }),
+  );
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 4; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  const engineCall = invoke<{ id: string }>('engine_analyse', { fen: 'x' });
+  await settle();
+  assert.equal(calls.length, 0, 'an engine-launching command waits for the gate');
+
+  // Non-engine commands flow immediately, so the UI stays usable.
+  await invoke('db_player_get', { id: 'player-1' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.command, 'db_player_get');
+
+  release();
+  await engineCall;
+  assert.equal(calls.length, 2, 'the held command is sent once the gate releases');
+  assert.equal(calls[1].body.command, 'engine_analyse');
+
+  setEngineLaunchGate(null);
+  await invoke('engine_probe', { path: '/bin/engine' });
+  assert.equal(calls.length, 3, 'with no gate set, engine commands flow immediately');
 });
 
 test('bridge: emit posts the event and its payload', async () => {

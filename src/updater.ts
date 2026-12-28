@@ -1,9 +1,12 @@
 // Automatic startup update check.
 //
-// The updater runs once, before the engine is initialised. It never throws:
-// offline machines, missing releases and signature failures all fall through
-// to a normal launch. A short-lived localStorage guard prevents a failed
-// installer from causing an endless restart loop.
+// The updater runs once, before the engine is initialised (the bridge holds
+// every engine-launching command until this settles), but the check itself
+// is invisible: the UI is already drawn and usable, and the overlay only
+// appears when an update needs a decision or is downloading. It never
+// throws: offline machines, missing releases and signature failures all
+// fall through to a normal launch. A short-lived localStorage guard
+// prevents a failed installer from causing an endless restart loop.
 
 import { check } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
@@ -16,7 +19,6 @@ const LOG_KEY = 'knightmare.update.log';
 const RETRY_WINDOW_MS = 10 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 5_000;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
-const MIN_OVERLAY_MS = 400;
 const MAX_LOG_ENTRIES = 20;
 
 let started = false;
@@ -215,15 +217,6 @@ const askConsent = (update: AvailableUpdate): Promise<boolean> => {
   });
 };
 
-const waitForMinimum = async (startedAt: number): Promise<void> => {
-  const remaining = MIN_OVERLAY_MS - (Date.now() - startedAt);
-  if (remaining > 0) {
-    await new Promise<void>(resolve => {
-      setTimeout(resolve, remaining);
-    });
-  }
-};
-
 /**
  * Check the configured channel for an update and ask the user before
  * installing it. Updates are never installed silently.
@@ -258,13 +251,12 @@ export async function checkForUpdatesOnStartup(): Promise<void> {
     return;
   }
 
-  const startedAt = Date.now();
-  show('Checking for updates…', 'Knightmare will continue if no update is available.');
-
+  // No overlay yet: the check runs invisibly behind the already-drawn UI.
+  // `show` is first called by `askConsent` when a decision is actually
+  // needed (and then by the download/install progress).
   try {
     const update = await check({ timeout: CHECK_TIMEOUT_MS });
     if (!update) {
-      await waitForMinimum(startedAt);
       hide();
       return;
     }
@@ -279,7 +271,6 @@ export async function checkForUpdatesOnStartup(): Promise<void> {
         'warn',
         `${update.version} was attempted recently; skipping this launch`,
       );
-      await waitForMinimum(startedAt);
       hide();
       return;
     }
@@ -287,7 +278,6 @@ export async function checkForUpdatesOnStartup(): Promise<void> {
     const accepted = await askConsent(update);
     if (!accepted) {
       appendLog('info', `update ${update.version} postponed by user`);
-      await waitForMinimum(startedAt);
       hide();
       return;
     }
@@ -343,7 +333,6 @@ export async function checkForUpdatesOnStartup(): Promise<void> {
     } else {
       appendLog('error', 'startup update check failed', error);
     }
-    await waitForMinimum(startedAt);
     hide();
   }
 }

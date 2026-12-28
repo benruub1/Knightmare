@@ -426,7 +426,7 @@ fn dispatch_command(
     match command {
         // ------------------------------------------------------------ info
         "db_info" => plain_value(db::db_info(db.clone())),
-        "system_info" => plain_value(engine::system_info()),
+        "system_info" => plain_value(engine::system_info_blocking()),
 
         // --------------------------------------------------------- folders
         "db_folder_create" => call!(args, db::db_folder_create, (db.clone(),), {

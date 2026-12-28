@@ -8850,9 +8850,10 @@ body.layout-editing .site-header label {
 }
 
 /* ------------------------------------------------------- startup updater
-   The update check happens before the engine starts. This overlay keeps the
-   startup decision visible and prevents the user from interacting with a
-   half-initialised window while an update is downloading. */
+   The check itself is invisible (the UI is already usable; the bridge
+   holds engine launches until the decision settles). This overlay only
+   appears when an update needs a decision or is downloading, and keeps
+   the startup decision visible while that happens. */
 .startup-update {
   position: fixed;
   inset: 0;
