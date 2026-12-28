@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-const source = readFileSync(`${process.cwd()}/src/main.ts`, 'utf8');
+// Normalize line endings: Windows CI checks out CRLF, and the block markers
+// below are written against LF.
+const source = readFileSync(`${process.cwd()}/src/main.ts`, 'utf8').replace(/\r\n/g, '\n');
 
 const block = (start: string, end: string): string => {
   const from = source.indexOf(start);
