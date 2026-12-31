@@ -39,8 +39,9 @@ export function filterableLeaves(nodes: LibraryTreeNode[]): string[] {
   const result: string[] = [];
   const walk = (list: LibraryTreeNode[]): void => {
     for (const node of list) {
-      if (node.nodeType === 'all') continue;
-      if (node.children.length === 0 || hasOwnFilter(node)) result.push(node.key);
+      if (node.nodeType !== 'all' && (node.children.length === 0 || hasOwnFilter(node))) {
+        result.push(node.key);
+      }
       walk(node.children);
     }
   };
@@ -106,6 +107,38 @@ export function filterFromTree(tree: LibraryTree, keys: string[]): HierarchyFilt
   };
   walk(tree.roots);
   return filter;
+}
+
+
+/** Location filter for a leaf-key selection. Every folder selected means
+ *  "no location filter"; otherwise only nodes whose whole subtree is selected
+ *  contribute their own filter, so deselecting one folder really excludes it
+ *  instead of being re-included by a selected ancestor. */
+export function filterForSelection(tree: LibraryTree, keys: string[]): HierarchyFilter {
+  const empty: HierarchyFilter = {
+    classifications: [],
+    providers: [],
+    providerIds: [],
+    collectionIds: [],
+    onlineAccountIds: [],
+    onlineAccountKeys: [],
+    custom: false,
+  };
+  const leaves = flattenLeaves(tree.roots);
+  const selected = new Set(keys);
+  if (leaves.length > 0 && leaves.every(key => selected.has(key))) return empty;
+  const included: string[] = [];
+  const walk = (node: LibraryTreeNode): void => {
+    const nodeLeaves = filterableLeaves([node]);
+    if (!nodeLeaves.some(key => selected.has(key))) return;
+    const allSelected = nodeLeaves.every(key => selected.has(key));
+    if (selected.has(node.key) && hasOwnFilter(node) && allSelected) {
+      included.push(node.key);
+    }
+    for (const child of node.children) walk(child);
+  };
+  for (const node of tree.roots) walk(node);
+  return filterFromTree(tree, included);
 }
 
 /** Fixed-size indicator; the state changes only the internal fill. */
@@ -187,9 +220,8 @@ export function renderHierarchyPicker(
     container.append(allButton);
     const walk = (nodes: LibraryTreeNode[], depth: number): void => {
       for (const node of nodes) {
-        if (node.nodeType === 'all') continue;
-        container.append(makeRow(node, depth));
-        walk(node.children, depth + 1);
+        if (node.nodeType !== 'all') container.append(makeRow(node, depth));
+        walk(node.children, depth + (node.nodeType === 'all' ? 0 : 1));
       }
     };
     walk(tree.roots, 0);

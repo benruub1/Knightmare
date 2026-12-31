@@ -177,7 +177,7 @@ impl Visitor for ExplorerVisitor {
 
 /// Parse and validate a FEN using the same standard-chess rules used for
 /// every stored game. Errors are returned to the caller verbatim.
-fn parse_position(fen: &str) -> Result<Chess, String> {
+pub(crate) fn parse_position(fen: &str) -> Result<Chess, String> {
     let fen = Fen::from_ascii(fen.trim().as_bytes()).map_err(|e| format!("invalid FEN: {e}"))?;
     fen.into_position(CastlingMode::Standard)
         .map_err(|e| format!("illegal position: {e}"))

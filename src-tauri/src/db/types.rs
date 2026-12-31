@@ -2137,6 +2137,127 @@ pub struct GameAnalysesBundle {
     pub analyses: Vec<AnalysisDataset>,
 }
 
+/// Scope for the statistics bulk loader: one player's games (optionally one
+/// colour only), with the stored-engine selection controls. `None` profile
+/// selection means automatic selection over every eligible profile except the
+/// explicitly excluded ones. Occurrence analyses only — legacy datasets are
+/// never merged in (see `db::statistics`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerEvaluationGamesInput {
+    pub player_id: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub engine_profile_id: Option<String>,
+    #[serde(default)]
+    pub excluded_engine_profile_ids: Option<Vec<String>>,
+    /// Restrict games to one folder (collection) and its descendants.
+    #[serde(default)]
+    pub collection_id: Option<String>,
+    /// Hierarchy picker location filters, mirroring `GameQueryInput`.
+    #[serde(default)]
+    pub classifications: Option<Vec<String>>,
+    #[serde(default)]
+    pub providers: Option<Vec<String>>,
+    #[serde(default)]
+    pub provider_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub collection_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub custom: Option<bool>,
+    #[serde(default)]
+    pub online_account_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub online_account_keys: Option<Vec<String>>,
+    /// Empty folder picker selection: match no games at all.
+    #[serde(default)]
+    pub match_none: Option<bool>,
+    /// Inclusive date-range bounds in the library's bound formats
+    /// (`YYYY`, `YYYY.MM`, `YYYY-MM-DD`…), with the same partial-date
+    /// range-intersection semantics as the game library. Absent = no bound.
+    #[serde(default)]
+    pub date_from: Option<String>,
+    #[serde(default)]
+    pub date_to: Option<String>,
+    /// Whether undated games survive an active date range. `None` means
+    /// exclusion when a range is active (the statistics default) and is
+    /// irrelevant when no range is active.
+    #[serde(default)]
+    pub include_undated: Option<bool>,
+}
+
+/// One qualifying checkpoint for statistics: the same eligibility the derived
+/// single-game analysis uses (`is_latest` + `is_accepted` + completed search).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatisticsCheckpoint {
+    pub ply: i64,
+    pub position_key: String,
+    pub fen: String,
+    pub cp: Option<i32>,
+    pub mate: Option<i32>,
+    pub depth: i32,
+}
+
+/// One game in statistics scope with its replayed mainline, the single
+/// selected occurrence analysis (if any), its qualifying checkpoints and
+/// selection provenance. `start_fen`/`moves` come from replaying the stored
+/// PGN and are `None`/empty when the PGN cannot be replayed; `revision_id`
+/// is set only when a stored revision matches that replay exactly.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerGameEvaluation {
+    pub game_id: String,
+    pub color: String,
+    pub result: String,
+    pub date: Option<String>,
+    /// Recorded ratings; `None` means not recorded, never an inferred value.
+    pub white_elo: Option<i64>,
+    pub black_elo: Option<i64>,
+    pub start_fen: Option<String>,
+    pub moves: Vec<String>,
+    pub revision_id: Option<String>,
+    pub selected_analysis_id: Option<String>,
+    pub engine_profile_id: Option<String>,
+    pub engine_name: Option<String>,
+    pub engine_version: Option<String>,
+    pub evaluated_plies: i64,
+    pub average_depth: f64,
+    pub candidate_count: i64,
+    /// A legacy (position-keyed) dataset exists for this game. Reported for
+    /// coverage transparency only; legacy evaluations are never selected.
+    pub has_legacy_analysis: bool,
+    /// Any occurrence dataset exists for this game (matched or not). Lets
+    /// coverage distinguish revision-mismatch exclusions from games that
+    /// were simply never analysed.
+    pub has_occurrence_analysis: bool,
+    pub checkpoints: Vec<StatisticsCheckpoint>,
+}
+
+/// One engine profile with at least one eligible candidate dataset in the
+/// loaded scope (used to populate the statistics engine selector).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableEngineProfile {
+    pub engine_profile_id: String,
+    pub engine_name: String,
+    pub engine_version: Option<String>,
+}
+
+/// Result of the statistics bulk load: the scoped games plus the scope-level
+/// facts the date/engine filters removed, for coverage reporting.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerEvaluationGamesResult {
+    pub games: Vec<PlayerGameEvaluation>,
+    /// Player games (same colour scope) before date filtering was applied.
+    pub total_games_before_date_filter: i64,
+    /// Distinct profiles offering an eligible candidate in this scope,
+    /// sorted by name, version and id.
+    pub available_engine_profiles: Vec<AvailableEngineProfile>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReusablePrefixInput {

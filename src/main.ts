@@ -107,6 +107,7 @@ import { bindBoardWheel } from './analysisBoardWheel';
 import { headersWithPlayerNames, renderGamePlayers, type PgnHeaders } from './gameHeader';
 import { initNav, type NavController } from './nav';
 import { initPlayersView } from './playersView';
+import { initStatisticsView } from './statisticsView';
 import { listenSyncTasks } from './onlineDb';
 import { saveCurrentPosition, saveFenPosition } from './positionSave';
 import { STUDY_HIDDEN_FOLDERS, scopedFolders } from './positionForm';
@@ -197,6 +198,7 @@ const explorerFiltersEl = document.querySelector<HTMLElement>('.analysis-filter'
 const libraryEl = document.querySelector<HTMLElement>('.library')!;
 const gamesEl = document.querySelector<HTMLElement>('.games')!;
 const playersEl = document.querySelector<HTMLElement>('.players')!;
+const statisticsEl = document.querySelector<HTMLElement>('.statistics')!;
 const studiesEl = document.querySelector<HTMLElement>('.studies')!;
 const studyBarEl = document.querySelector<HTMLElement>('.study-bar')!;
 const saveBtn = document.querySelector<HTMLButtonElement>('.save-position')!;
@@ -1865,6 +1867,7 @@ const hideAllViews = (): void => {
   libraryEl.hidden = true;
   gamesEl.hidden = true;
   playersEl.hidden = true;
+  statisticsEl.hidden = true;
   studiesEl.hidden = true;
   settingsEl.hidden = true;
 };
@@ -2565,13 +2568,15 @@ const showView = async (view: string, keepStudy = false, pageId?: string): Promi
   const inLibrary = view === 'library';
   const inGames = view === 'games';
   const inPlayers = view === 'players';
+  const inStatistics = view === 'statistics';
   const inStudies = view === 'study';
   const inSettings = view === 'settings';
-  const inAnalysis = !inLibrary && !inGames && !inPlayers && !inStudies && !inSettings;
+  const inAnalysis =
+    !inLibrary && !inGames && !inPlayers && !inStatistics && !inStudies && !inSettings;
   document.body.dataset.view = inAnalysis ? 'analysis' : inSettings ? 'settings' : 'library';
   // Programmatic navigation (e.g. opening a game from Library or Players)
   // must move the top-navigation highlight too, not only the visible panel.
-  navController?.setActive(view);
+  navController?.setActive(view, pageId);
   if (!inAnalysis && !keepStudy && studyEditor?.currentStudy()) {
     if (!(await leaveStudy(true))) return;
   }
@@ -2579,6 +2584,7 @@ const showView = async (view: string, keepStudy = false, pageId?: string): Promi
   libraryEl.hidden = !inLibrary;
   gamesEl.hidden = !inGames;
   playersEl.hidden = !inPlayers;
+  statisticsEl.hidden = !inStatistics;
   studiesEl.hidden = !inStudies;
   settingsEl.hidden = !inSettings;
   document.title = inSettings
@@ -2587,7 +2593,9 @@ const showView = async (view: string, keepStudy = false, pageId?: string): Promi
       ? 'Studies • Knightmare'
       : inPlayers
         ? 'Players • Knightmare'
-        : inGames
+        : inStatistics
+          ? 'Statistics • Knightmare'
+          : inGames
           ? 'Games • Knightmare'
           : inLibrary
             ? 'Library • Knightmare'
@@ -2595,6 +2603,10 @@ const showView = async (view: string, keepStudy = false, pageId?: string): Promi
   if (inLibrary) void libraryView.refresh();
   if (inGames) void gamesView.refresh();
   if (inPlayers) void playersView.refresh();
+  if (inStatistics) {
+    statisticsView.setPage(pageId === 'metrics' ? 'metrics' : 'dashboard');
+    void statisticsView.refresh();
+  }
   if (inStudies) void studiesView?.refresh();
   if (inSettings) settingsView?.updateTemplates();
   // Analysis always lands on the requested page, or the permanent analysis
@@ -2734,6 +2746,8 @@ const playersView = initPlayersView(playersEl, {
     },
   },
 });
+
+const statisticsView = initStatisticsView(statisticsEl);
 
 studiesView = initStudiesView(studiesEl, { onOpen: studyId => void openStudy(studyId) });
 
@@ -3421,6 +3435,7 @@ window.addEventListener('keydown', e => {
     !libraryEl.hidden ||
     !gamesEl.hidden ||
     !playersEl.hidden ||
+    !statisticsEl.hidden ||
     !studiesEl.hidden ||
     !settingsEl.hidden
   )

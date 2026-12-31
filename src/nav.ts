@@ -15,7 +15,7 @@ export interface NavController {
   isLocked: () => boolean;
   /** Re-apply the active highlight after a programmatic view change
    *  (opening a game from the library or players moves the user to Analysis). */
-  setActive: (view: string) => void;
+  setActive: (view: string, pageId?: string) => void;
 }
 
 const viewOf = (el: Element): string | undefined => {
@@ -25,15 +25,27 @@ const viewOf = (el: Element): string | undefined => {
 
 const LIBRARY_VIEWS = new Set(['library', 'games', 'study']);
 
-const setActive = (root: Document | Element, view: string): void => {
+const setActive = (root: Document | Element, view: string, pageId?: string): void => {
   for (const link of root.querySelectorAll<HTMLElement>('[data-view]')) {
-    // Template entries are marked by the controller's own render pass; they
-    // all share data-view="analysis" and would otherwise light up together.
-    if (link.hasAttribute('data-page-id')) continue;
     const linkView = viewOf(link);
+    // Statistics sub-pages share data-view="statistics" and are selected by
+    // data-page-id; analysis template entries have their own render pass.
+    if (link.hasAttribute('data-page-id')) {
+      if (linkView === 'statistics') {
+        const active =
+          linkView === view &&
+          link.getAttribute('data-page-id') === (pageId ?? 'dashboard');
+        link.classList.toggle('active', active);
+        if (active) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+      }
+      continue;
+    }
     const group = link.dataset.navGroup;
     const on = group
-      ? group === view || (group === 'library' && LIBRARY_VIEWS.has(view))
+      ? group === view ||
+        (group === 'library' && LIBRARY_VIEWS.has(view)) ||
+        (group === 'statistics' && view === 'statistics')
       : linkView === view;
     link.classList.toggle('active', on);
     if (on) link.setAttribute('aria-current', 'page');
@@ -66,8 +78,9 @@ export const initNav = (root: Document | Element, { onSelect }: NavHandlers): Na
       group.classList.add('dropdown-dismissed');
       (item as HTMLElement).blur();
     }
-    setActive(root, view);
-    onSelect(view, item.getAttribute('data-page-id') ?? undefined);
+    const pageId = item.getAttribute('data-page-id') ?? undefined;
+    setActive(root, view, pageId);
+    onSelect(view, pageId);
   });
 
   return {
@@ -80,6 +93,6 @@ export const initNav = (root: Document | Element, { onSelect }: NavHandlers): Na
       }
     },
     isLocked: () => locked,
-    setActive: view => setActive(root, view),
+    setActive: (view, pageId) => setActive(root, view, pageId),
   };
 };

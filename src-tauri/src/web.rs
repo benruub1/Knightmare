@@ -887,6 +887,11 @@ fn dispatch_command(
                 input: db::ReusablePrefixInput,
             })
         }
+        "db_statistics_player_games" => {
+            call!(args, db::db_statistics_player_games, (db.clone(),), {
+                input: db::PlayerEvaluationGamesInput,
+            })
+        }
 
         // -------------------------------------------- position evaluations
         "db_position_evaluation_save" => {

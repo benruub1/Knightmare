@@ -75,13 +75,21 @@
           </svg>
           <span>Players</span>
         </a>
-        <a aria-disabled="true" title="Not yet available">
-          <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M2 13.6h12" />
-            <path d="M3.4 13.4V9.2M6.8 13.4V6.1M10.2 13.4v-2.9M13.6 13.4V7.6" />
-          </svg>
-          <span>Statistics</span>
-        </a>
+        <div class="topnav__group">
+          <a data-view="statistics" data-nav-group="statistics" href="#" title="Statistics" aria-haspopup="true">
+            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 13.6h12" />
+              <path d="M5 13.6V8.5" />
+              <path d="M8.5 13.6V4.8" />
+              <path d="M12 13.6V10" />
+            </svg>
+            <span>Statistics</span>
+          </a>
+          <div class="topnav__dropdown" role="menu" aria-label="Statistics sections">
+            <a data-view="statistics" data-page-id="dashboard" role="menuitem" href="#">Dashboard</a>
+            <a data-view="statistics" data-page-id="metrics" role="menuitem" href="#">Metrics</a>
+          </div>
+        </div>
       </nav>
       <div class="site-buttons">
         <details class="nav-menu">
@@ -634,6 +642,7 @@
           <button type="button" class="players__update" title="Sync every enabled online account of this player">Update player</button>
         </div>
         <dl class="players__stats"></dl>
+
         <div class="players__sync-status" role="status" aria-live="polite"></div>
         <div class="players__profile-error" role="status"></div>
         <div class="players__profile-status" aria-live="polite"></div>
@@ -653,6 +662,93 @@
         <button type="button" class="players__history-more" hidden>Load more</button>
         <section class="players__accounts" aria-label="Online accounts"></section>
       </section>
+    </main>
+    <main class="statistics" hidden aria-label="Statistics">
+      <div class="statistics__dashboard">
+        <div class="statistics__head">
+          <div class="statistics__search">
+            <input class="statistics__search-input statistics__player-name" type="search" placeholder="Search player…" aria-label="Search player" autocomplete="off" spellcheck="false" />
+            <ul class="statistics__suggestions" hidden></ul>
+          </div>
+        </div>
+        <p class="statistics__empty">Search for a player to see their statistics.</p>
+        <section class="players__analytics" hidden aria-label="Player analytics">
+          <div class="players__analytics-filters players__analytics-basic games__browse-toolbar">
+            <select class="players__analytics-period" aria-label="Time period">
+              <option value="all">All time</option>
+              <option value="custom">Custom range</option>
+            </select>
+            <span class="players__analytics-dates" hidden>
+              <input class="players__analytics-date-from" type="text" placeholder="From (YYYY.MM.DD)" aria-label="Date from" />
+              <input class="players__analytics-date-to" type="text" placeholder="To (YYYY.MM.DD)" aria-label="Date to" />
+            </span>
+            <select class="players__analytics-color" aria-label="Player colour">
+              <option value="">All colours</option>
+              <option value="white">White</option>
+              <option value="black">Black</option>
+            </select>
+            <div class="players__analytics-folder filter-dropdown" aria-label="Filter by folder"></div>
+          </div>
+          <button type="button" class="players__analytics-advanced-toggle" aria-expanded="false">Advanced filters</button>
+          <div class="players__analytics-filters-advanced" hidden>
+            <div class="players__analytics-filters">
+            <label>Opponent rating
+              <select class="players__analytics-rating-preset" aria-label="Opponent rating preset">
+                <option value="all">All opponents</option>
+                <option value="muchLower">Much lower</option>
+                <option value="lower">Lower</option>
+                <option value="similar">Similar</option>
+                <option value="higher">Higher</option>
+                <option value="muchHigher">Much higher</option>
+                <option value="anyLower">Any lower</option>
+                <option value="anyHigher">Any higher</option>
+                <option value="custom">Custom…</option>
+              </select>
+            </label>
+            <span class="players__analytics-rating-custom" hidden>
+              <select class="players__analytics-rating-operator" aria-label="Custom rating comparison">
+                <option value="between">Between</option>
+                <option value="atLeast">At least</option>
+                <option value="atMost">At most</option>
+                <option value="greaterThan">Higher than</option>
+                <option value="lessThan">Lower than</option>
+              </select>
+              <input class="players__analytics-rating-min" type="number" step="1" placeholder="Min diff" aria-label="Minimum rating difference" />
+              <input class="players__analytics-rating-max" type="number" step="1" placeholder="Max diff" aria-label="Maximum rating difference" />
+            </span>
+            <label>Opening family
+              <select class="players__analytics-family" aria-label="Opening family">
+                <option value="">All openings</option>
+              </select>
+            </label>
+            <span class="players__analytics-variation-field" hidden>
+              <label>Opening variation
+                <select class="players__analytics-variation" aria-label="Opening variation" disabled>
+                  <option value="">All variations</option>
+                </select>
+              </label>
+            </span>
+            <label>Engine
+              <select class="players__analytics-engine" aria-label="Engine profile">
+                <option value="">Automatic (best available per game)</option>
+              </select>
+            </label>
+            <label>Granularity
+              <select class="players__analytics-granularity" aria-label="Time granularity">
+                <option value="day">Day</option>
+                <option value="week">Week</option>
+                <option value="month">Month</option>
+                <option value="year" selected>Year</option>
+              </select>
+            </label>
+            </div>
+          </div>
+          <div class="players__analytics-rating-summary" role="status"></div>
+          <div class="players__analytics-body"></div>
+        </section>
+        <details class="statistics-explorer" aria-label="Explore statistics" hidden></details>
+      </div>
+      <section class="statistics__metrics" hidden aria-label="Metrics reference"></section>
     </main>
     <main class="settings" hidden aria-label="Settings">
       <aside class="settings__sidebar">

@@ -140,6 +140,32 @@ export const identifyOpening = (
   return match;
 };
 
+export interface OpeningFamily {
+  /** Complete opening name as identified, preserved verbatim. */
+  name: string;
+  /** Text before the first colon, or the whole name when there is none. */
+  family: string;
+  /** Text after the first colon, or null when the name has no variation. */
+  variation: string | null;
+}
+
+/**
+ * Split an opening name into family and variation on its first colon:
+ * "Sicilian Defense: Najdorf Variation" → family "Sicilian Defense",
+ * variation "Najdorf Variation"; "English Opening" → family
+ * "English Opening", variation null. Deliberately kept separate and simple
+ * so a richer family mapping can replace it later without touching callers.
+ */
+export const splitOpeningName = (name: string): OpeningFamily => {
+  const trimmed = name.trim();
+  const colon = trimmed.indexOf(':');
+  if (colon === -1) return { name: trimmed, family: trimmed, variation: null };
+  const family = trimmed.slice(0, colon).trim();
+  const variation = trimmed.slice(colon + 1).trim();
+  if (!family) return { name: trimmed, family: trimmed, variation: null };
+  return { name: trimmed, family, variation: variation || null };
+};
+
 const OPENING_FILES = ['a', 'b', 'c', 'd', 'e'] as const;
 
 /**

@@ -516,6 +516,89 @@ export interface PlayerStatistics {
 /** A player plus their live aggregates, for search results. */
 export interface PlayerWithStats extends Player, PlayerStatistics {}
 
+/**
+ * Scope for the statistics bulk loader (`db_statistics_player_games`): one
+ * player's games, optionally one colour, with engine-profile selection
+ * controls. `engineProfileId` pins selection to one profile; excluded
+ * profiles are removed from the candidate pool with no fallback.
+ */
+export interface PlayerEvaluationGamesInput {
+  playerId: string;
+  color?: 'white' | 'black' | null;
+  engineProfileId?: string | null;
+  excludedEngineProfileIds?: string[] | null;
+  /** Restrict to one folder (collection) and its descendants (legacy
+   *  single-folder scope; the hierarchy fields below mirror the library). */
+  collectionId?: string | null;
+  /** Hierarchy picker location filters (same OR-group semantics as db_game_query). */
+  classifications?: ('otb' | 'online')[] | null;
+  providers?: string[] | null;
+  providerIds?: string[] | null;
+  collectionIds?: string[] | null;
+  custom?: boolean | null;
+  onlineAccountIds?: string[] | null;
+  onlineAccountKeys?: string[] | null;
+  /** Nothing selected in the folder picker: matches no games. */
+  matchNone?: boolean | null;
+  /** Inclusive library-format date bounds (`YYYY`, `YYYY.MM`, `YYYY.MM.DD`). */
+  dateFrom?: string | null;
+  dateTo?: string | null;
+  /** Keep undated games under an active range; defaults to exclusion. */
+  includeUndated?: boolean | null;
+}
+
+/** One qualifying checkpoint (latest + accepted + completed search). */
+export interface StatisticsCheckpoint {
+  ply: number;
+  positionKey: string;
+  fen: string;
+  cp: number | null;
+  mate: number | null;
+  depth: number;
+}
+
+/**
+ * One game in statistics scope: the replayed mainline (`startFen`/`moves`,
+ * null/empty when the stored PGN cannot be replayed), the single selected
+ * occurrence analysis with provenance, and its qualifying checkpoints.
+ * Legacy analyses are reported (`hasLegacyAnalysis`) but never selected.
+ */
+/** One engine profile with an eligible candidate in the loaded scope. */
+export interface AvailableEngineProfile {
+  engineProfileId: string;
+  engineName: string;
+  engineVersion: string | null;
+}
+
+/** Statistics bulk-load result with scope-level coverage facts. */
+export interface PlayerEvaluationGamesResult {
+  games: PlayerGameEvaluation[];
+  totalGamesBeforeDateFilter: number;
+  availableEngineProfiles: AvailableEngineProfile[];
+}
+
+export interface PlayerGameEvaluation {
+  gameId: string;
+  color: 'white' | 'black';
+  result: string;
+  date: string | null;
+  whiteElo: number | null;
+  blackElo: number | null;
+  startFen: string | null;
+  moves: string[];
+  revisionId: string | null;
+  selectedAnalysisId: string | null;
+  engineProfileId: string | null;
+  engineName: string | null;
+  engineVersion: string | null;
+  evaluatedPlies: number;
+  averageDepth: number;
+  candidateCount: number;
+  hasLegacyAnalysis: boolean;
+  hasOccurrenceAnalysis: boolean;
+  checkpoints: StatisticsCheckpoint[];
+}
+
 /** A page of player search results plus the total match count. */
 export interface PlayerQueryResult {
   items: PlayerWithStats[];
@@ -945,6 +1028,8 @@ export interface LibraryApi {
   queryPlayers(input?: PlayerQuery): Promise<PlayerQueryResult>;
   /** Live aggregates for one player's profile. */
   getPlayerStatistics(id: string): Promise<PlayerStatistics>;
+  /** Statistics data foundation: scoped games with their selected analysis. */
+  getPlayerEvaluationGames(input: PlayerEvaluationGamesInput): Promise<PlayerEvaluationGamesResult>;
   updatePlayer(
     id: string,
     patch: { name?: string; notes?: string | null },
@@ -1196,6 +1281,27 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
         },
       }),
     getPlayerStatistics: id => inv<PlayerStatistics>('db_player_statistics', { id }),
+    getPlayerEvaluationGames: input =>
+      inv<PlayerEvaluationGamesResult>('db_statistics_player_games', {
+        input: {
+          playerId: input.playerId,
+          color: input.color ?? null,
+          engineProfileId: input.engineProfileId ?? null,
+          excludedEngineProfileIds: input.excludedEngineProfileIds ?? null,
+          collectionId: input.collectionId ?? null,
+          classifications: input.classifications ?? null,
+          providers: input.providers ?? null,
+          providerIds: input.providerIds ?? null,
+          collectionIds: input.collectionIds ?? null,
+          custom: input.custom ?? null,
+          onlineAccountIds: input.onlineAccountIds ?? null,
+          onlineAccountKeys: input.onlineAccountKeys ?? null,
+          matchNone: input.matchNone ?? null,
+          dateFrom: input.dateFrom ?? null,
+          dateTo: input.dateTo ?? null,
+          includeUndated: input.includeUndated ?? null,
+        },
+      }),
     updatePlayer: (id, patch) => {
       // Patch semantics: an omitted field is unchanged; `notes: null`
       // clears. Tauri drops undefined keys, but we omit explicitly so the

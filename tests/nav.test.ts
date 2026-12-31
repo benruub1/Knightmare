@@ -80,13 +80,13 @@ test('nav: header exposes brand, three section groups, and a settings link', () 
   assert.equal(settings!.querySelectorAll('svg path').length, 3, 'settings icon is a menu');
 });
 
-test('nav: implemented sections are enabled; Statistics stays an honest placeholder', () => {
+test('nav: implemented sections are enabled, including Statistics', () => {
   const topnav = doc.querySelector('.topnav')!;
   const enabled = [...topnav.querySelectorAll('.topnav > a[data-view], .topnav__group > a[data-view]')];
   assert.deepEqual(
     enabled.map(el => el.getAttribute('data-view')),
-    ['analysis', 'games', 'players'],
-    'top-level sections are analysis + library (opening Games) + players',
+    ['analysis', 'games', 'players', 'statistics'],
+    'top-level sections are analysis + library (opening Games) + players + statistics',
   );
   assert.deepEqual(
     [...doc.querySelectorAll('[aria-label="Library sections"] [data-view]')].map(el =>
@@ -97,7 +97,7 @@ test('nav: implemented sections are enabled; Statistics stays an honest placehol
   );
 
   const soon = [...topnav.querySelectorAll<HTMLElement>('a:not([data-view])')];
-  assert.equal(soon.length, 1, 'Statistics should be inert');
+  assert.equal(soon.length, 0, 'no inert placeholders remain in the top navigation');
   for (const link of soon) {
     assert.equal(link.getAttribute('aria-disabled'), 'true');
     assert.equal(link.getAttribute('href'), null, 'disabled links must not be focusable');
@@ -273,4 +273,40 @@ test('nav: locking blocks navigation and dropdowns during layout editing', () =>
   assert.equal(doc.body.classList.contains('layout-editing'), false);
   click(doc.querySelector<HTMLElement>('.site-title')!);
   assert.deepEqual(selected, ['analysis']);
+});
+
+test('nav: Statistics dropdown exposes Dashboard and Metrics and tracks the active sub-page', () => {
+  selected = [];
+  pageIds = [];
+  const statisticsGroup = doc.querySelector<HTMLElement>('.topnav__group [data-nav-group="statistics"]')!;
+  assert.ok(statisticsGroup, 'Statistics is a hover group');
+  const menu = doc.querySelector<HTMLElement>('[aria-label="Statistics sections"]')!;
+  assert.ok(menu, 'Statistics hover menu missing');
+  const entries = [...menu.querySelectorAll<HTMLAnchorElement>('a[data-view="statistics"]')];
+  assert.deepEqual(entries.map(entry => entry.textContent?.trim()), ['Dashboard', 'Metrics']);
+  assert.deepEqual(entries.map(entry => entry.getAttribute('data-page-id')), ['dashboard', 'metrics']);
+
+  const dashboard = entries[0]!;
+  const metrics = entries[1]!;
+  click(metrics);
+  assert.deepEqual(selected, ['statistics']);
+  assert.deepEqual(pageIds, ['metrics']);
+  assert.ok(statisticsGroup.parentElement!.classList.contains('dropdown-dismissed'));
+  assert.ok(statisticsGroup.classList.contains('active'));
+  assert.equal(statisticsGroup.getAttribute('aria-current'), 'page');
+  assert.equal(metrics.classList.contains('active'), true);
+  assert.equal(metrics.getAttribute('aria-current'), 'page');
+  assert.equal(dashboard.classList.contains('active'), false);
+
+  nav.setActive('statistics', 'dashboard');
+  assert.equal(dashboard.classList.contains('active'), true);
+  assert.equal(metrics.classList.contains('active'), false);
+  assert.ok(statisticsGroup.classList.contains('active'));
+
+  // Clicking the section title opens the default Dashboard page.
+  click(statisticsGroup.querySelector('span')!);
+  assert.deepEqual(pageIds.slice(-1), [undefined]);
+  nav.setActive('statistics', 'dashboard');
+  assert.equal(dashboard.classList.contains('active'), true);
+  click(doc.querySelector<HTMLElement>('.topnav [data-view="analysis"]')!);
 });

@@ -1086,3 +1086,4 @@ test('playersView: the profile page has no merge button, only the context menu',
   );
   h.root.remove();
 });
+

@@ -64,6 +64,7 @@ pub(crate) mod players;
 mod position_evaluations;
 mod positions;
 pub(crate) mod providers;
+mod statistics;
 mod studies;
 pub(crate) mod sync;
 pub(crate) mod system_collections;
@@ -2089,6 +2090,20 @@ pub fn db_game_analysis_reusable_prefix(
     input: ReusablePrefixInput,
 ) -> Result<ReusableAnalysisPrefix, String> {
     state.with(|conn| occurrence_analyses::reusable_prefix(conn, &input))
+}
+
+// ------------------------------------------------------- player statistics
+// Data foundation for chess analytics: per game in scope, the replayed
+// mainline, the single automatically selected occurrence analysis (or an
+// explicit profile's best) and its qualifying checkpoints. Metric
+// calculation itself lives in TypeScript; see `db::statistics`.
+
+#[tauri::command]
+pub fn db_statistics_player_games(
+    state: DbHandle,
+    input: PlayerEvaluationGamesInput,
+) -> Result<PlayerEvaluationGamesResult, String> {
+    state.with(|conn| statistics::load_player_games(conn, &input))
 }
 
 // ----------------------------------------------------- position evaluations

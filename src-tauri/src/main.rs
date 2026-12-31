@@ -38,7 +38,18 @@ fn main() {
     } else {
         eprintln!("[knightmare] audio: PULSE_SERVER already set ({existing}); leaving unchanged");
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Single instance (release builds only): a second launch exits before
+    // setup and focuses the already-open window instead of starting another
+    // process with its own engine/database. Debug builds are exempt so
+    // `tauri dev` is never blocked by an installed copy. This must be the
+    // first plugin registered.
+    #[cfg(not(debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        eprintln!("[knightmare] second launch {argv:?}; focusing the existing window");
+        focus_main_window(app);
+    }));
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -194,6 +205,7 @@ fn main() {
             db::db_game_analyses_load,
             db::db_game_analysis_load,
             db::db_game_analysis_reusable_prefix,
+            db::db_statistics_player_games,
             db::db_position_evaluation_save,
             db::db_position_evaluation_accept,
             db::db_position_evaluation_latest,
@@ -233,6 +245,13 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            // Clicking the macOS dock icon while the app is running reopens
+            // (restores/focuses) the existing window rather than launching
+            // a new instance.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                focus_main_window(app);
+            }
             // Kill Stockfish before the process goes away so no orphan search
             // keeps burning CPU after the window closes.
             if let tauri::RunEvent::ExitRequested { .. } = event {
@@ -248,6 +267,25 @@ fn main() {
                 }
             }
         });
+}
+
+/// Bring the main window forward: unminimize, show, and focus it. Used when
+/// a second launch is folded into this instance (single-instance plugin) and
+/// on macOS dock reopen. Best-effort: any failure just leaves the window as
+/// it was.
+// The only callers are cfg-gated (release plugin, macOS reopen), so this is
+// unused in debug builds on other platforms.
+#[allow(dead_code)]
+fn focus_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app
+        .get_webview_window("main")
+        .or_else(|| app.webview_windows().into_values().next())
+    else {
+        return;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 /// Is the browser front end requested?
