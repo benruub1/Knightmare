@@ -887,13 +887,26 @@ test('statistics: Explorer is interactive, filters records, shows empty states a
   assert.equal(explorerSummary.tagName, 'SUMMARY', 'whole Explorer header is the disclosure summary');
   assert.equal(explorerSummary.querySelector('h2')?.textContent, 'Statistics Explorer');
   assert.equal(explorerSummary.querySelector('.statistics-explorer__chevron')?.textContent, '▼');
+  assert.equal(
+    explorerSummary.firstElementChild,
+    explorerSummary.querySelector('.statistics-explorer__chevron'),
+    'chevron precedes the Statistics Explorer title',
+  );
   assert.equal(explorerDetails.open, true);
   assert.equal(explorer.querySelector<HTMLElement>('.statistics-explorer__body')?.hidden, false);
-  // The listed Explorer footnote strings are no longer rendered.
+  // The listed Explorer footnote strings are no longer rendered; only the
+  // games/excluded summary line remains.
   const explorerText = explorer.textContent ?? '';
   assert.doesNotMatch(explorerText, /Frequency bars count one observation per game/);
   assert.doesNotMatch(explorerText, /Single-variable distribution of Game result/);
   assert.doesNotMatch(explorerText, /Categorical outcome: only counts are defined/);
+  assert.doesNotMatch(explorerText, /Box plots show the five-number summary/);
+  assert.doesNotMatch(explorerText, /Box plots show min, quartiles, median and max/);
+  assert.doesNotMatch(explorerText, /Observation level: per game/);
+  assert.doesNotMatch(explorerText, /never mixed/);
+  assert.doesNotMatch(explorerText, /Games must strictly exceed the minimum evaluation coverage/);
+  assert.equal(explorer.querySelector('.statistics-explorer__notes-list'), null);
+  assert.equal(explorer.querySelector('.statistics-explorer__notes'), null);
   explorerSummary.click();
   assert.equal(explorerDetails.open, false, 'clicking the whole header collapses Explorer');
   assert.equal(explorer.querySelector('.players__analytics-chart-svg') !== null, true, 'chart DOM remains while collapsed');

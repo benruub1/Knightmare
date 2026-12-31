@@ -30,7 +30,7 @@ import {
   type AggregationId,
   type ChartType,
 } from './analysis/explorer/types';
-import { getVariable, variablesForRole } from './analysis/explorer/variables';
+import { variablesForRole } from './analysis/explorer/variables';
 import type { TimeGranularity } from './analysis/timeSeries';
 
 export interface StatisticsExplorerController {
@@ -88,7 +88,7 @@ export function initStatisticsExplorer(container: HTMLElement): StatisticsExplor
   chevron.className = 'statistics-explorer__chevron';
   chevron.setAttribute('aria-hidden', 'true');
   chevron.textContent = '▼';
-  head.append(title, chevron);
+  head.append(chevron, title);
   const intro = document.createElement('p');
   intro.className = 'statistics-explorer__intro';
   intro.textContent =
@@ -164,9 +164,7 @@ export function initStatisticsExplorer(container: HTMLElement): StatisticsExplor
   const summaryEl = document.createElement('p');
   summaryEl.className = 'statistics-explorer__summary';
   summaryEl.setAttribute('role', 'status');
-  const notesEl = document.createElement('div');
-  notesEl.className = 'statistics-explorer__notes';
-  meta.append(summaryEl, notesEl);
+  meta.append(summaryEl);
 
   const chartEl = document.createElement('div');
   chartEl.className = 'statistics-explorer__chart players__analytics-chart';
@@ -299,35 +297,11 @@ export function initStatisticsExplorer(container: HTMLElement): StatisticsExplor
     if (!settings) {
       chartEl.innerHTML = '';
       summaryEl.textContent = '';
-      notesEl.innerHTML = '';
       return;
     }
     const result = aggregateExplorer(records, settings, resolution, state.filters);
     const config = buildExplorerChart(result, resolution);
     summaryEl.textContent = config.message ? '' : config.summary;
-    notesEl.innerHTML = '';
-    const notes = new Set<string>(config.notes);
-    if (resolution.ok && resolution.x && resolution.y) {
-      notes.add(
-        resolution.observationLevel === 'move' || resolution.observationLevel === 'position'
-          ? `Observation level: per ${resolution.observationLevel}; game-level and move-level observations are never mixed.`
-          : 'Observation level: per game.',
-      );
-    }
-    const variable = resolution.ok ? resolution.y ?? resolution.x : getVariable(state.x);
-    if (variable?.specialCalculation && variable.id !== 'gameResult') {
-      notes.add(variable.specialCalculation);
-    }
-    if (notes.size > 0) {
-      const list = document.createElement('ul');
-      list.className = 'statistics-explorer__notes-list';
-      for (const note of notes) {
-        const item = document.createElement('li');
-        item.textContent = note;
-        list.append(item);
-      }
-      notesEl.append(list);
-    }
     renderExplorerChart(chartEl, config);
   };
 
@@ -447,7 +421,6 @@ export function initStatisticsExplorer(container: HTMLElement): StatisticsExplor
       container.hidden = true;
       syncControls();
       summaryEl.textContent = '';
-      notesEl.innerHTML = '';
       chartEl.innerHTML = '';
     },
     clear(): void {
@@ -455,7 +428,6 @@ export function initStatisticsExplorer(container: HTMLElement): StatisticsExplor
       settings = null;
       container.hidden = true;
       summaryEl.textContent = '';
-      notesEl.innerHTML = '';
       chartEl.innerHTML = '';
     },
   };
