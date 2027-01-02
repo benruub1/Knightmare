@@ -4,7 +4,7 @@
 // studyEditor.ts; there is no separate board or chapter model.
 import { Chessground } from '@lichess-org/chessground';
 import type { Api } from '@lichess-org/chessground/api';
-import type { DrawShape } from '@lichess-org/chessground/draw';
+import type { DrawBrushes, DrawShape } from '@lichess-org/chessground/draw';
 import type { Key } from '@lichess-org/chessground/types';
 import { parseSquare, parseUci, makeUci, type SquareName } from 'chessops';
 import { makeFen } from 'chessops/fen';
@@ -557,6 +557,14 @@ export class App {
       highlight: { lastMove: true, check: true },
       disableContextMenu: true,
       drawable: {
+        // Theory arrows use a paler yellow than stock yellow (opacity 1):
+        // at 0.55 they stay clearly visible underneath the engine and
+        // explorer arrows (0.4/0.35) without dominating them.
+        // Partial on purpose: chessground deep-merges brushes over its
+        // defaults, so only the new theory brush needs naming here.
+        brushes: {
+          paleYellow: { key: 'py', color: '#e68f00', opacity: 0.55, lineWidth: 15 },
+        } as unknown as DrawBrushes,
         onChange: shapes => this.userShapes(shapes),
         // Like lila's study mode: clicking a piece must not erase the node's
         // committed annotations; shapes are removed only by re-drawing the

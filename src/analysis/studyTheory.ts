@@ -237,7 +237,11 @@ export class StudyTheoryService {
       .sort((a, b) => b.support - a.support || a.uci.localeCompare(b.uci));
   }
 
-  /** Yellow theory arrows, visually distinct from engine blue/green arrows. */
+  /**
+   * Pale-yellow theory arrows, visually distinct from engine blue/green
+   * arrows (brush registered in app.ts at opacity 0.55: softer than stock
+   * yellow, clearly visible underneath the layers above).
+   */
   arrows(key: PositionKey): DrawShape[] {
     const shapes: DrawShape[] = [];
     for (const { uci } of this.continuations(key)) {
@@ -245,7 +249,7 @@ export class StudyTheoryService {
       shapes.push({
         orig: uci.slice(0, 2) as Key,
         dest: uci.slice(2, 4) as Key,
-        brush: 'yellow',
+        brush: 'paleYellow',
       });
     }
     return shapes;

@@ -570,7 +570,11 @@ test('explorer: reset clears filters, pinned games and results', async () => {
   assert.equal(h.countEl.hidden, true);
   assert.equal(h.lineEl.textContent, 'Current position');
   assert.equal(rows(h).length, 0, 'the explorer move list is empty');
-  assert.equal(h.gameSectionEl.hidden, true, 'the filtered-game list closes');
+  assert.equal(
+    h.gameSectionEl.hidden,
+    false,
+    'after reset the all-folders default keeps the (cleared) list section open',
+  );
   assert.equal(h.gameListEl.children.length, 0);
   assert.deepEqual(
     h.movesChanged.at(-1),
@@ -656,6 +660,7 @@ test('explorer: basic filters are sent and reset the line', async () => {
   );
 
   await h.view.refresh();
+  const gameQueriesAfterRefresh = h.backend.called('db_game_query').length;
   openFilters(h);
   assert.equal(h.dialogEl.hidden, false, 'the funnel opens the filter dialog');
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-toggle"]')!.click();
@@ -677,7 +682,7 @@ test('explorer: basic filters are sent and reset the line', async () => {
   h.locationEl.querySelector<HTMLButtonElement>('[data-action="filter-dropdown-apply"]')!.click();
   assert.equal(
     h.backend.called('db_game_query').length,
-    0,
+    gameQueriesAfterRefresh,
     'folder changes stay in the dialog until Apply',
   );
   await applyFilters(h);
@@ -730,10 +735,17 @@ test('explorer: basic filters are sent and reset the line', async () => {
   openFilters(h);
   h.clearFiltersEl.click();
   await applyFilters(h);
-  assert.equal(h.backend.called('db_explorer_query').length, beforeClear, 'no unfiltered query');
+  assert.ok(
+    h.backend.called('db_explorer_query').length > beforeClear,
+    'clearing back to all folders selected queries every game, unfiltered',
+  );
+  assert.ok(h.backend.lastInput?.collectionIds == null, 'no folder restriction when all folders are selected');
+  assert.ok(h.backend.lastInput?.classifications == null);
+  assert.ok(h.backend.lastInput?.providerIds == null);
   assert.equal(h.clearFiltersEl.disabled, true);
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
-  assert.ok(h.emptyEl.textContent?.includes('Choose a PGN folder'));
+  assert.ok(!(h.emptyEl.textContent ?? '').includes('Choose a PGN folder'));
+  assert.equal(h.emptyEl.hidden, true, 'the unfiltered explorer response renders its moves');
   h.shell.remove();
   h.filterShell.remove();
 });
@@ -789,9 +801,14 @@ test('explorer: library lists filtered games and opens the chosen PGN', async ()
   ];
   await h.view.refresh();
 
-  assert.equal(h.gameSectionEl.hidden, true, 'no games load until a filter is applied');
-  assert.equal(h.gameListEl.children.length, 0);
-  assert.equal(h.backend.called('db_game_query').length, 0);
+  assert.equal(
+    h.gameSectionEl.hidden,
+    false,
+    'all folders selected by default: every game is listed without any filter',
+  );
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
+  assert.ok(h.backend.called('db_game_query').length > 0);
+  assert.ok(h.backend.lastGameInput?.playerId == null, 'no player restriction in the all-folders default');
 
   openFilters(h);
   await typePlayer(h, 'Alice');
@@ -818,8 +835,8 @@ test('explorer: library lists filtered games and opens the chosen PGN', async ()
   openFilters(h);
   h.clearFiltersEl.click();
   await applyFilters(h);
-  assert.equal(h.gameSectionEl.hidden, true);
-  assert.equal(h.gameListEl.children.length, 0);
+  assert.equal(h.gameSectionEl.hidden, false, 'clearing back to all folders shows every game again');
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
   h.shell.remove();
   h.filterShell.remove();
 });
@@ -838,6 +855,47 @@ test('explorer: showGames loads a specific set of library games', async () => {
   assert.deepEqual(h.backend.lastGameInput?.gameIds, ['g1', 'g2']);
   assert.deepEqual(h.backend.lastInput?.gameIds, ['g1', 'g2'], 'explorer statistics use the same games');
   assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
+  h.shell.remove();
+  h.filterShell.remove();
+});
+
+test('explorer: manually opened games bypass active filters until filters are applied again', async () => {
+  const h = harness();
+  h.backend.players = [player('p1', 'Alice')];
+  h.backend.games = [
+    gameRow(),
+    gameRow({ id: 'g2', whiteName: 'Carol', blackName: 'Dave', result: '0-1', date: '2023.05.05' }),
+  ];
+  await h.view.refresh();
+  await h.view.onAnalysisMoved(INITIAL_FEN);
+
+  // An active player filter scopes both queries...
+  openFilters(h);
+  await typePlayer(h, 'Alice');
+  await applyFilters(h);
+  assert.equal(h.backend.lastInput?.playerId, 'p1');
+  assert.equal(h.filtersSummaryEl.textContent, '1 filter active');
+
+  // ...but games opened manually from the library bypass it entirely:
+  // only the chosen games are in scope, for the list and the explorer.
+  h.positionEl.click();
+  await flush();
+  await h.view.showGames(['g2']);
+  await flush();
+  assert.deepEqual(h.backend.lastGameInput?.gameIds, ['g2']);
+  assert.ok(h.backend.lastGameInput?.playerId == null, 'pinned games ignore the player filter');
+  assert.ok(h.backend.lastGameInput?.collectionIds == null);
+  assert.ok(h.backend.lastGameInput?.classifications == null);
+  assert.equal(h.backend.lastGameInput?.positionFen ?? null, null, 'pinned games ignore position narrowing');
+  assert.deepEqual(h.backend.lastInput?.gameIds, ['g2']);
+  assert.ok(h.backend.lastInput?.playerId == null);
+  assert.equal(h.filtersSummaryEl.textContent, '1 filter active', 'the filters themselves are kept');
+
+  // Applying filters again clears the pins and filters as before.
+  openFilters(h);
+  await applyFilters(h);
+  assert.ok(h.backend.lastInput?.gameIds == null, 'applying filters drops the pinned games');
+  assert.equal(h.backend.lastInput?.playerId, 'p1');
   h.shell.remove();
   h.filterShell.remove();
 });
@@ -932,10 +990,21 @@ test('explorer: the position toggle alone lists games at the board position', as
   h.backend.positionMatches = new Map([[AFTER_E4, ['g2']]]);
   await h.view.refresh();
   await h.view.onAnalysisMoved(INITIAL_FEN);
-  assert.equal(h.gameSectionEl.hidden, true);
+  assert.equal(
+    h.gameSectionEl.hidden,
+    false,
+    'all folders selected: every game is listed before any filter',
+  );
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
 
+  const explorerCallsBeforeToggle = h.backend.called('db_explorer_query').length;
   h.positionEl.click();
   await flush();
+  assert.equal(
+    h.backend.called('db_explorer_query').length,
+    explorerCallsBeforeToggle,
+    'the position toggle never seeds the explorer by itself',
+  );
   await h.view.onAnalysisMoved(AFTER_E4);
   await flush();
   assert.equal(h.gameSectionEl.hidden, false);
@@ -947,15 +1016,15 @@ test('explorer: the position toggle alone lists games at the board position', as
     ['g2'],
   );
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
-  assert.equal(
-    h.backend.called('db_explorer_query').length,
-    0,
-    'the position toggle never seeds the explorer by itself',
-  );
 
   h.positionEl.click();
   await flush();
-  assert.equal(h.gameSectionEl.hidden, true, 'turning it off hides the position-only list');
+  assert.equal(
+    h.gameSectionEl.hidden,
+    false,
+    'turning it off returns to the all-folders list of every game',
+  );
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
   h.shell.remove();
   h.filterShell.remove();
   win.localStorage.removeItem(key);
@@ -977,7 +1046,12 @@ test('explorer: no folders selected matches no games even with the position togg
   await h.view.refresh();
   await h.view.onAnalysisMoved(INITIAL_FEN);
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
-  assert.equal(h.gameSectionEl.hidden, true, 'all folders selected is no location filter');
+  assert.equal(
+    h.gameSectionEl.hidden,
+    false,
+    'all folders selected is no location filter and shows every game',
+  );
+  assert.equal(h.gameListEl.querySelectorAll('.analysis-filter__game').length, 2);
 
   // Clear every folder: an empty folder selection is itself an active filter.
   openFilters(h);
@@ -1077,7 +1151,10 @@ test('explorer: the funnel opens a dialog and only Apply commits filters', async
   await applyFilters(h);
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
   assert.equal(h.countEl.hidden, true);
-  assert.ok(h.emptyEl.textContent?.includes('Choose a PGN folder'));
+  assert.ok(
+    !(h.emptyEl.textContent ?? '').includes('Choose a PGN folder'),
+    'all folders selected: the library queries every game instead of resting empty',
+  );
   h.shell.remove();
   h.filterShell.remove();
 });
@@ -1148,9 +1225,10 @@ test('explorer: a typed partial player name filters without picking a player', a
   assert.equal(h.playerEl.value, '');
   assert.equal(
     h.backend.called('db_explorer_query').length,
-    queries,
-    'clearing the text removes the only filter and issues no query',
+    queries + 1,
+    'clearing the text removes the only filter and queries every game (all folders selected)',
   );
+  assert.ok(h.backend.lastInput?.search == null, 'no player-name restriction remains');
   assert.equal(h.filtersSummaryEl.textContent, 'No filters applied');
   h.shell.remove();
   h.filterShell.remove();

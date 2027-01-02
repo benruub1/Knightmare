@@ -648,13 +648,33 @@ export function initExplorerView(
   const currentFen = (): string =>
     steps.length ? steps[steps.length - 1].fenAfter : anchorFen;
 
+  /** Every folder selected (the default once the tree has loaded): the
+   *  library is active and unfiltered, showing every game. */
+  const allFoldersSelected = (): boolean => {
+    if (!folderSelectionReady) return false;
+    const leaves = folderLeaves();
+    if (leaves.length === 0) return false;
+    const selected = new Set(filters.filterKeys);
+    return leaves.every(key => selected.has(key));
+  };
+
   const anyGamesFilter = (): boolean =>
-    hasAnyFilter(filters, folderLeaves()) || pinnedGameIds.length > 0;
+    hasAnyFilter(filters, folderLeaves()) ||
+    pinnedGameIds.length > 0 ||
+    allFoldersSelected();
   const positionFilterActive = (): boolean => trackPosition && anchorFen !== '';
-  /** The game list opens for explicit filters/pins or the board-position toggle. */
+  /** The game list opens for explicit filters/pins, the board-position
+   *  toggle, or the all-folders-selected default (every game). */
   const showsGames = (): boolean => anyGamesFilter() || positionFilterActive();
 
   const scopeFilters = (): Omit<ExplorerQuery, 'fen'> => {
+    // Games opened manually from the library bypass the active filters
+    // entirely: only the chosen games are in scope. The filters themselves
+    // are kept untouched and re-apply (clearing the pins) as soon as the
+    // user applies filters again.
+    if (pinnedGameIds.length > 0) {
+      return { includeUndated: true, gameIds: [...pinnedGameIds] };
+    }
     const query: Omit<ExplorerQuery, 'fen'> = {
       includeUndated: filters.includeUndated,
     };
@@ -686,7 +706,6 @@ export function initExplorerView(
     if (filters.dateTo) query.dateTo = filters.dateTo;
     if (filters.opening.trim()) query.opening = filters.opening.trim();
     if (filters.eco.trim()) query.eco = filters.eco.trim();
-    if (pinnedGameIds.length) query.gameIds = pinnedGameIds;
     return query;
   };
 
@@ -694,7 +713,10 @@ export function initExplorerView(
 
   const gameQuery = (offset: number): GameQuery => ({
     ...scopeFilters(),
-    positionFen: positionFilterActive() ? anchorFen : null,
+    // Pinned (manually opened) games bypass every filter, including the
+    // board-position narrowing.
+    positionFen:
+      pinnedGameIds.length > 0 ? null : positionFilterActive() ? anchorFen : null,
     sort: 'date',
     direction: 'desc',
     limit: GAME_LIMIT,
