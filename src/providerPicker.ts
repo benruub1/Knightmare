@@ -21,12 +21,19 @@ export function defaultProviderId(tree: LibraryTree): string | null {
   return null;
 }
 
+/** Games destinations are exactly the nodes whose explicit capability
+ *  allows games. Organizational providers/groups never appear here. */
+const isGameDestination = (node: LibraryTreeNode): boolean =>
+  node.capabilities?.canContainGames === true;
+
 /** Visible destinations in one group: provider nodes, plus the group itself
  *  when it is the default destination (OTB has no extra provider node). */
 const destinationsIn = (root: LibraryTreeNode): LibraryTreeNode[] => {
-  const children = root.children.filter(child => child.nodeType === 'provider');
+  const children = root.children.filter(
+    child => child.nodeType === 'provider' && isGameDestination(child),
+  );
   const groupId = root.filter.providerIds?.[0];
-  if (groupId && !children.some(child => providerIdOf(child) === groupId)) {
+  if (groupId && isGameDestination(root) && !children.some(child => providerIdOf(child) === groupId)) {
     return [root, ...children];
   }
   return children;

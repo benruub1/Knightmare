@@ -33,6 +33,7 @@ export function moveGamesDialog(source: MoveSource, tree: LibraryTree): Promise<
 
     const allowed = (node: LibraryTreeNode): boolean =>
       node.menu?.classification === source.classification &&
+      node.capabilities?.canContainGames === true &&
       providerIdOf(node) !== source.id;
     const choices = selectableProviders(tree, allowed);
     if (choices.length === 0) {

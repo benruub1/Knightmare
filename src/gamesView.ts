@@ -7,8 +7,9 @@
 // ImportReport. This module only orchestrates: pick a file (native picker —
 // no extra deps), hand its text to importPgnFile, render the outcome, and
 // drive the browse table — the view only ever holds one page of rows.
-import { confirmDialog, dialogShell, promptDialog } from './dialogs';
-import { createCollectionDialog } from './collectionDialog';
+import { confirmDialog, dialogShell } from './dialogs';
+import { createCollectionDialog, FOLDER_TYPE_CAPABILITIES } from './collectionDialog';
+import { folderEditDialog } from './folderEditDialog';
 import { pgnImportDialog } from './pgnImportDialog';
 import { textExportDialog } from './transferDialogs';
 import { gameFormDialog } from './saveTree';
@@ -244,11 +245,17 @@ function loadColumnConfig(view?: Window | null): ColumnConfig {
     }
     // Columns added after the config was saved start hidden at the bottom
     // of the hidden list, except the source columns, which join the
-    // default layout after Folder.
+    // default layout after Folder. Folder itself is restored the same way:
+    // a legacy config that never recorded it (or lost it) must not make the
+    // Folder column silently disappear from the table.
     for (const id of COLUMN_IDS) {
       if (!visible.includes(id) && !hidden.includes(id)) {
         if (id === 'sourceType' || id === 'sourceDetail') visible.push(id);
-        else hidden.push(id);
+        else if (id === 'folder') {
+          const openingAt = visible.indexOf('opening');
+          if (openingAt >= 0) visible.splice(openingAt + 1, 0, id);
+          else visible.push(id);
+        } else hidden.push(id);
       }
     }
     const widths: Partial<Record<ColumnId, string>> = {};
@@ -257,7 +264,10 @@ function loadColumnConfig(view?: Window | null): ColumnConfig {
         if (
           (COLUMN_IDS as string[]).includes(id) &&
           typeof value === 'string' &&
-          /^\d+(px|%)$/.test(value)
+          /^\d+(px|%)$/.test(value) &&
+          // A zero width (e.g. frozen while the table was not laid out)
+          // would make the column effectively invisible.
+          Number.parseInt(value, 10) > 0
         ) {
           widths[id as ColumnId] = value;
         }
@@ -535,29 +545,62 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   };
 
   const manageNode = async (
-    action: 'rename' | 'move-games' | 'delete',
+    action: 'edit' | 'move-games' | 'delete',
     menu: LibraryTreeNodeMenu,
     label: string,
     gameCount: number,
     hasChildren = false,
+    node?: LibraryTreeNode,
   ): Promise<void> => {
     try {
-      if (action === 'rename') {
-        if (menu.kind === 'system-collection') {
-          const note = menu.classification === 'online' ? ONLINE_FOLDER_NOTE : undefined;
-          const name = await promptDialog(`Rename ${label}`, label, 'Rename', note);
-          if (name) await api.renameSystemCollection(menu.id, name);
-        } else if (menu.kind === 'provider') {
-          const name = await promptDialog(
-            `Rename ${label}`,
-            label,
-            'Rename',
-            platformRenameNote(menu.platform),
-          );
-          if (name) await api.renameProvider(menu.id, name);
+      if (action === 'edit') {
+        if (menu.kind === 'collection' && node) {
+          // Name and type are edited together in one operation; the dialog
+          // collects validated destinations for any contents the new type
+          // can no longer hold, and the backend re-validates them.
+          const values = await folderEditDialog(tree, {
+            key: node.key,
+            name: label,
+            canEditType: true,
+            capabilities: node.capabilities,
+            // Only direct games conflict with losing the games capability;
+            // the node's displayed count aggregates the whole subtree.
+            directGameCount: node.directGameCount ?? gameCount,
+            hasSubfolders: hasChildren,
+          });
+          if (values) {
+            const capabilities =
+              FOLDER_TYPE_CAPABILITIES[values.folderType ?? 'mixed'];
+            await api.editCollection(menu.id, {
+              name: values.name,
+              canContainGames: capabilities.canContainGames,
+              canContainSubfolders: capabilities.canContainSubfolders,
+              gamesDestinationId: values.gamesDestinationId,
+              subfoldersDestinationId: values.subfoldersDestinationId,
+            });
+          }
+        } else if (menu.kind === 'system-collection') {
+          const values = await folderEditDialog(tree, {
+            key: node?.key ?? menu.id,
+            name: label,
+            canEditType: false,
+            capabilities: node?.capabilities,
+            directGameCount: gameCount,
+            hasSubfolders: hasChildren,
+            note: menu.classification === 'online' ? ONLINE_FOLDER_NOTE : undefined,
+          });
+          if (values) await api.renameSystemCollection(menu.id, values.name);
         } else {
-          const name = await promptDialog(`Rename ${label}`, label, 'Rename');
-          if (name) await api.updateCollection(menu.id, { name });
+          const values = await folderEditDialog(tree, {
+            key: node?.key ?? menu.id,
+            name: label,
+            canEditType: false,
+            capabilities: node?.capabilities,
+            directGameCount: gameCount,
+            hasSubfolders: hasChildren,
+            note: platformRenameNote(menu.platform),
+          });
+          if (values) await api.renameProvider(menu.id, values.name);
         }
       } else if (action === 'move-games') {
         const source: MoveSource = {
@@ -679,7 +722,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     }
   };
 
-  type MenuAction = 'rename' | 'move-games' | 'delete';
+  type MenuAction = 'edit' | 'move-games' | 'delete';
   const contextMenu = (point: { x: number; y: number }, className: string): HTMLElement => {
     document.querySelectorAll('.cm-context-menu').forEach(existing => existing.remove());
     const menu = document.createElement('div');
@@ -703,11 +746,11 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
   const permittedActions = (menu: LibraryTreeNodeMenu, gameCount: number): MenuAction[] => {
     if (menu.kind === 'system-collection') {
       return menu.classification === 'online'
-        ? ['rename', 'delete']
-        : ['rename', 'move-games', 'delete'];
+        ? ['edit', 'delete']
+        : ['edit', 'move-games', 'delete'];
     }
-    if (menu.kind === 'collection') return ['rename', 'delete'];
-    const actions: MenuAction[] = ['rename'];
+    if (menu.kind === 'collection') return ['edit', 'delete'];
+    const actions: MenuAction[] = ['edit'];
     if (gameCount > 0) actions.push('move-games');
     actions.push('delete');
     return actions;
@@ -719,6 +762,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
     label: string,
     gameCount: number,
     hasChildren = false,
+    node?: LibraryTreeNode,
   ): void => {
     const element = contextMenu(
       point,
@@ -734,7 +778,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
       if (menu.kind === 'provider') item.dataset.providerId = menu.id;
       else item.dataset.collectionId = menu.id;
       item.textContent =
-        action === 'delete' ? 'Delete' : action === 'move-games' ? 'Move games' : 'Rename';
+        action === 'delete' ? 'Delete' : action === 'move-games' ? 'Move games' : 'Edit';
       if (action === 'delete') {
         const reason = deleteRestriction(menu);
         if (reason) {
@@ -746,7 +790,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         event.stopPropagation();
         if ((item as HTMLButtonElement).disabled) return;
         element.remove();
-        void manageNode(action, menu, label, gameCount, hasChildren);
+        void manageNode(action, menu, label, gameCount, hasChildren, node);
       });
       element.append(item);
     }
@@ -811,7 +855,7 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
           row.addEventListener('contextmenu', event => {
             event.preventDefault();
             event.stopPropagation();
-            openNodeMenu({ x: event.clientX, y: event.clientY }, menu, node.label, node.gameCount, node.children.length > 0);
+            openNodeMenu({ x: event.clientX, y: event.clientY }, menu, node.label, node.gameCount, node.children.length > 0, node);
           });
         }
         item.append(row);
@@ -2086,6 +2130,10 @@ export function initGamesView(root: HTMLElement, opts: GamesViewOptions = {}): G
         values.parentId,
         values.classification,
         values.providerId,
+        {
+          canContainGames: values.canContainGames,
+          canContainSubfolders: values.canContainSubfolders,
+        },
       );
       await refresh();
     } catch (error) {

@@ -4130,7 +4130,8 @@ index {
   width: 20%;
 }
 
-.games__col-collection {
+.games__col-collection,
+.games__col-folder {
   width: 18%;
 }
 

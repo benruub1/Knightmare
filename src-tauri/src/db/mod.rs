@@ -771,6 +771,17 @@ pub fn db_collection_move(
     state.with(|conn| collections::move_collection(conn, &id, folder_id.as_deref()))
 }
 
+/// Edit a folder's name and type (capabilities) in one operation, moving
+/// any contents the new type can no longer hold to validated destinations.
+#[tauri::command]
+pub fn db_collection_edit(
+    state: DbHandle,
+    id: String,
+    edit: types::CollectionEditInput,
+) -> Result<GameCollection, String> {
+    state.with(|conn| collections::update_collection_edit(conn, &id, &edit))
+}
+
 /// Move a user collection in the hierarchy; cycles are rejected.
 #[tauri::command]
 pub fn db_collection_set_parent(
@@ -870,7 +881,8 @@ pub fn db_provider_move_games(
 
 /// Create an ordinary organizational folder. Unlike db_collection_create this
 /// never creates or reuses a provider: folders and sources are separate
-/// backend entities.
+/// backend entities. Capabilities are explicit: omitted values keep the
+/// mixed, visible defaults.
 #[tauri::command]
 pub fn db_game_folder_create(
     state: DbHandle,
@@ -878,9 +890,11 @@ pub fn db_game_folder_create(
     parent_id: Option<String>,
     classification: Option<String>,
     provider_id: Option<String>,
+    can_contain_games: Option<bool>,
+    can_contain_subfolders: Option<bool>,
 ) -> Result<GameCollection, String> {
     state.with(|conn| {
-        collections::create_collection_scoped(
+        collections::create_collection_scoped_with_capabilities(
             conn,
             &name,
             None,
@@ -889,6 +903,11 @@ pub fn db_game_folder_create(
             classification.as_deref(),
             None,
             provider_id.as_deref(),
+            types::FolderCapabilities {
+                can_contain_games: can_contain_games.unwrap_or(true),
+                can_contain_subfolders: can_contain_subfolders.unwrap_or(true),
+                visible: true,
+            },
         )
     })
 }

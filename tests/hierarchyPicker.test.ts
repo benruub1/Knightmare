@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import {
+  filterForSelection,
   filterFromTree,
   flattenLeaves,
   nodeState,
@@ -102,6 +103,42 @@ test('filter excludes one provider while including the other', () => {
   assert.deepEqual(filter.providers, ['lichess']);
   assert.ok(!filter.providers.includes('chesscom'));
   assert.deepEqual(filter.classifications, ['online']);
+});
+
+test('a scoped collection contributes only its collection id, never its scope', () => {
+  // Mirrors the backend tree: a collection under an online provider
+  // carries classification + providerIds as its scope. Selecting it alone
+  // must not widen the filter to the whole classification/provider.
+  const scoped: LibraryTree = {
+    roots: [
+      node('online', 'Online', 'group', {}, [
+        node('online:lichess', 'Lichess', 'provider', {
+          classification: 'online',
+          providerIds: ['provider-system-lichess'],
+        }, [
+          node('collection:team', 'Team', 'collection', {
+            collectionIds: ['team'],
+            classification: 'online',
+            providerIds: ['provider-system-lichess'],
+          }),
+        ]),
+      ]),
+    ],
+  };
+  const raw = filterFromTree(scoped, ['collection:team']);
+  assert.deepEqual(raw.collectionIds, ['team']);
+  assert.deepEqual(raw.classifications, []);
+  assert.deepEqual(raw.providerIds, []);
+
+  const viaSelection = filterForSelection(scoped, ['collection:team']);
+  assert.deepEqual(viaSelection.collectionIds, ['team']);
+  assert.deepEqual(viaSelection.classifications, []);
+  assert.deepEqual(viaSelection.providerIds, []);
+
+  // Selecting the provider itself still scopes to the whole provider.
+  const provider = filterFromTree(scoped, ['online:lichess']);
+  assert.deepEqual(provider.providerIds, ['provider-system-lichess']);
+  assert.deepEqual(provider.classifications, ['online']);
 });
 
 test('nested custom collections and unassigned games derive correct filters', () => {

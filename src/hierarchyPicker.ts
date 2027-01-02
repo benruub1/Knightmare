@@ -90,17 +90,28 @@ export function filterFromTree(tree: LibraryTree, keys: string[]): HierarchyFilt
     for (const node of nodes) {
       if (selected.has(node.key) && hasOwnFilter(node)) {
         const nodeFilter = node.filter;
-        if (nodeFilter.classification) {
-          filter.classifications.push(nodeFilter.classification as 'otb' | 'online');
+        if (node.nodeType === 'collection') {
+          // A collection's classification/providerIds describe its *scope*,
+          // already implied by membership in the collection. Contributing
+          // them as independent location clauses would OR-broaden a
+          // subfolder-only selection to every game in that classification
+          // or provider, so collections contribute only their ids (the
+          // backend expands them to descendant folders).
+          if (nodeFilter.collectionIds) filter.collectionIds.push(...nodeFilter.collectionIds);
+          if (nodeFilter.collectionId) filter.collectionIds.push(nodeFilter.collectionId);
+        } else {
+          if (nodeFilter.classification) {
+            filter.classifications.push(nodeFilter.classification as 'otb' | 'online');
+          }
+          if (nodeFilter.provider && !filter.providers.includes(nodeFilter.provider)) {
+            filter.providers.push(nodeFilter.provider);
+          }
+          if (nodeFilter.providerIds) filter.providerIds.push(...nodeFilter.providerIds);
+          if (nodeFilter.onlineAccountId) filter.onlineAccountIds.push(nodeFilter.onlineAccountId);
+          if (nodeFilter.onlineAccountKey) filter.onlineAccountKeys.push(nodeFilter.onlineAccountKey);
+          if (nodeFilter.collectionIds) filter.collectionIds.push(...nodeFilter.collectionIds);
+          if (nodeFilter.custom) filter.custom = true;
         }
-        if (nodeFilter.provider && !filter.providers.includes(nodeFilter.provider)) {
-          filter.providers.push(nodeFilter.provider);
-        }
-        if (nodeFilter.providerIds) filter.providerIds.push(...nodeFilter.providerIds);
-        if (nodeFilter.onlineAccountId) filter.onlineAccountIds.push(nodeFilter.onlineAccountId);
-        if (nodeFilter.onlineAccountKey) filter.onlineAccountKeys.push(nodeFilter.onlineAccountKey);
-        if (nodeFilter.collectionIds) filter.collectionIds.push(...nodeFilter.collectionIds);
-        if (nodeFilter.custom) filter.custom = true;
       }
       walk(node.children);
     }

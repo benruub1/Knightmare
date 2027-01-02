@@ -120,6 +120,7 @@ fn main() {
             db::db_collection_list,
             db::db_collection_get,
             db::db_collection_update,
+            db::db_collection_edit,
             db::db_collection_move,
             db::db_collection_set_parent,
             db::db_collection_add_games,

@@ -10,7 +10,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::now_ms;
-use super::types::Provider;
+use super::types::{FolderCapabilities, Provider};
 
 pub const PROVIDER_OTB: &str = "provider-system-otb";
 pub const PROVIDER_LICHESS: &str = "provider-system-lichess";
@@ -23,7 +23,7 @@ const OTHER_ONLINE_NAME: &str = "Other online games";
 
 const COLS: &str = "id, name, classification, is_system,
      (SELECT COUNT(*) FROM games g WHERE g.provider_id = p.id),
-     created_at, updated_at";
+     created_at, updated_at, can_contain_games, can_contain_subfolders, visible";
 
 fn row_to_provider(row: &rusqlite::Row<'_>) -> rusqlite::Result<Provider> {
     Ok(Provider {
@@ -34,6 +34,11 @@ fn row_to_provider(row: &rusqlite::Row<'_>) -> rusqlite::Result<Provider> {
         game_count: row.get(4)?,
         created_at: row.get(5)?,
         modified_at: row.get(6)?,
+        capabilities: FolderCapabilities {
+            can_contain_games: row.get::<_, i64>(7)? != 0,
+            can_contain_subfolders: row.get::<_, i64>(8)? != 0,
+            visible: row.get::<_, i64>(9)? != 0,
+        },
     })
 }
 
@@ -222,6 +227,9 @@ pub fn move_games(conn: &Connection, source_id: &str, destination_id: &str) -> R
     let destination = get(conn, destination_id)?;
     if source.classification != destination.classification {
         return Err("providers must belong to the same classification".into());
+    }
+    if !destination.capabilities.can_contain_games {
+        return Err("the destination cannot contain games".into());
     }
     let tx = conn
         .unchecked_transaction()
@@ -426,6 +434,15 @@ mod tests {
             move_games(&conn, PROVIDER_OTB, &source.id).is_err(),
             "system source is fixed"
         );
+        // A destination without the games capability rejects the move.
+        let blocked = create(&conn, "No games", "otb").unwrap();
+        conn.execute(
+            "UPDATE providers SET can_contain_games = 0 WHERE id = ?1",
+            params![blocked.id],
+        )
+        .unwrap();
+        assert!(move_games(&conn, &source.id, &blocked.id).is_err());
+
         assert_eq!(move_games(&conn, &source.id, &destination.id).unwrap(), 1);
 
         let (provider_id, classification, pgn): (String, String, String) = conn

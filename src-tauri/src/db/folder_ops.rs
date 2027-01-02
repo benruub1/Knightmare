@@ -82,6 +82,9 @@ fn move_games_in_tx(
     destination_id: &str,
 ) -> Result<i64, String> {
     let destination = providers::get(tx, destination_id)?;
+    if !destination.capabilities.can_contain_games {
+        return Err("the destination cannot contain games".into());
+    }
     let mut moved = 0i64;
     for id in game_ids {
         moved += tx
@@ -322,6 +325,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
         let report = crate::db::db_game_folder_delete(
@@ -386,6 +391,27 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))
             .unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn moving_subtree_games_to_a_gameless_provider_is_rejected() {
+        let conn = open_test_db();
+        let root = create_collection_with_parent(&conn, "Root", None, None, None).unwrap();
+        let blocked = providers::create(&conn, "Blocked", "otb").unwrap();
+        conn.execute(
+            "UPDATE providers SET can_contain_games = 0 WHERE id = ?1",
+            params![blocked.id],
+        )
+        .unwrap();
+        assert!(delete_container(
+            &conn,
+            &root.id,
+            ContainerDeletion::Move {
+                destination_id: blocked.id.clone(),
+            },
+        )
+        .is_err());
+        assert!(crate::db::collections::get_collection(&conn, &root.id).is_ok());
     }
 
     #[test]

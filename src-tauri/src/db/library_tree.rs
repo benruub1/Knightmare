@@ -10,7 +10,9 @@ use rusqlite::{params, Connection};
 
 use super::providers;
 use super::system_collections;
-use super::types::{LibraryTree, LibraryTreeFilter, LibraryTreeNode, LibraryTreeNodeMenu};
+use super::types::{
+    FolderCapabilities, LibraryTree, LibraryTreeFilter, LibraryTreeNode, LibraryTreeNodeMenu,
+};
 
 fn node(
     key: &str,
@@ -18,8 +20,10 @@ fn node(
     node_type: &str,
     parent_key: Option<&str>,
     game_count: i64,
+    direct_game_count: i64,
     filter: LibraryTreeFilter,
     connected: Option<bool>,
+    capabilities: FolderCapabilities,
     children: Vec<LibraryTreeNode>,
 ) -> LibraryTreeNode {
     LibraryTreeNode {
@@ -28,8 +32,10 @@ fn node(
         node_type: node_type.to_string(),
         parent_key: parent_key.map(str::to_string),
         game_count,
+        direct_game_count,
         filter,
         connected,
+        capabilities,
         menu: None,
         children,
     }
@@ -42,7 +48,11 @@ struct RawCollection {
     parent_id: Option<String>,
     provider_id: Option<String>,
     classification: Option<String>,
+    /// Games stored directly in this collection.
     count: i64,
+    /// Direct games plus all descendant folders' direct games.
+    subtree_count: i64,
+    capabilities: FolderCapabilities,
 }
 
 fn count(conn: &Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<i64, String> {
@@ -70,7 +80,11 @@ fn collection_children(
 ) -> Vec<LibraryTreeNode> {
     raw.iter()
         .filter(|item| {
-            item.parent_id.as_deref() == parent && item.provider_id.as_deref() == provider_id
+            // Only visible folders appear in the logical UI hierarchy;
+            // hidden internal storage never becomes a selectable node.
+            item.capabilities.visible
+                && item.parent_id.as_deref() == parent
+                && item.provider_id.as_deref() == provider_id
         })
         .map(|item| {
             let key = format!("collection:{}", item.id);
@@ -79,6 +93,7 @@ fn collection_children(
                 item.name.clone(),
                 "collection",
                 parent_key,
+                item.subtree_count,
                 item.count,
                 LibraryTreeFilter {
                     collection_ids: Some(vec![item.id.clone()]),
@@ -87,6 +102,7 @@ fn collection_children(
                     ..LibraryTreeFilter::default()
                 },
                 None,
+                item.capabilities.clone(),
                 // Nested folders keep the parent's provider scope, so the
                 // recursion must pass it through instead of assuming Custom.
                 collection_children(
@@ -116,7 +132,8 @@ fn provider_nodes(
     let mut stmt = conn
         .prepare(
             "SELECT p.id, p.name, p.is_system,
-               (SELECT COUNT(*) FROM games g WHERE g.provider_id = p.id)
+               (SELECT COUNT(*) FROM games g WHERE g.provider_id = p.id),
+               p.can_contain_games, p.can_contain_subfolders, p.visible
                FROM providers p
               WHERE p.classification = ?1 AND p.id <> ?2
               ORDER BY p.is_system DESC,
@@ -132,12 +149,20 @@ fn provider_nodes(
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)? != 0,
                 row.get::<_, i64>(3)?,
+                FolderCapabilities {
+                    can_contain_games: row.get::<_, i64>(4)? != 0,
+                    can_contain_subfolders: row.get::<_, i64>(5)? != 0,
+                    visible: row.get::<_, i64>(6)? != 0,
+                },
             ))
         })
         .map_err(|e| e.to_string())?;
     let mut nodes = Vec::new();
     for row in rows {
-        let (id, name, is_system, total) = row.map_err(|e| e.to_string())?;
+        let (id, name, is_system, total, capabilities) = row.map_err(|e| e.to_string())?;
+        if !capabilities.visible {
+            continue;
+        }
         let provider_key = format!("provider:{id}");
         let mut result = node(
             &provider_key,
@@ -145,12 +170,14 @@ fn provider_nodes(
             "provider",
             Some(classification),
             total,
+            total,
             LibraryTreeFilter {
                 classification: Some(classification.into()),
                 provider_ids: Some(vec![id.clone()]),
                 ..LibraryTreeFilter::default()
             },
             None,
+            capabilities,
             collection_children(None, Some(&id), Some(&provider_key), raw),
         );
         result.menu = Some(LibraryTreeNodeMenu {
@@ -209,6 +236,7 @@ fn classification_root(
         "group",
         None,
         count_classification(conn, classification)?,
+        count_classification(conn, classification)?,
         LibraryTreeFilter {
             // The OTB group itself is the default OTB destination: the extra
             // provider node is hidden from the visible hierarchy.
@@ -220,6 +248,20 @@ fn classification_root(
             ..LibraryTreeFilter::default()
         },
         None,
+        // Group capabilities are explicit: OTB mirrors its (hidden) system
+        // provider; Online is an organizational heading above its providers
+        // and never a destination itself.
+        if classification == "otb" {
+            providers::get(conn, providers::PROVIDER_OTB)
+                .map(|p| p.capabilities)
+                .unwrap_or(FolderCapabilities::MIXED)
+        } else {
+            FolderCapabilities {
+                can_contain_games: false,
+                can_contain_subfolders: true,
+                visible: true,
+            }
+        },
         children,
     );
     result.menu = Some(LibraryTreeNodeMenu {
@@ -238,7 +280,8 @@ fn collections_raw(conn: &Connection) -> Result<Vec<RawCollection>, String> {
             "SELECT c.id, c.name, c.parent_id, c.provider_id, c.classification,
                (SELECT COUNT(DISTINCT g.id) FROM games g
                  LEFT JOIN game_collection_games m ON m.game_id = g.id
-                 WHERE g.collection_id = c.id OR m.collection_id = c.id)
+                 WHERE g.collection_id = c.id OR m.collection_id = c.id),
+               c.can_contain_games, c.can_contain_subfolders, c.visible
                FROM game_collections c
               ORDER BY c.name COLLATE NOCASE, c.id",
         )
@@ -252,12 +295,17 @@ fn collections_raw(conn: &Connection) -> Result<Vec<RawCollection>, String> {
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, i64>(5)?,
+                FolderCapabilities {
+                    can_contain_games: row.get::<_, i64>(6)? != 0,
+                    can_contain_subfolders: row.get::<_, i64>(7)? != 0,
+                    visible: row.get::<_, i64>(8)? != 0,
+                },
             ))
         })
         .map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     for row in rows {
-        let (id, name, parent_id, provider_id, classification, count) =
+        let (id, name, parent_id, provider_id, classification, count, capabilities) =
             row.map_err(|e| e.to_string())?;
         raw.push(RawCollection {
             id,
@@ -266,7 +314,42 @@ fn collections_raw(conn: &Connection) -> Result<Vec<RawCollection>, String> {
             provider_id,
             classification,
             count,
+            subtree_count: count,
+            capabilities,
         });
+    }
+    // Subtree totals: a folder's displayed count is its direct games plus
+    // every descendant folder's direct games. Memoized DFS over the actual
+    // parent links (any depth); a visiting guard keeps a corrupt cycle
+    // from looping forever.
+    fn subtree_total(
+        raw: &[RawCollection],
+        memo: &mut [Option<i64>],
+        visiting: &mut [bool],
+        index: usize,
+    ) -> i64 {
+        if let Some(total) = memo[index] {
+            return total;
+        }
+        if visiting[index] {
+            return raw[index].count;
+        }
+        visiting[index] = true;
+        let mut total = raw[index].count;
+        for (child_index, child) in raw.iter().enumerate() {
+            if child.parent_id.as_deref() == Some(raw[index].id.as_str()) {
+                total += subtree_total(raw, memo, visiting, child_index);
+            }
+        }
+        visiting[index] = false;
+        memo[index] = Some(total);
+        total
+    }
+    let mut memo = vec![None; raw.len()];
+    let mut visiting = vec![false; raw.len()];
+    for index in 0..raw.len() {
+        let total = subtree_total(&raw, &mut memo, &mut visiting, index);
+        raw[index].subtree_count = total;
     }
     Ok(raw)
 }
@@ -281,8 +364,14 @@ pub fn build(conn: &Connection) -> Result<LibraryTree, String> {
         "all",
         None,
         count_all(conn)?,
+        count_all(conn)?,
         LibraryTreeFilter::default(),
         None,
+        FolderCapabilities {
+            can_contain_games: false,
+            can_contain_subfolders: false,
+            visible: true,
+        },
         Vec::new(),
     )];
     roots.push(classification_root(conn, "otb", &raw)?);
@@ -377,6 +466,132 @@ mod tests {
         assert_eq!(find(&format!("collection:{}", child.id)).game_count, 1);
         assert_eq!(find(&format!("collection:{}", parent.id)).children.len(), 1);
         assert_eq!(tree.roots.len(), 4, "root-level collection is a root node");
+    }
+
+    #[test]
+    fn tree_nodes_carry_explicit_capabilities_and_hidden_folders_are_excluded() {
+        let conn = open_test_db();
+        let org = collections::create_collection_scoped_with_capabilities(
+            &conn,
+            "Organizational",
+            None,
+            None,
+            None,
+            Some("online"),
+            None,
+            Some(PROVIDER_LICHESS),
+            crate::db::types::FolderCapabilities {
+                can_contain_games: false,
+                can_contain_subfolders: true,
+                visible: true,
+            },
+        )
+        .unwrap();
+        let leaf = collections::create_collection_scoped_with_capabilities(
+            &conn,
+            "Leaf games",
+            None,
+            None,
+            Some(&org.id),
+            Some("online"),
+            None,
+            Some(PROVIDER_LICHESS),
+            crate::db::types::FolderCapabilities {
+                can_contain_games: true,
+                can_contain_subfolders: false,
+                visible: true,
+            },
+        )
+        .unwrap();
+        let hidden = collections::create_collection_scoped_with_capabilities(
+            &conn,
+            "chess.com:alice",
+            None,
+            None,
+            None,
+            Some("online"),
+            None,
+            Some(PROVIDER_LICHESS),
+            crate::db::types::FolderCapabilities {
+                can_contain_games: true,
+                can_contain_subfolders: true,
+                visible: false,
+            },
+        )
+        .unwrap();
+
+        let tree = build(&conn).unwrap();
+        let find = |key: &str| -> Option<LibraryTreeNode> {
+            fn walk(key: &str, nodes: &[LibraryTreeNode]) -> Option<LibraryTreeNode> {
+                for node in nodes {
+                    if node.key == key {
+                        return Some(node.clone());
+                    }
+                    if let Some(found) = walk(key, &node.children) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            walk(key, &tree.roots)
+        };
+
+        // Online provider folders are mixed even with subfolders: games may
+        // be stored directly in them and subfolders created beneath them.
+        let lichess = find(&format!("provider:{PROVIDER_LICHESS}")).expect("lichess node");
+        assert!(lichess.capabilities.can_contain_games);
+        assert!(lichess.capabilities.can_contain_subfolders);
+        assert!(lichess.capabilities.visible);
+
+        let online = find("online").expect("online group");
+        assert!(!online.capabilities.can_contain_games);
+        assert!(online.capabilities.can_contain_subfolders);
+
+        let otb = find("otb").expect("otb group");
+        assert!(otb.capabilities.can_contain_games);
+        assert!(otb.capabilities.can_contain_subfolders);
+
+        let org_node = find(&format!("collection:{}", org.id)).expect("org folder");
+        assert!(!org_node.capabilities.can_contain_games);
+        assert!(org_node.capabilities.can_contain_subfolders);
+        let leaf_node = find(&format!("collection:{}", leaf.id)).expect("leaf folder");
+        assert!(leaf_node.capabilities.can_contain_games);
+        assert!(!leaf_node.capabilities.can_contain_subfolders);
+
+        assert!(
+            find(&format!("collection:{}", hidden.id)).is_none(),
+            "hidden internal storage never appears in the logical hierarchy"
+        );
+
+        // Displayed counts aggregate the subtree: the organizational folder
+        // shows its descendant's games, its direct count stays 0.
+        let game_id = game(&conn, "counted");
+        conn.execute(
+            "INSERT INTO game_collection_games (game_id, collection_id, added_at) VALUES (?1, ?2, 1)",
+            params![game_id, leaf.id],
+        )
+        .unwrap();
+        let rebuilt = build(&conn).unwrap();
+        let find_rebuilt = |key: &str| -> LibraryTreeNode {
+            fn walk(key: &str, nodes: &[LibraryTreeNode]) -> Option<LibraryTreeNode> {
+                for node in nodes {
+                    if node.key == key {
+                        return Some(node.clone());
+                    }
+                    if let Some(found) = walk(key, &node.children) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            walk(key, &rebuilt.roots).unwrap()
+        };
+        let org_rebuilt = find_rebuilt(&format!("collection:{}", org.id));
+        assert_eq!(org_rebuilt.game_count, 1, "organizational shows descendant games");
+        assert_eq!(org_rebuilt.direct_game_count, 0);
+        let leaf_rebuilt = find_rebuilt(&format!("collection:{}", leaf.id));
+        assert_eq!(leaf_rebuilt.game_count, 1);
+        assert_eq!(leaf_rebuilt.direct_game_count, 1);
     }
 
     #[test]

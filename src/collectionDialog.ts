@@ -10,18 +10,33 @@ export interface NewCollectionValues {
   classification: string | null;
   provider: string | null;
   providerId: string | null;
+  canContainGames: boolean;
+  canContainSubfolders: boolean;
 }
+
+/** Folder types offered at creation, by their explicit capabilities. */
+export const FOLDER_TYPE_CAPABILITIES = {
+  mixed: { canContainGames: true, canContainSubfolders: true },
+  game: { canContainGames: true, canContainSubfolders: false },
+  organizational: { canContainGames: false, canContainSubfolders: true },
+} as const;
+
+export type FolderType = keyof typeof FOLDER_TYPE_CAPABILITIES;
 
 const folderIdOf = (node: LibraryTreeNode): string | undefined =>
   node.filter.collectionIds?.[0] ?? node.filter.collectionId ?? undefined;
 
 /** Every place a folder can be created under: the fixed OTB/Online groups,
- *  their provider destinations, and the user folders nested below them. */
+ *  their provider destinations, and the user folders nested below them —
+ *  but only destinations whose explicit capabilities allow subfolders. A
+ *  games-only folder is never offered as a parent, whatever it contains. */
 const parentNodes = (nodes: LibraryTreeNode[]): LibraryTreeNode[] =>
   nodes.flatMap(node => {
     if (node.nodeType === 'all') return [];
     const children = parentNodes(node.children);
+    if (node.capabilities?.visible === false) return children;
     if (node.nodeType === 'group' || node.nodeType === 'provider' || node.nodeType === 'collection') {
+      if (node.capabilities?.canContainSubfolders !== true) return children;
       return [{ ...node, children }];
     }
     return children;
@@ -48,6 +63,20 @@ export function createCollectionDialog(tree: LibraryTree): Promise<NewCollection
     name.className = 'cm-input';
     name.dataset.field = 'collection-name';
     name.placeholder = 'Folder name';
+
+    const folderType = document.createElement('select');
+    folderType.className = 'cm-input';
+    folderType.dataset.field = 'collection-type';
+    for (const [value, label] of [
+      ['mixed', 'Mixed folder — games and subfolders'],
+      ['game', 'Game folder — games only'],
+      ['organizational', 'Organizational folder — subfolders only'],
+    ] as const) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      folderType.append(option);
+    }
 
     const note = document.createElement('p');
     note.className = 'cm-dialog-note';
@@ -103,7 +132,7 @@ export function createCollectionDialog(tree: LibraryTree): Promise<NewCollection
 
     const locationSection = document.createElement('div');
     locationSection.append(document.createTextNode('Location'), note, parentWrap);
-    panel.append(heading, field('Name', name), locationSection, actions);
+    panel.append(heading, field('Name', name), field('Folder type', folderType), locationSection, actions);
 
     let detach: () => void;
     const done = (value: NewCollectionValues | null): void => {
@@ -122,9 +151,18 @@ export function createCollectionDialog(tree: LibraryTree): Promise<NewCollection
     create.addEventListener('click', () => {
       const trimmed = name.value.trim();
       if (!trimmed) return;
-      const parent = selectedKey
-        ? allParents().find(node => node.key === selectedKey)
-        : undefined;
+      // The parent lookup must walk the whole forest: parents can sit at
+      // any nesting depth, and a shallow find silently loses the chosen
+      // location (the new folder then lands at the top level).
+      const findParent = (nodes: LibraryTreeNode[]): LibraryTreeNode | undefined => {
+        for (const node of nodes) {
+          if (node.key === selectedKey) return node;
+          const nested = findParent(node.children);
+          if (nested) return nested;
+        }
+        return undefined;
+      };
+      const parent = selectedKey ? findParent(allParents()) : undefined;
       const parentId = parent?.nodeType === 'collection' ? folderIdOf(parent) ?? null : null;
       // A group heading (OTB / Online) is a classification container, not a
       // provider destination, so its folder must not be blocked by games that
@@ -132,12 +170,17 @@ export function createCollectionDialog(tree: LibraryTree): Promise<NewCollection
       // provider scope; user folders inherit whatever their parent uses.
       const providerId =
         parent && parent.nodeType !== 'group' ? parent.filter.providerIds?.[0] ?? null : null;
+      const capabilities =
+        FOLDER_TYPE_CAPABILITIES[folderType.value as FolderType] ??
+        FOLDER_TYPE_CAPABILITIES.mixed;
       done({
         name: trimmed,
         parentId,
         classification: parent ? classificationOf(parent) : null,
         provider: parent?.nodeType === 'group' ? null : parent?.filter.provider ?? null,
         providerId,
+        canContainGames: capabilities.canContainGames,
+        canContainSubfolders: capabilities.canContainSubfolders,
       });
     });
     name.focus();

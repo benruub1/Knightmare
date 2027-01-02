@@ -91,11 +91,24 @@ export interface PlayerMergeResult {
   accounts: number;
 }
 
+/**
+ * Explicit folder capabilities. They are independent and never inferred
+ * from whether a folder currently has subfolders: a mixed folder contains
+ * both games and subfolders, a game folder only games, an organizational
+ * folder only subfolders.
+ */
+export interface FolderCapabilities {
+  canContainGames: boolean;
+  canContainSubfolders: boolean;
+  visible: boolean;
+}
+
 export interface Provider {
   id: string;
   name: string;
   classification: 'otb' | 'online';
   isSystem: boolean;
+  capabilities?: FolderCapabilities;
   gameCount: number;
   createdAt: number;
   modifiedAt: number;
@@ -125,6 +138,7 @@ export interface GameCollection {
   classification: string | null;
   provider: string | null;
   providerId: string | null;
+  capabilities?: FolderCapabilities;
   gameCount: number;
   createdAt: number;
   modifiedAt: number;
@@ -303,8 +317,13 @@ export interface LibraryTreeNode {
   nodeType: string;
   parentKey: string | null;
   gameCount: number;
+  /** Games stored directly in this node (collections: excluding descendants). */
+  directGameCount?: number;
   filter: LibraryTreeFilter;
   connected: boolean | null;
+  /** Explicit capabilities; the backend always sends them (optional only
+   *  so older test fixtures stay valid). */
+  capabilities?: FolderCapabilities;
   menu?: LibraryTreeNodeMenu;
   children: LibraryTreeNode[];
 }
@@ -1095,6 +1114,7 @@ export interface LibraryApi {
     parentId?: string | null,
     classification?: string | null,
     providerId?: string | null,
+    capabilities?: { canContainGames?: boolean; canContainSubfolders?: boolean },
   ): Promise<GameCollection>;
   createCollection(
     name: string,
@@ -1110,6 +1130,18 @@ export interface LibraryApi {
   updateCollection(
     id: string,
     patch: { name?: string; description?: string | null },
+  ): Promise<GameCollection>;
+  /** Rename and/or change a folder's type in one operation, moving any
+   *  contents the new type can no longer hold to the chosen destinations. */
+  editCollection(
+    id: string,
+    edit: {
+      name?: string;
+      canContainGames?: boolean;
+      canContainSubfolders?: boolean;
+      gamesDestinationId?: string;
+      subfoldersDestinationId?: string;
+    },
   ): Promise<GameCollection>;
   moveCollection(id: string, folderId?: string | null): Promise<GameCollection>;
   setCollectionParent(id: string, parentId: string | null): Promise<GameCollection>;
@@ -1132,7 +1164,11 @@ export interface LibraryApi {
   listGameSources(): Promise<string[]>;
   /** Imported PGN files with game counts, shown as games-page collections. */
   listGameSourceCounts(): Promise<GameSourceSummary[]>;
-  /** Distinct event names already in the library (save-game suggestions). */
+  /**
+   * Distinct event names already in the library (save-game suggestions).
+   * Events that only occur on games imported from Lichess/Chess.com are
+   * excluded; manual/PGN games filed under Online still contribute.
+   */
   listGameEvents(): Promise<string[]>;
   /** The virtual library hierarchy (sources, providers, accounts, collections). */
   libraryTree(): Promise<LibraryTree>;
@@ -1334,12 +1370,20 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
         offset: offset ?? null,
       }),
 
-    createGameFolder: (name, parentId = null, classification = null, providerId = null) =>
+    createGameFolder: (
+      name,
+      parentId = null,
+      classification = null,
+      providerId = null,
+      capabilities,
+    ) =>
       inv<GameCollection>('db_game_folder_create', {
         name,
         parentId,
         classification,
         providerId,
+        canContainGames: capabilities?.canContainGames ?? null,
+        canContainSubfolders: capabilities?.canContainSubfolders ?? null,
       }),
     createCollection: (
       name,
@@ -1368,6 +1412,17 @@ export function createLibraryApi(inv: Invoke): LibraryApi {
       if (patch.description !== undefined) args.description = patch.description;
       return inv<GameCollection>('db_collection_update', args);
     },
+    editCollection: (id, edit) =>
+      inv<GameCollection>('db_collection_edit', {
+        id,
+        edit: {
+          name: edit.name ?? null,
+          canContainGames: edit.canContainGames ?? null,
+          canContainSubfolders: edit.canContainSubfolders ?? null,
+          gamesDestinationId: edit.gamesDestinationId ?? null,
+          subfoldersDestinationId: edit.subfoldersDestinationId ?? null,
+        },
+      }),
     moveCollection: (id, folderId = null) =>
       inv<GameCollection>('db_collection_move', { id, folderId }),
     setCollectionParent: (id, parentId) =>

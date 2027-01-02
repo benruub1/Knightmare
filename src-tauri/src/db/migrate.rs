@@ -1026,10 +1026,34 @@ CREATE TABLE engine_option_values (
 );
 "#;
 
+/// Explicit folder capabilities for game collections and providers. They
+/// are independent: a folder may contain games, subfolders, both (mixed)
+/// or neither, and none of this is inferred from the current children.
+/// Existing rows default to mixed and visible, preserving today's storage
+/// behavior — in particular the system Lichess/Chess.com providers stay
+/// mixed so imported online games keep landing directly in them while
+/// users can also create subfolders beneath them. Internal provider
+/// storage (account source labels such as `chess.com:<user>`) has no
+/// folder rows and stays out of the logical hierarchy entirely.
+const V28: &str = r#"
+ALTER TABLE game_collections ADD COLUMN can_contain_games INTEGER NOT NULL DEFAULT 1
+  CHECK (can_contain_games IN (0, 1));
+ALTER TABLE game_collections ADD COLUMN can_contain_subfolders INTEGER NOT NULL DEFAULT 1
+  CHECK (can_contain_subfolders IN (0, 1));
+ALTER TABLE game_collections ADD COLUMN visible INTEGER NOT NULL DEFAULT 1
+  CHECK (visible IN (0, 1));
+ALTER TABLE providers ADD COLUMN can_contain_games INTEGER NOT NULL DEFAULT 1
+  CHECK (can_contain_games IN (0, 1));
+ALTER TABLE providers ADD COLUMN can_contain_subfolders INTEGER NOT NULL DEFAULT 1
+  CHECK (can_contain_subfolders IN (0, 1));
+ALTER TABLE providers ADD COLUMN visible INTEGER NOT NULL DEFAULT 1
+  CHECK (visible IN (0, 1));
+"#;
+
 /// Ordered migrations; index + 1 is the schema version they produce.
 pub const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24,
-    V25, V26, V27,
+    V25, V26, V27, V28,
 ];
 
 /// The fixed game-folder hierarchy. OTB and Online are the persistent

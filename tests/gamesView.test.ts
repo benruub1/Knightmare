@@ -12,6 +12,7 @@ import { JSDOM } from 'jsdom';
 import {
   createLibraryApi,
   type FilterFieldDef,
+  type FolderCapabilities,
   type GameQueryRow,
   type GameSourceSummary,
   type Invoke,
@@ -61,14 +62,21 @@ const treeNode = (
   connected: boolean | null = null,
   parentKey: string | null = null,
   menu?: LibraryTreeNode['menu'],
+  capabilities?: FolderCapabilities,
 ): LibraryTreeNode => ({
   key,
   label,
   nodeType,
   parentKey,
   gameCount,
+  directGameCount: gameCount,
   filter,
   connected,
+  capabilities:
+    capabilities ??
+    (nodeType === 'all'
+      ? { canContainGames: false, canContainSubfolders: false, visible: true }
+      : { canContainGames: true, canContainSubfolders: true, visible: true }),
   menu,
   children,
 });
@@ -87,7 +95,7 @@ const libraryTree = (): LibraryTree => ({
         classification: 'otb',
         providerIds: ['otb-club'],
       }, [
-        treeNode('collection:c2', 'Opening prep', 'collection', 1, { collectionIds: ['c2'] }, [], null, null,
+        treeNode('collection:c2', 'Opening prep', 'collection', 1, { collectionIds: ['c2'], classification: 'otb', providerIds: ['otb-club'] }, [], null, null,
           { kind: 'collection', id: 'c2', classification: null, system: false, platform: null }),
       ], null, null, {
         kind: 'provider', id: 'otb-club', classification: 'otb', system: false, platform: null,
@@ -106,7 +114,7 @@ const libraryTree = (): LibraryTree => ({
         classification: 'online',
         providerIds: ['provider-system-lichess'],
       }, [
-        treeNode('collection:c3', 'Lichess studies', 'collection', 1, { collectionIds: ['c3'] }, [], null, null,
+        treeNode('collection:c3', 'Lichess studies', 'collection', 1, { collectionIds: ['c3'], classification: 'online', providerIds: ['provider-system-lichess'] }, [], null, null,
           { kind: 'collection', id: 'c3', classification: null, system: false, platform: null }),
       ], null, null, {
         kind: 'provider', id: 'provider-system-lichess', classification: 'online', system: true, platform: 'lichess',
@@ -119,7 +127,7 @@ const libraryTree = (): LibraryTree => ({
       }),
     ], null, null, {
       kind: 'system-collection', id: 'system-collection-online', classification: 'online', system: true, platform: null,
-    }),
+    }, { canContainGames: false, canContainSubfolders: true, visible: true }),
     treeNode('collection:c1', 'Club games', 'collection', 2, { collectionIds: ['c1'] }, [
       treeNode('collection:c4', 'Attacking games', 'collection', 1, { collectionIds: ['c4'] }, [], null, null,
         { kind: 'collection', id: 'c4', classification: null, system: false, platform: null }),
@@ -333,6 +341,9 @@ class GamesBackend {
         if (this.importError) throw new Error(this.importError);
         return { ...this.importReport };
       }
+      case 'db_collection_edit': {
+        return {};
+      }
       default:
         throw new Error(`unexpected command: ${cmd}`);
     }
@@ -508,12 +519,12 @@ test('gamesView: user collections expose actions through a context menu', async 
   );
   const menu = dom.window.document.querySelector<HTMLElement>('.collection-context-menu')!;
   assert.ok(menu, 'right-click opens a menu');
-  assert.match(menu.textContent ?? '', /Rename.*Delete/s);
+  assert.match(menu.textContent ?? '', /Edit.*Delete/s);
   assert.equal(menu.querySelector('[data-action="context-move-collection"]'), null, 'collection move action removed');
   const actions = [...menu.querySelectorAll<HTMLElement>('.cm-context-menu__item')].map(
     item => item.dataset.action,
   );
-  assert.deepEqual(actions, ['context-rename-collection', 'context-delete-collection']);
+  assert.deepEqual(actions, ['context-edit-collection', 'context-delete-collection']);
   assert.equal(
     dom.window.document.querySelector('[data-action="rename-collection"]'),
     null,
@@ -592,6 +603,21 @@ test('gamesView: refresh keeps a valid selection and falls back for a removed no
   await h.view.refresh();
   assert.deepEqual(lastQuery(h).providerIds, null);
   assert.deepEqual(lastQuery(h).collectionIds, null);
+  h.shell.remove();
+});
+
+test('gamesView: selecting a subfolder alone does not broaden to its provider scope', async () => {
+  const h = harness();
+  await h.view.refresh();
+  treeButton(h, 'collection:c3').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  // The collection's classification/provider scope must not leak into the
+  // query as independent location clauses, or every Lichess/online game
+  // would match alongside the subfolder's own games.
+  assert.deepEqual(lastQuery(h).collectionIds, ['c3']);
+  assert.deepEqual(lastQuery(h).classifications, null);
+  assert.deepEqual(lastQuery(h).providerIds, null);
+  assert.deepEqual(lastQuery(h).providers, null);
   h.shell.remove();
 });
 
@@ -714,7 +740,7 @@ test('gamesView: the plus button opens the New folder dialog directly', async ()
   h.shell.remove();
 });
 
-test('gamesView: system collection rename shows the explanatory note', async () => {
+test('gamesView: system collection edit shows the explanatory note', async () => {
   const h = harness();
   await h.view.refresh();
   treeButton(h, 'online').dispatchEvent(
@@ -723,10 +749,10 @@ test('gamesView: system collection rename shows the explanatory note', async () 
   const menu = dom.window.document.querySelector<HTMLElement>('.collection-context-menu')!;
   assert.deepEqual(
     [...menu.querySelectorAll<HTMLElement>('.cm-context-menu__item')].map(item => item.dataset.action),
-    ['context-rename-system-collection', 'context-delete-system-collection'],
+    ['context-edit-system-collection', 'context-delete-system-collection'],
     'the Online folder keeps Delete visible but disabled',
   );
-  menu.querySelector<HTMLButtonElement>('[data-action="context-rename-system-collection"]')!.click();
+  menu.querySelector<HTMLButtonElement>('[data-action="context-edit-system-collection"]')!.click();
   await tick();
   const prompt = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
   assert.match(
@@ -758,28 +784,28 @@ test('gamesView: provider context menus show only permitted actions in order', a
     );
   };
 
-  assert.deepEqual(actionsFor('provider:system-lichess'), ['context-rename-provider', 'context-move-games-provider', 'context-delete-provider']);
-  assert.deepEqual(actionsFor('provider:system-chesscom'), ['context-rename-provider', 'context-move-games-provider', 'context-delete-provider']);
+  assert.deepEqual(actionsFor('provider:system-lichess'), ['context-edit-provider', 'context-move-games-provider', 'context-delete-provider']);
+  assert.deepEqual(actionsFor('provider:system-chesscom'), ['context-edit-provider', 'context-move-games-provider', 'context-delete-provider']);
   assert.deepEqual(actionsFor('provider:otb-club'), [
-    'context-rename-provider',
+    'context-edit-provider',
     'context-move-games-provider',
     'context-delete-provider',
   ]);
   assert.deepEqual(actionsFor('provider:otb-empty'), [
-    'context-rename-provider',
+    'context-edit-provider',
     'context-delete-provider',
   ]);
   h.shell.remove();
 });
 
-test('gamesView: Lichess rename note explains that sync is unchanged', async () => {
+test('gamesView: Lichess edit note explains that sync is unchanged', async () => {
   const h = harness();
   await h.view.refresh();
   treeButton(h, 'provider:system-lichess').dispatchEvent(
     new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 }),
   );
   dom.window.document
-    .querySelector<HTMLButtonElement>('.provider-context-menu [data-action="context-rename-provider"]')!
+    .querySelector<HTMLButtonElement>('.provider-context-menu [data-action="context-edit-provider"]')!
     .click();
   await tick();
   const prompt = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
@@ -788,6 +814,50 @@ test('gamesView: Lichess rename note explains that sync is unchanged', async () 
     /Games automatically synchronized from Lichess will continue to be stored in this folder, even after renaming it\. Renaming does not affect connected accounts or synchronization\./,
   );
   prompt.querySelector<HTMLButtonElement>('.cm-btn')!.click();
+  h.shell.remove();
+});
+
+test('gamesView: collection Edit renames and retypes in one operation with a games destination', async () => {
+  const h = harness();
+  await h.view.refresh();
+  treeButton(h, 'collection:c1').dispatchEvent(
+    new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 }),
+  );
+  dom.window.document
+    .querySelector<HTMLButtonElement>('.collection-context-menu [data-action="context-edit-collection"]')!
+    .click();
+  await tick();
+  const dialog = [...dom.window.document.querySelectorAll<HTMLElement>('.cm-overlay')].at(-1)!;
+  const nameInput = dialog.querySelector<HTMLInputElement>('[data-field="folder-name"]')!;
+  assert.equal(nameInput.value, 'Club games');
+  const typeSelect = dialog.querySelector<HTMLSelectElement>('[data-field="folder-type"]')!;
+  assert.equal(typeSelect.value, 'mixed');
+  nameInput.value = 'Club archive';
+  typeSelect.value = 'organizational';
+  typeSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+  const gamesWrap = dialog.querySelector<HTMLElement>('[data-field="games-destination"]')!;
+  assert.equal(gamesWrap.hidden, false, 'direct games need a destination when becoming organizational');
+  const save = dialog.querySelector<HTMLButtonElement>('[data-action="save-folder"]')!;
+  save.click();
+  assert.equal(
+    dialog.querySelector<HTMLElement>('[data-field="edit-error"]')!.hidden,
+    false,
+    'saving is blocked until a games destination is selected',
+  );
+  gamesWrap.querySelector<HTMLButtonElement>('[data-destination-key="collection:c4"]')!.click();
+  save.click();
+  await tick();
+  await tick();
+  assert.deepEqual(h.backend.called('db_collection_edit').at(-1), {
+    id: 'c1',
+    edit: {
+      name: 'Club archive',
+      canContainGames: false,
+      canContainSubfolders: true,
+      gamesDestinationId: 'c4',
+      subfoldersDestinationId: null,
+    },
+  });
   h.shell.remove();
 });
 
@@ -1007,6 +1077,26 @@ test('gamesView: columns dialog, header sort arrows and persistence', async () =
 });
 
 
+
+test('gamesView: a saved column config without Folder restores the Folder column', async () => {
+  win.localStorage.setItem(
+    'games.table-columns.v1',
+    JSON.stringify({
+      visible: ['date', 'white', 'black', 'result', 'event', 'eco', 'opening'],
+      hidden: ['moves'],
+      widths: { folder: '0px', date: '90px' },
+    }),
+  );
+  const h = harness();
+  h.backend.games = [row('g1')];
+  await h.view.refresh();
+  // Folder was missing from the saved config entirely: it rejoins the
+  // default layout after Opening instead of staying hidden, and a stored
+  // zero width does not squeeze it away.
+  assert.ok(headersFrom(h).includes('Folder'), `headers: ${headersFrom(h).join(', ')}`);
+  win.localStorage.removeItem('games.table-columns.v1');
+  h.shell.remove();
+});
 
 test('gamesView: funnel filter row applies exact column filters with suggestions', async () => {
   win.localStorage.removeItem('games.table-columns.v1');
@@ -1839,6 +1929,8 @@ test('gamesView: selecting a parent folder in the dialog creates a child', async
     parentId: 'c1',
     classification: null,
     providerId: null,
+    canContainGames: true,
+    canContainSubfolders: true,
   });
   h.shell.remove();
 });
@@ -1861,6 +1953,8 @@ test('gamesView: the OTB group is a classification parent, not a provider destin
     parentId: null,
     classification: 'otb',
     providerId: null,
+    canContainGames: true,
+    canContainSubfolders: true,
   });
   h.shell.remove();
 });
@@ -1879,6 +1973,8 @@ test('gamesView: New folder creates a folder without creating a source', async (
     parentId: null,
     classification: null,
     providerId: null,
+    canContainGames: true,
+    canContainSubfolders: true,
   });
   assert.equal(h.backend.called('db_provider_create').length, 0);
   h.shell.remove();

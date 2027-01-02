@@ -504,6 +504,10 @@ fn dispatch_command(
             #[serde(default)] name: Option<String>,
             #[serde(default)] description: Option<Option<String>>,
         }),
+        "db_collection_edit" => call!(args, db::db_collection_edit, (db.clone(),), {
+            id: String,
+            edit: db::CollectionEditInput,
+        }),
         "db_collection_move" => call!(args, db::db_collection_move, (db.clone(),), {
             id: String,
             #[serde(default)] folder_id: Option<String>,
@@ -559,6 +563,8 @@ fn dispatch_command(
             #[serde(default)] parent_id: Option<String>,
             #[serde(default)] classification: Option<String>,
             #[serde(default)] provider_id: Option<String>,
+            #[serde(default)] can_contain_games: Option<bool>,
+            #[serde(default)] can_contain_subfolders: Option<bool>,
         }),
         "db_game_folder_delete" => call!(args, db::db_game_folder_delete, (db.clone(),), {
             folder_id: String,

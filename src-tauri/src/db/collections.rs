@@ -18,7 +18,8 @@ use super::{escape_like, normalize_name, now_ms, validate_fen_structure, RESULT_
 
 const COLLECTION_COLS: &str =
     "c.id, c.name, c.description, c.folder_id, c.created_at, c.modified_at, c.parent_id,
-     c.classification, c.provider, c.provider_id";
+     c.classification, c.provider, c.provider_id,
+     c.can_contain_games, c.can_contain_subfolders, c.visible";
 const GAME_COLS: &str = "id, collection_id, white_id, black_id, white_name, black_name,
   white_elo, black_elo, result, date, event, site, round, eco, opening, comments, pgn,
   content_hash, imported_at, source,
@@ -41,7 +42,12 @@ fn row_to_collection(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameCollection
         classification: row.get(7)?,
         provider: row.get(8)?,
         provider_id: row.get(9)?,
-        game_count: row.get(10)?,
+        capabilities: super::types::FolderCapabilities {
+            can_contain_games: row.get::<_, i64>(10)? != 0,
+            can_contain_subfolders: row.get::<_, i64>(11)? != 0,
+            visible: row.get::<_, i64>(12)? != 0,
+        },
+        game_count: row.get(13)?,
     })
 }
 
@@ -185,22 +191,29 @@ pub fn folder_direct_game_count(conn: &Connection, id: &str) -> i64 {
     .unwrap_or(0)
 }
 
-/// Visible child folders. Hidden account storage is not modelled as folders.
-pub fn folder_child_count(conn: &Connection, id: &str) -> i64 {
-    conn.query_row(
-        "SELECT COUNT(*) FROM game_collections WHERE parent_id = ?1",
-        params![id],
-        |row| row.get(0),
-    )
-    .unwrap_or(0)
+/// A folder can receive games exactly when its explicit capability says so
+/// (game and mixed folders). Whether it currently has subfolders is
+/// irrelevant: an organizational folder (games capability off) rejects
+/// games, a mixed folder accepts them alongside its subfolders.
+pub fn assert_folder_can_receive_games(conn: &Connection, id: &str) -> Result<(), String> {
+    let collection = get_collection(conn, id)?;
+    if !collection.capabilities.can_contain_games {
+        return Err("this folder cannot contain games".into());
+    }
+    Ok(())
 }
 
-
-/// A folder holding visible subfolders is a container and cannot receive games
-/// directly; a folder must never hold both games and visible subfolders.
-pub fn assert_folder_can_receive_games(conn: &Connection, id: &str) -> Result<(), String> {
-    if folder_child_count(conn, id) > 0 {
-        return Err("this folder contains subfolders and cannot receive games directly".into());
+/// A provider may store games directly (with no folder membership) only
+/// when its explicit capability allows it. Scoped folder destinations are
+/// validated separately; this guards the bare-provider storage interior
+/// paths (manual saves, imports, destination moves) use.
+pub fn assert_provider_can_store_direct_games(
+    conn: &Connection,
+    provider_id: &str,
+) -> Result<(), String> {
+    let provider = providers::get(conn, provider_id)?;
+    if !provider.capabilities.can_contain_games {
+        return Err("this destination cannot contain games".into());
     }
     Ok(())
 }
@@ -237,7 +250,8 @@ fn with_write_scope<T>(
     }
 }
 
-/// Create a collection in a virtual system scope or Custom.
+/// Create a collection in a virtual system scope or Custom, as a mixed,
+/// visible folder.
 pub fn create_collection_scoped(
     conn: &Connection,
     name: &str,
@@ -248,6 +262,37 @@ pub fn create_collection_scoped(
     provider: Option<&str>,
     provider_id: Option<&str>,
 ) -> Result<GameCollection, String> {
+    create_collection_scoped_with_capabilities(
+        conn,
+        name,
+        folder_id,
+        description,
+        parent_id,
+        classification,
+        provider,
+        provider_id,
+        super::types::FolderCapabilities::MIXED,
+    )
+}
+
+/// Create a collection with explicit folder capabilities. Subfolder
+/// creation is governed by the destination's subfolder capability (the
+/// parent collection's, or the provider's when created directly under a
+/// provider), never by whether it already has children. Direct games are
+/// only relocated into the new folder when the destination's games
+/// capability is off (an organizational destination must not hold games);
+/// a mixed destination keeps its direct games alongside the new subfolder.
+pub fn create_collection_scoped_with_capabilities(
+    conn: &Connection,
+    name: &str,
+    folder_id: Option<&str>,
+    description: Option<&str>,
+    parent_id: Option<&str>,
+    classification: Option<&str>,
+    provider: Option<&str>,
+    provider_id: Option<&str>,
+    capabilities: super::types::FolderCapabilities,
+) -> Result<GameCollection, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("collection name cannot be empty".into());
@@ -256,35 +301,53 @@ pub fn create_collection_scoped(
         super::folders::get(conn, folder)?;
     }
     validate_collection_scope(classification, provider)?;
-    let resolved_classification = if let Some(id) = provider_id {
-        let p = providers::get(conn, id)?;
+    let provider_row = match provider_id {
+        Some(id) => Some(providers::get(conn, id)?),
+        None => None,
+    };
+    let resolved_classification = if let Some(p) = &provider_row {
         if let Some(classification) = classification {
             if classification != p.classification {
                 return Err("classification must match the selected provider".into());
             }
         }
-        Some(p.classification)
+        Some(p.classification.clone())
     } else {
         classification.map(str::to_string)
     };
-    if let Some(parent) = parent_id {
-        let parent = get_collection(conn, parent)?;
+    let parent_row = match parent_id {
+        Some(parent) => Some(get_collection(conn, parent)?),
+        None => None,
+    };
+    if let Some(parent) = &parent_row {
         if parent.classification != resolved_classification
             || parent.provider_id.as_deref() != provider_id
         {
             return Err("a child collection must use its parent's location".into());
         }
+        if !parent.capabilities.can_contain_subfolders {
+            return Err("this folder cannot contain subfolders".into());
+        }
+    } else if let Some(p) = &provider_row {
+        if !p.capabilities.can_contain_subfolders {
+            return Err("this folder cannot contain subfolders".into());
+        }
     }
-    // A destination becoming a container moves its directly stored games
-    // into the new subfolder (same transaction/savepoint), so no game is ever
-    // stranded in a folder that can no longer receive games.
+    // Games-capability of the destination the new folder is created under:
+    // the parent collection when nested, otherwise the provider.
+    let destination_can_contain_games = match (&parent_row, &provider_row) {
+        (Some(parent), _) => parent.capabilities.can_contain_games,
+        (None, Some(p)) => p.capabilities.can_contain_games,
+        (None, None) => true,
+    };
     let id = with_write_scope(conn, |conn| {
         let id: String = conn
             .query_row(
                 "INSERT INTO game_collections
                    (name, description, folder_id, parent_id, classification, provider,
-                    provider_id, created_at, modified_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) RETURNING id",
+                    provider_id, can_contain_games, can_contain_subfolders, visible,
+                    created_at, modified_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11) RETURNING id",
                 params![
                     name,
                     description,
@@ -293,42 +356,53 @@ pub fn create_collection_scoped(
                     resolved_classification,
                     provider,
                     provider_id,
+                    capabilities.can_contain_games as i64,
+                    capabilities.can_contain_subfolders as i64,
+                    capabilities.visible as i64,
                     now_ms()
                 ],
                 |row| row.get(0),
             )
             .map_err(|e| e.to_string())?;
         let now = now_ms();
-        if let Some(provider) = provider_id {
-            // Games stored directly in the destination (no folder yet).
-            conn.execute(
-                "INSERT OR IGNORE INTO game_collection_games (game_id, collection_id, added_at)
-                 SELECT g.id, ?1, ?2 FROM games g
-                  WHERE g.provider_id = ?3 AND g.collection_id IS NULL
-                    AND NOT EXISTS (SELECT 1 FROM game_collection_games m
-                                     WHERE m.game_id = g.id)",
-                params![id, now, provider],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        if let Some(parent) = parent_id {
-            // Direct games of the parent move down into the new child.
-            conn.execute(
-                "INSERT OR IGNORE INTO game_collection_games (game_id, collection_id, added_at)
-                 SELECT game_id, ?1, ?2 FROM game_collection_games WHERE collection_id = ?3",
-                params![id, now, parent],
-            )
-            .map_err(|e| e.to_string())?;
-            conn.execute(
-                "DELETE FROM game_collection_games WHERE collection_id = ?1",
-                params![parent],
-            )
-            .map_err(|e| e.to_string())?;
-            conn.execute(
-                "UPDATE games SET collection_id = ?1 WHERE collection_id = ?2",
-                params![id, parent],
-            )
-            .map_err(|e| e.to_string())?;
+        // Healing only ever lands games in a folder that may contain them:
+        // an organizational new folder never receives stranded games.
+        if !destination_can_contain_games && capabilities.can_contain_games {
+            if let Some(provider) = provider_id {
+                // Games stored directly in the destination provider come
+                // down into the new folder; the destination itself may not
+                // hold games.
+                conn.execute(
+                    "INSERT OR IGNORE INTO game_collection_games (game_id, collection_id, added_at)
+                     SELECT g.id, ?1, ?2 FROM games g
+                      WHERE g.provider_id = ?3 AND g.collection_id IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM game_collection_games m
+                                         WHERE m.game_id = g.id)",
+                    params![id, now, provider],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if let Some(parent) = parent_id {
+                // Direct games of an organizational parent move down into
+                // the new child instead of being stranded in a folder that
+                // cannot contain games.
+                conn.execute(
+                    "INSERT OR IGNORE INTO game_collection_games (game_id, collection_id, added_at)
+                     SELECT game_id, ?1, ?2 FROM game_collection_games WHERE collection_id = ?3",
+                    params![id, now, parent],
+                )
+                .map_err(|e| e.to_string())?;
+                conn.execute(
+                    "DELETE FROM game_collection_games WHERE collection_id = ?1",
+                    params![parent],
+                )
+                .map_err(|e| e.to_string())?;
+                conn.execute(
+                    "UPDATE games SET collection_id = ?1 WHERE collection_id = ?2",
+                    params![id, parent],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
         Ok(id)
     })?;
@@ -379,6 +453,9 @@ pub fn set_collection_parent(
         if descendants.iter().any(|descendant| descendant == parent) {
             return Err("a collection cannot be moved into its own descendant".into());
         }
+        if !parent_collection.capabilities.can_contain_subfolders {
+            return Err("this folder cannot contain subfolders".into());
+        }
     }
     conn.execute(
         "UPDATE game_collections SET parent_id = ?1, modified_at = ?2 WHERE id = ?3",
@@ -410,6 +487,157 @@ pub fn update_collection(
         params![collection.name, collection.description, now_ms(), id],
     )
     .map_err(|e| e.to_string())?;
+    get_collection(conn, id)
+}
+
+/// Edit a folder's name and type (capabilities) as one operation, handling
+/// existing contents transactionally:
+///
+/// - Losing the games capability with direct games present requires a
+///   games-capable destination collection; those games move there first.
+/// - Losing the subfolders capability with subfolders present reparents
+///   them to the chosen subfolder-capable destination (preserving each
+///   subtree). With no destination chosen nothing moves: the subfolders
+///   stay exactly where they are. Moving is only ever forced by an actual
+///   conflict the user resolves with a destination.
+/// - Gaining a capability needs no migration: contents stay in place.
+///
+/// All destinations are validated against their explicit capabilities
+/// before anything changes, and every write commits or rolls back together.
+pub fn update_collection_edit(
+    conn: &Connection,
+    id: &str,
+    edit: &super::types::CollectionEditInput,
+) -> Result<GameCollection, String> {
+    let collection = get_collection(conn, id)?;
+    let new_name = match &edit.name {
+        Some(name) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err("collection name cannot be empty".into());
+            }
+            trimmed.to_string()
+        }
+        None => collection.name.clone(),
+    };
+    let can_contain_games =
+        edit.can_contain_games.unwrap_or(collection.capabilities.can_contain_games);
+    let can_contain_subfolders = edit
+        .can_contain_subfolders
+        .unwrap_or(collection.capabilities.can_contain_subfolders);
+    let losing_games = collection.capabilities.can_contain_games && !can_contain_games;
+    let losing_subfolders =
+        collection.capabilities.can_contain_subfolders && !can_contain_subfolders;
+
+    let mut stmt = conn
+        .prepare("SELECT id FROM game_collections WHERE parent_id = ?1 ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let child_ids: Vec<String> = stmt
+        .query_map(params![id], |row| row.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let games_destination: Option<String> =
+        if losing_games && folder_direct_game_count(conn, id) > 0 {
+            let destination_id = edit
+                .games_destination_id
+                .as_deref()
+                .ok_or("choose a destination folder for this folder's games")?;
+            if destination_id == id {
+                return Err("games cannot be moved into the folder being converted".into());
+            }
+            assert_folder_can_receive_games(conn, destination_id)?;
+            Some(destination_id.to_string())
+        } else {
+            None
+        };
+
+    let subfolders_destination: Option<String> =
+        if losing_subfolders && !child_ids.is_empty() {
+            match &edit.subfolders_destination_id {
+                Some(destination_id) => {
+                    if destination_id == id {
+                        return Err("subfolders cannot be moved into their own folder".into());
+                    }
+                    let destination = get_collection(conn, destination_id)?;
+                    if !destination.capabilities.can_contain_subfolders {
+                        return Err("the destination cannot contain subfolders".into());
+                    }
+                    if destination.classification != collection.classification
+                        || destination.provider_id != collection.provider_id
+                    {
+                        return Err("subfolders must stay in their parent's location".into());
+                    }
+                    let subtree = collection_and_descendants(conn, id)?;
+                    if subtree.iter().any(|node| node == destination_id) {
+                        return Err(
+                            "subfolders cannot be moved into one of their own descendants"
+                                .into(),
+                        );
+                    }
+                    Some(destination_id.clone())
+                }
+                // No destination chosen: nothing moves (see fn docs).
+                None => None,
+            }
+        } else {
+            None
+        };
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start folder edit: {e}"))?;
+    if let Some(destination_id) = &games_destination {
+        let now = now_ms();
+        tx.execute(
+            "INSERT OR IGNORE INTO game_collection_games (game_id, collection_id, added_at)
+             SELECT game_id, ?1, ?2 FROM game_collection_games WHERE collection_id = ?3",
+            params![destination_id, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM game_collection_games WHERE collection_id = ?1",
+            params![id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE games SET collection_id = ?1 WHERE collection_id = ?2",
+            params![destination_id, id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if losing_subfolders && !child_ids.is_empty() {
+        match &subfolders_destination {
+            Some(destination_id) => {
+                for child_id in &child_ids {
+                    tx.execute(
+                        "UPDATE game_collections SET parent_id = ?1, modified_at = ?2 WHERE id = ?3",
+                        params![destination_id, now_ms(), child_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            // No destination chosen: subfolders stay in place; only the
+            // capability flips. Nothing is moved without being necessary
+            // and chosen.
+            None => {}
+        }
+    }
+    tx.execute(
+        "UPDATE game_collections SET name = ?1, can_contain_games = ?2,
+           can_contain_subfolders = ?3, modified_at = ?4 WHERE id = ?5",
+        params![
+            new_name,
+            can_contain_games as i64,
+            can_contain_subfolders as i64,
+            now_ms(),
+            id
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit()
+        .map_err(|e| format!("cannot commit folder edit: {e}"))?;
     get_collection(conn, id)
 }
 
@@ -1204,11 +1432,22 @@ pub fn list_sources(conn: &Connection) -> Result<Vec<String>, String> {
 
 /// Distinct non-empty event names, most-used first. Feeds the event
 /// suggestions of the save-game dialog.
+///
+/// Games imported from Lichess or Chess.com never contribute: their events
+/// (online-game labels) would otherwise swamp the suggestions for a game
+/// being saved by hand. Provenance decides, not the current folder — an
+/// imported online game stays excluded wherever it is filed, while a
+/// manual or PGN game merely stored under the Online hierarchy counts.
 pub fn list_events(conn: &Connection) -> Result<Vec<String>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT event FROM games
               WHERE event IS NOT NULL AND TRIM(event) <> ''
+                AND (source_platform IS NULL
+                     OR source_platform NOT IN ('lichess', 'chesscom'))
+                AND NOT EXISTS (SELECT 1 FROM game_sources gs
+                                 WHERE gs.game_id = games.id
+                                   AND gs.source_kind = 'online')
               GROUP BY event
               ORDER BY COUNT(*) DESC, event COLLATE NOCASE, event",
         )
@@ -2117,6 +2356,9 @@ pub fn create_game_with_options(
     options: &GameWriteOptions,
 ) -> Result<Game, String> {
     let (provider_id, classification) = options.resolve(conn)?;
+    if options.collection_ids.is_empty() {
+        assert_provider_can_store_direct_games(conn, &provider_id)?;
+    }
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("cannot start game create: {e}"))?;
@@ -2279,6 +2521,15 @@ pub(crate) fn update_game_in_tx(
         collection_ids: input.collection_ids.clone().unwrap_or_default(),
     };
     let (provider_id, classification) = write.resolve(conn)?;
+    // Bare-provider storage (no folder memberships in the result) requires
+    // the provider's games capability; scoped saves are checked per folder.
+    let stores_directly = match &input.collection_ids {
+        Some(ids) => ids.is_empty(),
+        None => game.collection_ids.is_empty(),
+    };
+    if stores_directly {
+        assert_provider_can_store_direct_games(conn, &provider_id)?;
+    }
     let provider = if classification == "online" {
         write.provider.clone()
     } else {
@@ -2450,6 +2701,9 @@ pub fn set_games_destination(
     collection_ids: &[String],
 ) -> Result<i64, String> {
     let provider = providers::get(conn, provider_id)?;
+    if collection_ids.is_empty() {
+        assert_provider_can_store_direct_games(conn, provider_id)?;
+    }
     for id in collection_ids {
         get_collection(conn, id)?;
         assert_folder_can_receive_games(conn, id)?;
@@ -2686,7 +2940,9 @@ pub fn import_games_with_options(
 ) -> Result<ImportReport, String> {
     let (provider_id, classification) = write.resolve(conn)?;
     if let Some(collection) = collection_id {
-        get_collection(conn, collection)?;
+        assert_folder_can_receive_games(conn, collection)?;
+    } else if write.collection_ids.is_empty() {
+        assert_provider_can_store_direct_games(conn, &provider_id)?;
     }
     let mut tx = conn
         .unchecked_transaction()
@@ -4081,12 +4337,49 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_with_children_cannot_receive_games_directly() {
+    fn game_storage_follows_the_games_capability_not_the_children() {
         let conn = open_test_db();
+        // A mixed parent (the default) accepts direct games even though it
+        // has a child folder: capabilities are explicit, never inferred
+        // from the current children.
         let parent = create_collection_with_parent(&conn, "Tal's games", None, None, None).unwrap();
         let child =
             create_collection_with_parent(&conn, "Attacking games", None, None, Some(&parent.id))
                 .unwrap();
+        let direct = create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(providers::PROVIDER_OTB.into()),
+                classification: Some("otb".into()),
+                provider: None,
+                collection_ids: vec![parent.id.clone()],
+            },
+        )
+        .unwrap()
+        .id;
+        assert_eq!(
+            get_game(&conn, &direct).unwrap().collection_ids,
+            vec![parent.id.clone()]
+        );
+
+        // An organizational folder rejects games by capability.
+        let org = create_collection_scoped_with_capabilities(
+            &conn,
+            "Organizational",
+            None,
+            None,
+            None,
+            Some("otb"),
+            None,
+            None,
+            crate::db::types::FolderCapabilities {
+                can_contain_games: false,
+                can_contain_subfolders: true,
+                visible: true,
+            },
+        )
+        .unwrap();
         assert!(
             create_game_with_options(
                 &conn,
@@ -4095,12 +4388,13 @@ mod tests {
                     provider_id: Some(providers::PROVIDER_OTB.into()),
                     classification: Some("otb".into()),
                     provider: None,
-                    collection_ids: vec![parent.id.clone()],
+                    collection_ids: vec![org.id.clone()],
                 },
             )
             .is_err(),
-            "a container cannot receive games directly"
+            "an organizational folder cannot receive games"
         );
+
         let mut child_pgn = input(GAME);
         child_pgn.pgn = GAME.replace("e4 e5", "d4 d5");
         let nested = create_game_with_options(
@@ -4125,10 +4419,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            found.total, 1,
-            "the parent filter includes descendant games"
+            found.total, 2,
+            "the parent filter includes its direct and descendant games"
         );
         let ids: Vec<&str> = found.items.iter().map(|row| row.id.as_str()).collect();
+        assert!(ids.contains(&direct.as_str()));
         assert!(ids.contains(&nested.as_str()));
         assert_eq!(
             get_game(&conn, &nested).unwrap().collection_ids,
@@ -4137,10 +4432,229 @@ mod tests {
     }
 
     #[test]
-    fn creating_a_subfolder_moves_the_destination_games_down() {
+    fn editing_a_folder_renames_and_retypes_with_validated_content_migrations() {
+        use crate::db::types::CollectionEditInput;
         let conn = open_test_db();
+        let memberships = |game_id: &str| -> Vec<String> {
+            conn.prepare("SELECT collection_id FROM game_collection_games WHERE game_id = ?1")
+                .unwrap()
+                .query_map(params![game_id], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let folder = create_collection_with_parent(&conn, "Folder", None, None, None).unwrap();
+        let child = create_collection_with_parent(&conn, "Child", None, None, Some(&folder.id)).unwrap();
+        let grandchild =
+            create_collection_with_parent(&conn, "Grandchild", None, None, Some(&child.id)).unwrap();
+        let dest = create_collection_with_parent(&conn, "Destination", None, None, None).unwrap();
+        let org_dest = create_collection_scoped_with_capabilities(
+            &conn,
+            "Org destination",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            crate::db::types::FolderCapabilities {
+                can_contain_games: false,
+                can_contain_subfolders: true,
+                visible: true,
+            },
+        )
+        .unwrap();
+        let direct = create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(providers::PROVIDER_OTB.into()),
+                collection_ids: vec![folder.id.clone()],
+                ..GameWriteOptions::default()
+            },
+        )
+        .unwrap();
+        let in_child = create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(providers::PROVIDER_OTB.into()),
+                collection_ids: vec![grandchild.id.clone()],
+                ..GameWriteOptions::default()
+            },
+        )
+        .unwrap();
+
+        // Rename only: capabilities and contents untouched.
+        let renamed = update_collection_edit(
+            &conn,
+            &folder.id,
+            &CollectionEditInput { name: Some("Renamed".into()), ..CollectionEditInput::default() },
+        )
+        .unwrap();
+        assert_eq!(renamed.name, "Renamed");
+        assert!(renamed.capabilities.can_contain_games);
+        assert_eq!(memberships(&direct.id), vec![folder.id.clone()]);
+
+        // Mixed -> Organizational with direct games: destination required
+        // and must be games-capable and not the folder itself.
+        let org_edit = |games_destination_id: Option<&str>| CollectionEditInput {
+            can_contain_games: Some(false),
+            games_destination_id: games_destination_id.map(str::to_string),
+            ..CollectionEditInput::default()
+        };
+        assert!(update_collection_edit(&conn, &folder.id, &org_edit(None)).is_err());
+        assert!(update_collection_edit(&conn, &folder.id, &org_edit(Some(&org_dest.id))).is_err());
+        assert!(update_collection_edit(&conn, &folder.id, &org_edit(Some(&folder.id))).is_err());
+        assert_eq!(memberships(&direct.id), vec![folder.id.clone()], "failed edits move nothing");
+        let converted = update_collection_edit(&conn, &folder.id, &org_edit(Some(&dest.id))).unwrap();
+        assert!(!converted.capabilities.can_contain_games);
+        assert!(converted.capabilities.can_contain_subfolders);
+        assert_eq!(memberships(&direct.id), vec![dest.id.clone()]);
+        assert_eq!(memberships(&in_child.id), vec![grandchild.id.clone()], "subtree games untouched");
+
+        // Organizational -> Mixed: no migration, subfolders remain.
+        let back = update_collection_edit(
+            &conn,
+            &folder.id,
+            &CollectionEditInput {
+                can_contain_games: Some(true),
+                ..CollectionEditInput::default()
+            },
+        )
+        .unwrap();
+        assert!(back.capabilities.can_contain_games);
+        assert_eq!(get_collection(&conn, &child.id).unwrap().parent_id, Some(folder.id.clone()));
+
+        // Mixed -> Game with subfolders: destination validation.
+        let game_edit = |subfolders_destination_id: Option<&str>| CollectionEditInput {
+            can_contain_subfolders: Some(false),
+            subfolders_destination_id: subfolders_destination_id.map(str::to_string),
+            ..CollectionEditInput::default()
+        };
+        // Into its own subtree is rejected.
+        assert!(update_collection_edit(&conn, &folder.id, &game_edit(Some(&grandchild.id))).is_err());
+        // Into a games-only folder is rejected.
+        let game_only = create_collection_scoped_with_capabilities(
+            &conn,
+            "Games only",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            crate::db::types::FolderCapabilities {
+                can_contain_games: true,
+                can_contain_subfolders: false,
+                visible: true,
+            },
+        )
+        .unwrap();
+        assert!(update_collection_edit(&conn, &folder.id, &game_edit(Some(&game_only.id))).is_err());
+        assert_eq!(get_collection(&conn, &child.id).unwrap().parent_id, Some(folder.id.clone()));
+        // Valid destination: children (with their whole subtree) move there.
+        let converted_game = update_collection_edit(&conn, &folder.id, &game_edit(Some(&dest.id))).unwrap();
+        assert!(!converted_game.capabilities.can_contain_subfolders);
+        assert_eq!(get_collection(&conn, &child.id).unwrap().parent_id, Some(dest.id.clone()));
+        assert_eq!(get_collection(&conn, &grandchild.id).unwrap().parent_id, Some(child.id.clone()));
+        assert_eq!(memberships(&in_child.id), vec![grandchild.id.clone()]);
+
+        // No destination chosen: nothing moves. The folder stays under its
+        // parent and its subfolders stay in place; only the capability flips.
+        let outer = create_collection_with_parent(&conn, "Outer", None, None, None).unwrap();
+        let inner = create_collection_with_parent(&conn, "Inner", None, None, Some(&outer.id)).unwrap();
+        let inner_child =
+            create_collection_with_parent(&conn, "Inner child", None, None, Some(&inner.id)).unwrap();
+        let stayed = update_collection_edit(&conn, &inner.id, &game_edit(None)).unwrap();
+        assert!(!stayed.capabilities.can_contain_subfolders);
+        assert_eq!(
+            stayed.parent_id,
+            Some(outer.id.clone()),
+            "no destination chosen: the folder is not moved anywhere"
+        );
+        assert_eq!(
+            get_collection(&conn, &inner_child.id).unwrap().parent_id,
+            Some(inner.id.clone()),
+            "subfolders and their hierarchy are preserved in place"
+        );
+
+        // Moving a folder into a games-only folder is rejected by capability.
+        assert!(set_collection_parent(&conn, &outer.id, Some(&game_only.id)).is_err());
+        assert!(set_collection_parent(&conn, &outer.id, Some(&outer.id)).is_err());
+    }
+
+    #[test]
+    fn direct_provider_storage_requires_the_games_capability() {
+        let conn = open_test_db();
+        let provider = providers::create(&conn, "No direct games", "otb").unwrap();
+        conn.execute(
+            "UPDATE providers SET can_contain_games = 0 WHERE id = ?1",
+            params![provider.id],
+        )
+        .unwrap();
+        // Bare provider (direct) save is rejected...
+        assert!(create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(provider.id.clone()),
+                ..GameWriteOptions::default()
+            },
+        )
+        .is_err());
+        // ...but saving into a games-capable folder scoped to it works.
+        let folder = create_collection_scoped(
+            &conn,
+            "Scoped folder",
+            None,
+            None,
+            None,
+            Some("otb"),
+            None,
+            Some(&provider.id),
+        )
+        .unwrap();
+        let scoped = create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(provider.id.clone()),
+                collection_ids: vec![folder.id.clone()],
+                ..GameWriteOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(scoped.collection_ids, vec![folder.id.clone()]);
+        // Moving existing games to the bare provider is rejected too.
+        assert!(set_games_destination(&conn, &[scoped.id.clone()], &provider.id, &[]).is_err());
+    }
+
+    #[test]
+    fn creating_a_subfolder_keeps_mixed_destination_games_and_heals_organizational_ones() {
+        let conn = open_test_db();
+        let memberships = |game_id: &str| -> Vec<String> {
+            conn.prepare("SELECT collection_id FROM game_collection_games WHERE game_id = ?1")
+                .unwrap()
+                .query_map(params![game_id], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+
+        // Mixed provider destination: direct games stay in the provider
+        // when a subfolder is created beneath it.
         let destination = providers::create(&conn, "Club matches", "otb").unwrap();
-        let parent = create_collection_scoped(
+        let game = create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(destination.id.clone()),
+                ..GameWriteOptions::default()
+            },
+        )
+        .unwrap();
+        let folder = create_collection_scoped(
             &conn,
             "Club matches",
             None,
@@ -4151,59 +4665,132 @@ mod tests {
             Some(&destination.id),
         )
         .unwrap();
-        let game = create_game_with_options(
+        assert_eq!(
+            memberships(&game.id),
+            Vec::<String>::new(),
+            "a mixed provider keeps its direct games alongside subfolders"
+        );
+
+        // Mixed folder parent: direct games stay in the parent.
+        let in_folder = create_game_with_options(
             &conn,
             &input(GAME),
             &GameWriteOptions {
                 provider_id: Some(destination.id.clone()),
+                collection_ids: vec![folder.id.clone()],
                 ..GameWriteOptions::default()
             },
         )
         .unwrap();
-
-        // Creating a child under the destination relocates its direct
-        // games instead of failing.
-        let child = create_collection_scoped(
+        let _subfolder = create_collection_scoped(
             &conn,
             "Subfolder",
             None,
             None,
-            None,
+            Some(&folder.id),
             Some("otb"),
             None,
             Some(&destination.id),
         )
         .unwrap();
-        let memberships: Vec<String> = conn
-            .prepare("SELECT collection_id FROM game_collection_games WHERE game_id = ?1")
-            .unwrap()
-            .query_map(params![game.id], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(memberships, vec![child.id.clone()]);
+        assert_eq!(memberships(&in_folder.id), vec![folder.id.clone()]);
 
-        // A second level moves the first child's direct games further down.
-        let grandchild = create_collection_scoped(
+        // Organizational provider destination (games capability off):
+        // direct games heal down into the first folder created beneath it.
+        // (The game predates the capability flip, as legacy rows would.)
+        let org_destination = providers::create(&conn, "Archive provider", "otb").unwrap();
+        let stranded = create_game_with_options(
             &conn,
-            "Nested",
-            None,
-            None,
-            Some(&child.id),
-            Some("otb"),
-            None,
-            Some(&destination.id),
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(org_destination.id.clone()),
+                ..GameWriteOptions::default()
+            },
         )
         .unwrap();
-        let memberships: Vec<String> = conn
-            .prepare("SELECT collection_id FROM game_collection_games WHERE game_id = ?1")
-            .unwrap()
-            .query_map(params![game.id], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(memberships, vec![grandchild.id.clone()]);
-        assert_eq!(get_collection(&conn, &parent.id).unwrap().game_count, 0);
+        conn.execute(
+            "UPDATE providers SET can_contain_games = 0 WHERE id = ?1",
+            params![org_destination.id],
+        )
+        .unwrap();
+        let org_folder = create_collection_scoped(
+            &conn,
+            "Archive",
+            None,
+            None,
+            None,
+            Some("otb"),
+            None,
+            Some(&org_destination.id),
+        )
+        .unwrap();
+        assert_eq!(memberships(&stranded.id), vec![org_folder.id.clone()]);
+
+        // Organizational collection parent: a legacy direct membership
+        // heals down into the new subfolder (same transaction/savepoint).
+        let org = create_collection_scoped_with_capabilities(
+            &conn,
+            "Organizational",
+            None,
+            None,
+            None,
+            Some("otb"),
+            None,
+            Some(&org_destination.id),
+            crate::db::types::FolderCapabilities {
+                can_contain_games: false,
+                can_contain_subfolders: true,
+                visible: true,
+            },
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE game_collection_games SET collection_id = ?1 WHERE game_id = ?2",
+            params![org.id, stranded.id],
+        )
+        .unwrap();
+        let org_child = create_collection_scoped(
+            &conn,
+            "Organizational child",
+            None,
+            None,
+            Some(&org.id),
+            Some("otb"),
+            None,
+            Some(&org_destination.id),
+        )
+        .unwrap();
+        assert_eq!(memberships(&stranded.id), vec![org_child.id.clone()]);
+
+        // A games-only folder cannot contain subfolders, by capability.
+        let game_only = create_collection_scoped_with_capabilities(
+            &conn,
+            "Games only",
+            None,
+            None,
+            None,
+            Some("otb"),
+            None,
+            Some(&org_destination.id),
+            crate::db::types::FolderCapabilities {
+                can_contain_games: true,
+                can_contain_subfolders: false,
+                visible: true,
+            },
+        )
+        .unwrap();
+        let rejected = create_collection_scoped(
+            &conn,
+            "Too deep",
+            None,
+            None,
+            Some(&game_only.id),
+            Some("otb"),
+            None,
+            Some(&org_destination.id),
+        )
+        .expect_err("a games-only folder must reject subfolders");
+        assert!(rejected.contains("subfolders"), "{rejected}");
     }
 
     #[test]
@@ -4513,6 +5100,71 @@ mod tests {
     }
 
     #[test]
+    fn query_rows_carry_the_folder_directory_path() {
+        let conn = open_test_db();
+        let parent = create_collection_scoped(
+            &conn, "Club", None, None, None, Some("otb"), None, None,
+        )
+        .unwrap();
+        let child = create_collection_scoped(
+            &conn, "Team", None, None, Some(&parent.id), Some("otb"), None, None,
+        )
+        .unwrap();
+        let online_folder = create_collection_scoped(
+            &conn,
+            "Blitz prep",
+            None,
+            None,
+            None,
+            Some("online"),
+            None,
+            Some(providers::PROVIDER_LICHESS),
+        )
+        .unwrap();
+        let in_child = create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(providers::PROVIDER_OTB.into()),
+                collection_ids: vec![child.id.clone()],
+                ..GameWriteOptions::default()
+            },
+        )
+        .unwrap();
+        let bare_otb = create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(providers::PROVIDER_OTB.into()),
+                ..GameWriteOptions::default()
+            },
+        )
+        .unwrap();
+        let online = create_game_with_options(
+            &conn,
+            &input(GAME),
+            &GameWriteOptions {
+                provider_id: Some(providers::PROVIDER_LICHESS.into()),
+                collection_ids: vec![online_folder.id.clone()],
+                ..GameWriteOptions::default()
+            },
+        )
+        .unwrap();
+
+        let rows = query(&conn, &GameQueryInput::default()).unwrap().items;
+        let path_of = |id: &str| {
+            rows.iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("missing row {id}"))
+                .folder_path
+                .clone()
+        };
+        assert_eq!(path_of(&in_child.id).as_deref(), Some("OTB/Club/Team"));
+        assert_eq!(path_of(&bare_otb.id).as_deref(), Some("OTB"));
+        assert_eq!(path_of(&online.id).as_deref(), Some("Online/Lichess/Blitz prep"));
+    }
+
+    #[test]
     fn event_names_are_distinct_and_ordered_by_use() {
         let conn = open_test_db();
         let with_event = |name: &str| {
@@ -4528,6 +5180,96 @@ mod tests {
             list_events(&conn).unwrap(),
             vec!["Wijk aan Zee".to_string(), "Berlin".to_string()],
             "blank events are skipped and the most used comes first"
+        );
+    }
+
+    #[test]
+    fn event_suggestions_exclude_games_imported_from_online_platforms() {
+        let conn = open_test_db();
+        let make_game = |event: &str, provider_id: &str| -> String {
+            let mut game_input = input(GAME);
+            game_input.event = Some(event.into());
+            create_game_with_options(
+                &conn,
+                &game_input,
+                &GameWriteOptions {
+                    provider_id: Some(provider_id.into()),
+                    ..GameWriteOptions::default()
+                },
+            )
+            .unwrap()
+            .id
+        };
+
+        // Manual games, one of them filed under an online provider.
+        make_game("Club night", providers::PROVIDER_OTB);
+        make_game("Manual online", providers::PROVIDER_LICHESS);
+        make_game("Shared", providers::PROVIDER_OTB);
+
+        // Lichess-imported games: online provenance row plus platform stamp.
+        for suffix in ["a", "b"] {
+            let id = make_game(if suffix == "a" { "Live Chess" } else { "Shared" }, providers::PROVIDER_LICHESS);
+            conn.execute(
+                "UPDATE games SET source_platform = 'lichess', classification = 'online' WHERE id = ?1",
+                params![id],
+            )
+            .unwrap();
+            game_sources::insert(
+                &conn,
+                &game_sources::GameSourceInput {
+                    game_id: id.clone(),
+                    source_kind: game_sources::SOURCE_ONLINE.into(),
+                    provider: Some(game_sources::PROVIDER_LICHESS.into()),
+                    provider_game_id: Some(format!("lichess-{suffix}")),
+                    account_id: None,
+                    account_provider_id: None,
+                    account_username: Some("alice".into()),
+                    source_label: Some("lichess:alice".into()),
+                },
+            )
+            .unwrap();
+        }
+
+        // Chess.com-imported legacy game: platform stamp only, no source row.
+        let chesscom = make_game("Online Chess", providers::PROVIDER_CHESSCOM);
+        conn.execute(
+            "UPDATE games SET source_platform = 'chesscom', classification = 'online' WHERE id = ?1",
+            params![chesscom],
+        )
+        .unwrap();
+
+        // An imported online game filed under OTB stays excluded: provenance
+        // decides, not the folder it currently lives in.
+        let moved = make_game("Live Chess", providers::PROVIDER_LICHESS);
+        conn.execute(
+            "UPDATE games SET source_platform = 'lichess', classification = 'otb', provider_id = 'provider-system-otb' WHERE id = ?1",
+            params![moved],
+        )
+        .unwrap();
+        game_sources::insert(
+            &conn,
+            &game_sources::GameSourceInput {
+                game_id: moved,
+                source_kind: game_sources::SOURCE_ONLINE.into(),
+                provider: Some(game_sources::PROVIDER_LICHESS.into()),
+                provider_game_id: Some("lichess-moved".into()),
+                account_id: None,
+                account_provider_id: None,
+                account_username: Some("alice".into()),
+                source_label: Some("lichess:alice".into()),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            list_events(&conn).unwrap(),
+            vec![
+                "Club night".to_string(),
+                "Manual online".to_string(),
+                "Shared".to_string()
+            ],
+            "only manual/PGN games contribute events; imported online games \
+             never do, wherever they are filed"
         );
     }
 

@@ -47,6 +47,27 @@ pub struct Player {
     pub modified_at: i64,
 }
 
+/// Explicit folder capabilities, stored per folder/provider and never
+/// inferred from whether the folder currently has subfolders: a folder may
+/// contain games, subfolders, both (mixed) or neither (organizational
+/// folders are subfolders-only, game folders are games-only).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderCapabilities {
+    pub can_contain_games: bool,
+    pub can_contain_subfolders: bool,
+    pub visible: bool,
+}
+
+impl FolderCapabilities {
+    /// A mixed, visible folder: the default for user folders and providers.
+    pub const MIXED: Self = FolderCapabilities {
+        can_contain_games: true,
+        can_contain_subfolders: true,
+        visible: true,
+    };
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Provider {
@@ -54,6 +75,7 @@ pub struct Provider {
     pub name: String,
     pub classification: String,
     pub is_system: bool,
+    pub capabilities: FolderCapabilities,
     pub game_count: i64,
     pub created_at: i64,
     pub modified_at: i64,
@@ -73,6 +95,7 @@ pub struct GameCollection {
     pub provider: Option<String>,
     /// First-class provider scope for system/user provider collections.
     pub provider_id: Option<String>,
+    pub capabilities: FolderCapabilities,
     pub game_count: i64,
     pub created_at: i64,
     pub modified_at: i64,
@@ -1038,16 +1061,40 @@ pub struct LibraryTreeNode {
     pub label: String,
     pub node_type: String,
     pub parent_key: Option<String>,
-    /// Distinct games in this node; games shared by several sources count
-    /// once per node.
+    /// Distinct games in this node's whole subtree; games shared by
+    /// several sources count once per node.
     pub game_count: i64,
+    /// Games stored directly in this node (for collections: not counting
+    /// descendant folders). Folder type conversion needs this to tell
+    /// whether the folder itself holds games.
+    pub direct_game_count: i64,
     pub filter: LibraryTreeFilter,
     /// `Some(true/false)` only for account nodes; retained games keep a
     /// disconnected node visible after account removal.
     pub connected: Option<bool>,
+    /// Explicit capabilities of this logical folder. The UI must consult
+    /// these instead of inferring game storage from child folders.
+    pub capabilities: FolderCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<LibraryTreeNodeMenu>,
     pub children: Vec<LibraryTreeNode>,
+}
+
+/// One folder edit: rename and/or capability (type) change, applied as a
+/// single operation. Destinations carry the contents that a capability
+/// change would otherwise strand: `games_destination_id` is the collection
+/// receiving this folder's direct games when games become disallowed;
+/// `subfolders_destination_id` is the collection receiving this folder's
+/// subfolders when subfolders become disallowed (omitted means nothing
+/// moves: subfolders stay in place, contents untouched).
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionEditInput {
+    pub name: Option<String>,
+    pub can_contain_games: Option<bool>,
+    pub can_contain_subfolders: Option<bool>,
+    pub games_destination_id: Option<String>,
+    pub subfolders_destination_id: Option<String>,
 }
 
 /// The top-level library hierarchy.

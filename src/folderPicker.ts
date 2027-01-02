@@ -48,19 +48,24 @@ function providerFor(
   return null;
 }
 
-/** First destination the picker would let the user choose: a node with a
- *  resolvable provider that is not a container, in tree order. */
+/** Explicit capability check: a folder is a destination exactly when its
+ *  stored capabilities say it can contain games. This is never inferred
+ *  from whether the folder has subfolders — mixed folders (both games and
+ *  subfolders, including the online provider folders) stay selectable. */
+const canContainGames = (node: LibraryTreeNode): boolean =>
+  node.capabilities?.canContainGames === true;
+
+/** First destination the picker would let the user choose: a games-capable
+ *  node with a resolvable provider, in tree order. */
 export function defaultFolderSelection(tree: LibraryTree): FolderSelection | null {
   const firstSelectable = (nodes: LibraryTreeNode[]): FolderSelection | null => {
     for (const node of nodes) {
       if (node.nodeType === 'all') continue;
-      // Mirror what renderNodes actually offers: groups only when they are
-      // themselves a destination, providers/collections when not containers.
       const offered =
         node.nodeType === 'group'
           ? providerIdOf(node) !== null
           : node.nodeType === 'provider' || node.nodeType === 'collection';
-      if (offered && !isContainerNode(node)) {
+      if (offered && canContainGames(node)) {
         const selection = selectionForNode(node, tree);
         if (selection) return selection;
       }
@@ -82,10 +87,25 @@ const selectionForNode = (
   return { providerId, collectionIds: collectionId ? [collectionId] : [] };
 };
 
-/** A node with visible subfolders is a container: it organizes its children
- *  and cannot receive games itself. */
-const isContainerNode = (node: LibraryTreeNode): boolean =>
-  node.children.some(child => child.nodeType === 'collection');
+/** A folder without the games capability (organizational folders and the
+ *  Online heading) is shown as a plain heading: present in the hierarchy,
+ *  but never a selectable option. */
+function renderHeading(
+  container: HTMLElement,
+  node: LibraryTreeNode,
+  depth: number,
+): void {
+  const heading = document.createElement('div');
+  heading.className = 'hierarchy-picker__heading';
+  heading.dataset.nodeKey = node.key;
+  heading.dataset.kind = node.nodeType;
+  heading.style.paddingLeft = `${depth * 0.85}rem`;
+  const count = document.createElement('span');
+  count.className = 'hierarchy-picker__count';
+  count.textContent = ` (${node.gameCount})`;
+  heading.append(document.createTextNode(node.label), count);
+  container.append(heading);
+}
 
 const matchesSelection = (node: LibraryTreeNode, value: FolderSelection | null): boolean => {
   if (!value) return false;
@@ -108,25 +128,31 @@ function renderNodes(
   depth: number,
 ): void {
   for (const node of nodes) {
+    // Hidden internal storage never appears as a destination row.
+    if (node.capabilities?.visible === false) {
+      renderNodes(container, node.children, state, depth);
+      continue;
+    }
     if (node.nodeType === 'all' || node.nodeType === 'group') {
       if (node.nodeType === 'group') {
-        // The OTB group is itself the default OTB destination; the Online
-        // group is only a heading above its providers. A group with visible
-        // subfolders is a container, like any other folder.
-        if (providerIdOf(node)) {
-          renderOption(container, node, state, depth, isContainerNode(node));
+        // The OTB group is itself a destination when its capabilities say
+        // so; the Online group is only a heading above its providers.
+        // Whether a group has subfolders plays no role in either case.
+        if (providerIdOf(node) && canContainGames(node)) {
+          renderOption(container, node, state, depth);
         } else {
-          const heading = document.createElement('div');
-          heading.className = 'hierarchy-picker__heading';
-          heading.textContent = node.label;
-          container.append(heading);
+          renderHeading(container, node, depth);
         }
       }
       renderNodes(container, node.children, state, depth + 1);
       continue;
     }
     if (node.nodeType === 'provider' || node.nodeType === 'collection') {
-      renderOption(container, node, state, depth, isContainerNode(node));
+      if (canContainGames(node)) {
+        renderOption(container, node, state, depth);
+      } else {
+        renderHeading(container, node, depth);
+      }
       renderNodes(container, node.children, state, depth + 1);
     }
   }
@@ -137,7 +163,6 @@ function renderOption(
   node: LibraryTreeNode,
   state: RenderState,
   depth: number,
-  disabled: boolean,
 ): void {
   const selection = selectionForNode(node, state.tree);
   const button = document.createElement('button');
@@ -146,8 +171,7 @@ function renderOption(
   button.dataset.nodeKey = node.key;
   button.dataset.kind = node.nodeType;
   button.style.paddingLeft = `${depth * 0.85}rem`;
-  button.disabled = disabled || !selection;
-  if (disabled) button.title = 'This folder contains subfolders';
+  button.disabled = !selection;
   const active = matchesSelection(node, state.selected);
   button.dataset.state = active ? 'full' : 'empty';
   button.setAttribute('aria-pressed', String(active));
@@ -160,7 +184,7 @@ function renderOption(
   count.textContent = String(node.gameCount);
   button.append(bullet, document.createTextNode(node.label), count);
   button.addEventListener('click', () => {
-    if (!selection || disabled) return;
+    if (!selection) return;
     state.selected = selection;
     for (const other of container.querySelectorAll<HTMLElement>('.hierarchy-picker__option')) {
       const next = other.dataset.nodeKey === node.key ? 'full' : 'empty';
@@ -174,6 +198,42 @@ function renderOption(
   container.append(button);
 }
 
+const findNode = (nodes: LibraryTreeNode[], predicate: (node: LibraryTreeNode) => boolean): LibraryTreeNode | null => {
+  for (const node of nodes) {
+    if (predicate(node)) return node;
+    const nested = findNode(node.children, predicate);
+    if (nested) return nested;
+  }
+  return null;
+};
+
+/** An initial selection pointing at a folder that cannot contain games
+ *  (or a provider without the games capability) is not a valid destination:
+ *  fall back to the first valid destination instead of silently keeping an
+ *  organizational folder selected. */
+const validInitialSelection = (
+  tree: LibraryTree,
+  initial: { providerId?: string | null; collectionIds?: readonly string[] },
+): FolderSelection | null => {
+  if (initial.collectionIds?.length) {
+    const target = findNode(
+      tree.roots,
+      node => node.nodeType === 'collection' && collectionIdOf(node) === initial.collectionIds![0],
+    );
+    if (target && !canContainGames(target)) return defaultFolderSelection(tree);
+    return { providerId: initial.providerId ?? '', collectionIds: [...initial.collectionIds] };
+  }
+  if (initial.providerId) {
+    const target = findNode(
+      tree.roots,
+      node => providerIdOf(node) === initial.providerId,
+    );
+    if (target && !canContainGames(target)) return defaultFolderSelection(tree);
+    return { providerId: initial.providerId, collectionIds: [] };
+  }
+  return defaultFolderSelection(tree);
+};
+
 export function renderFolderPicker(
   container: HTMLElement,
   tree: LibraryTree,
@@ -182,11 +242,7 @@ export function renderFolderPicker(
 ): FolderPickerController {
   let state: RenderState = {
     tree,
-    selected: initial.collectionIds?.length
-      ? { providerId: initial.providerId ?? '', collectionIds: [...initial.collectionIds] }
-      : initial.providerId
-        ? { providerId: initial.providerId, collectionIds: [] }
-        : defaultFolderSelection(tree),
+    selected: validInitialSelection(tree, initial),
     onChange,
   };
   const paint = (): void => {
